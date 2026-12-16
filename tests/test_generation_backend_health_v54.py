@@ -66,6 +66,7 @@ def test_agent_v44_uses_generation_probe_and_reports_watchdog_state() -> None:
         '"generation_backend_health"',
         'payload["proxy_status"] = "error"',
         '"generation_backend_connectivity_test_failed"',
+        "timeout=40",
     ):
         assert token in source
 
@@ -93,9 +94,9 @@ def test_generation_health_guard_is_final_after_free_account_admission() -> None
 def test_bundle_and_runtime_publish_generation_backend_health_revision() -> None:
     manifest = json.loads(read("chrome_extension/manifest.json"))
     runtime = read("app/runtime_contract.py")
-    assert manifest["version"] == "0.22.382"
-    assert 'SERVER_RUNTIME_VERSION = "0.22.382"' in runtime
-    assert 'CHROME_BRIDGE_BUNDLE_VERSION = "0.22.382"' in runtime
+    assert manifest["version"] == "0.22.383"
+    assert 'SERVER_RUNTIME_VERSION = "0.22.383"' in runtime
+    assert 'CHROME_BRIDGE_BUNDLE_VERSION = "0.22.383"' in runtime
     assert '"linux_worker_generation_backend_health": True' in runtime
     assert '"linux_worker_proxy_health_facets": True' in runtime
     assert '"network_response_parser_v62": True' in runtime
@@ -133,3 +134,115 @@ def test_generation_backend_admission_error_identifies_failed_probe_names() -> N
     source = read("app/generation_backend_routing_patch.py")
     assert "Failed probes:" in source
     assert "curl=" in source
+
+
+def test_planned_worker_upgrade_queues_before_stale_proxy_health_gate() -> None:
+    from types import SimpleNamespace
+
+    now = int(routing.time.time())
+    client = SimpleNamespace(metadata={
+        "worker_maintenance": {
+            "active": True,
+            "reason": "worker-upgrade",
+            "phase": "warmup",
+            "expires_at_epoch": now + 60,
+        }
+    })
+    registry = SimpleNamespace(clients={"ext_worker": client})
+    assert routing._planned_worker_upgrade_active(registry, "ext_worker") is True
+
+    # The stale health gate must apply again as soon as the bounded maintenance
+    # marker expires or belongs to a different maintenance reason.
+    client.metadata = {
+        "worker_maintenance": {
+            "active": True,
+            "reason": "worker-upgrade",
+            "phase": "warmup",
+            "expires_at_epoch": now - 1,
+        }
+    }
+    assert routing._planned_worker_upgrade_active(registry, "ext_worker") is False
+
+    client.metadata = {
+        "worker_maintenance": {
+            "active": True,
+            "reason": "manual-maintenance",
+            "phase": "warmup",
+            "expires_at_epoch": now + 60,
+        }
+    }
+    assert routing._planned_worker_upgrade_active(registry, "ext_worker") is False
+
+    source = read("app/generation_backend_routing_patch.py")
+    assert "if _planned_worker_upgrade_active(registry, client_id):" in source
+
+
+
+def test_agent_generation_health_ignores_optional_network_probe_failure(monkeypatch) -> None:
+    import importlib.util
+    import subprocess
+    import sys
+    import types
+
+    base = types.ModuleType("linux_worker_agent")
+    base.REPO_DIR = ROOT
+    base.PROXY_PORT = 10808
+    base.ALLOWED_COMMANDS = set()
+    base.IMPLEMENTED_COMMANDS = set()
+    base.proxy_configured = lambda: True
+    base.service_active = lambda _unit: True
+    base.health = lambda: {"status": "healthy", "metadata": {}}
+    base.run_allowed = lambda _command, _arguments=None: {"ok": True}
+    base.open_session = lambda *_args, **_kwargs: None
+    base.close_session = lambda *_args, **_kwargs: None
+    base.send_input = lambda *_args, **_kwargs: None
+
+    remote = types.ModuleType("linux_worker_remote_clipboard_v45")
+    remote.open_session = base.open_session
+    remote.close_session = base.close_session
+    remote.send_input = base.send_input
+
+    monkeypatch.setitem(sys.modules, "linux_worker_agent", base)
+    monkeypatch.setitem(sys.modules, "linux_worker_agent_v43", types.ModuleType("linux_worker_agent_v43"))
+    monkeypatch.setitem(sys.modules, "linux_worker_remote_clipboard_v45", remote)
+
+    spec = importlib.util.spec_from_file_location(
+        "linux_worker_agent_v44_health_test",
+        ROOT / "scripts" / "linux_worker_agent_v44.py",
+    )
+    assert spec is not None and spec.loader is not None
+    agent = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(agent)
+
+    output = "\n".join([
+        "probe=network_access method=GET ok=false http_status=000 curl_exit=7 connect_s=0 tls_s=0 total_s=5",
+        "probe=chatgpt_home method=GET ok=true http_status=200 curl_exit=0 connect_s=0.01 tls_s=0.08 total_s=0.10",
+        "probe=conversation_route method=POST ok=true http_status=401 curl_exit=0 connect_s=0.01 tls_s=0.08 total_s=0.10",
+        "probe=sentinel_route method=POST ok=true http_status=403 curl_exit=0 connect_s=0.01 tls_s=0.08 total_s=0.10",
+        "proxy_network_ready=false",
+        "proxy_chatgpt_ready=true",
+        "generation_backend_ready=true",
+    ])
+    monkeypatch.setattr(
+        agent.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0, stdout=output, stderr=""),
+    )
+    result = agent._generation_proxy_test()
+    assert result["ok"] is True
+    assert result["generation_backend_ready"] is True
+    assert result["probes"][0]["name"] == "network_access"
+    assert result["probes"][0]["ok"] is False
+
+    failed_chatgpt_output = output.replace(
+        "probe=conversation_route method=POST ok=true",
+        "probe=conversation_route method=POST ok=false",
+    )
+    monkeypatch.setattr(
+        agent.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 1, stdout=failed_chatgpt_output, stderr=""),
+    )
+    failed = agent._generation_proxy_test()
+    assert failed["ok"] is False
+    assert failed["generation_backend_ready"] is False

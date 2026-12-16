@@ -98,6 +98,9 @@ def test_installer_adds_systemd_watchdog_service_and_timer():
 def test_extension_autoreload_uses_git_tree_version_and_single_attempt_failure_guard():
     source = read(ROOT / "scripts" / "linux_extension_autoreload.sh")
 
+    assert 'CENTRAL_SYNC_ENABLED="${CHAT2API_EXTENSION_CENTRAL_SYNC}"' in source
+    assert 'CENTRAL_SYNC_ENABLED=0' in source
+    assert "explicit opt-in" in source
     for token in (
         'git -C "${repo_real}" rev-parse "HEAD:${extension_rel}"',
         'status --porcelain --untracked-files=all',
@@ -182,3 +185,12 @@ def test_linux_worker_scripts_have_valid_bash_syntax():
         ROOT / "scripts" / "linux_extension_autoreload.sh",
     ):
         subprocess.run(["bash", "-n", str(script)], check=True)
+
+
+
+def test_bootstrap_applies_worker_bundle_before_starting_chrome():
+    source = read(ROOT / "scripts" / "bootstrap_linux_worker.sh")
+    autoreload = source.index("systemctl start chat2api-extension-autoreload.service")
+    chrome = source.index("systemctl start chat2api-chrome.service")
+    assert autoreload < chrome
+    assert "production updates arrive through the server drain coordinator" in source

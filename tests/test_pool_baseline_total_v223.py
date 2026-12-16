@@ -63,5 +63,6 @@ def test_ready_physical_windows_are_not_marked_as_unavailable_reserves():
     assert "worker_capacity_full" not in ui
     assert '"current_window_count": len(cached_active)' in server
     assert '"current_windows": sum(int(row.get("current_window_count") or 0) for row in workers)' in server
-    assert "窗口数量 N 是当前打开窗口的总数" in ui
+    assert "窗口数量 N 是该 Worker 需要保持打开的物理窗口总数" in ui
+    assert "实际生成并发上限" in ui
     assert "第 N+1 个窗口" in ui

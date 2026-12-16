@@ -24,11 +24,14 @@ def test_unified_release_versions_match_while_capacity_protocol_stays_stable() -
     assert "authoritative-global-dispatch-v36" in dispatcher
 
 
-def test_linux_worker_autoreload_pulls_verified_central_bundle() -> None:
+def test_linux_worker_autoreload_central_pull_is_explicit_opt_in() -> None:
     source = (ROOT / "scripts" / "linux_extension_autoreload.sh").read_text(encoding="utf-8")
+    server_sync = (ROOT / "app" / "server_worker_sync_patch.py").read_text(encoding="utf-8")
 
     assert 'SERVER_URL="${CHAT2API_SERVER_URL:-}"' in source
-    assert 'REPO_DIR}" == "/opt/chat2api-worker"' in source
+    assert 'CENTRAL_SYNC_ENABLED="${CHAT2API_EXTENSION_CENTRAL_SYNC}"' in source
+    assert "CENTRAL_SYNC_ENABLED=0" in source
+    assert '[[ "${CENTRAL_SYNC_ENABLED}" == "1" ]] || return 0' in source
     assert "/bootstrap/linux-worker-bundle.json" in source
     assert "/bootstrap/linux-worker-bundle.tar.gz" in source
     assert "sha256sum -c -" in source
@@ -36,6 +39,7 @@ def test_linux_worker_autoreload_pulls_verified_central_bundle() -> None:
     assert "CENTRAL_EXTENSION_CHANGED=1" in source
     assert 'systemctl restart "${CHROME_UNIT}"' in source
     assert "central Worker Bundle" in source
+    assert '"chrome_extension/"' in server_sync
 
 
 def test_worker_diagnostics_exposes_loaded_capacity_protocol_and_bundle_fingerprint() -> None:

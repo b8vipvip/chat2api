@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import time
 from collections import defaultdict
@@ -9,11 +10,13 @@ from typing import Any
 from fastapi import FastAPI
 
 
-PATCH_ID = "worker-upgrade-drain-v1"
+PATCH_ID = "worker-upgrade-drain-v2"
+logger = logging.getLogger(__name__)
 UPGRADE_DRAIN_TIMEOUT_SECONDS = 960.0
 UPGRADE_DRAIN_POLL_SECONDS = 0.25
 UPGRADE_DRAIN_SETTLE_SECONDS = 0.75
 UPGRADE_DRAIN_TTL_SECONDS = 1800.0
+UPGRADE_WARMUP_POLL_SECONDS = 1.0
 TERMINAL_UPGRADE_STATES = frozenset({"succeeded", "failed", "unsupported"})
 _PROGRESS_PATH = re.compile(r"^/api/workers/([^/]+)/upgrade-progress$")
 
@@ -75,6 +78,7 @@ def install_worker_upgrade_drain_patch(app: FastAPI) -> FastAPI:
     base_routing_ready = registry.chatgpt_routing_ready
     base_online_client_ids = registry.online_client_ids
     host_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+    warmup_tasks: dict[str, asyncio.Task] = {}
 
     async def persist_registry() -> bool:
         save = getattr(registry, "save", None)
@@ -153,8 +157,13 @@ def install_worker_upgrade_drain_patch(app: FastAPI) -> FastAPI:
             client.metadata = next_metadata
 
     async def clear_worker_upgrade_drain(worker_id: str) -> None:
+        worker_id = str(worker_id)
+        task = warmup_tasks.get(worker_id)
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            task.cancel()
+        warmup_tasks.pop(worker_id, None)
         changed = False
-        for client_id in host_client_ids(str(worker_id)):
+        for client_id in host_client_ids(worker_id):
             client = registry.clients.get(str(client_id))
             if client is None:
                 continue
@@ -167,18 +176,121 @@ def install_worker_upgrade_drain_patch(app: FastAPI) -> FastAPI:
         if changed:
             await persist_registry()
 
-    def routing_ready(client_id: str) -> bool:
-        return not maintenance_active(str(client_id)) and bool(base_routing_ready(str(client_id)))
+    def worker_pool_has_ready_window(client_id: str) -> bool:
+        client_id = str(client_id)
+        if client_id not in base_online_client_ids():
+            return False
+        client = registry.clients.get(client_id)
+        if client is None:
+            return False
+        metadata = getattr(client, "metadata", None)
+        metadata = dict(metadata) if isinstance(metadata, dict) else {}
+        if metadata.get("worker_pool_login_ready") is False:
+            return False
+        try:
+            revision = int(metadata.get("worker_pool_admission_revision") or 0)
+        except (TypeError, ValueError):
+            revision = 0
+        # Older Workers do not publish verified pool-capacity evidence. Match
+        # the scheduler's compatibility behavior for those clients.
+        if revision < 224:
+            return True
+        if metadata.get("worker_pool_login_ready") is not True:
+            return False
+        ready_ids = metadata.get("worker_pool_ready_window_ids")
+        if not isinstance(ready_ids, (list, tuple, set)) or not ready_ids:
+            return False
+        received_at_map = getattr(registry, "worker_pool_capacity_received_at", {})
+        received_at = received_at_map.get(client_id) if isinstance(received_at_map, dict) else None
+        try:
+            received_mono = float(received_at)
+            age = time.monotonic() - received_mono
+        except (TypeError, ValueError):
+            return False
+        marker = metadata.get("worker_maintenance")
+        if isinstance(marker, dict) and str(marker.get("phase") or "").strip().lower() == "warmup":
+            try:
+                terminal_mono = float(marker.get("upgrade_terminal_at_monotonic") or 0)
+            except (TypeError, ValueError):
+                terminal_mono = 0
+            if terminal_mono and received_mono < terminal_mono:
+                return False
+        freshness = max(
+            5.0,
+            float(getattr(app.state, "worker_pool_capacity_fresh_seconds", 45.0)),
+        )
+        return 0 <= age <= freshness
 
-    def online_client_ids() -> list[str]:
-        return [
-            str(client_id)
-            for client_id in base_online_client_ids()
-            if not maintenance_active(str(client_id))
-        ]
+    async def wait_for_worker_pool_ready(worker_id: str, *, timeout_seconds: float | None = None) -> bool:
+        worker_id = str(worker_id)
+        client_ids = host_client_ids(worker_id)
+        timeout = (
+            float(timeout_seconds)
+            if timeout_seconds is not None
+            else float(getattr(app.state, "worker_upgrade_warmup_timeout_seconds", UPGRADE_DRAIN_TTL_SECONDS))
+        )
+        poll = max(
+            0.05,
+            float(getattr(app.state, "worker_upgrade_warmup_poll_seconds", UPGRADE_WARMUP_POLL_SECONDS)),
+        )
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0.1, timeout)
+        while client_ids and loop.time() < deadline:
+            if all(worker_pool_has_ready_window(client_id) for client_id in client_ids):
+                await clear_worker_upgrade_drain(worker_id)
+                logger.info("Worker upgrade warmup ready worker_id=%s client_ids=%s", worker_id, client_ids)
+                return True
+            await asyncio.sleep(poll)
+        logger.warning(
+            "Worker upgrade warmup timed out worker_id=%s client_ids=%s timeout_seconds=%.1f",
+            worker_id, client_ids, timeout,
+        )
+        # Leave the marker in place. Its bounded TTL releases the FIFO hold if
+        # the Worker never reports a ready browser window.
+        return False
 
-    registry.chatgpt_routing_ready = routing_ready
-    registry.online_client_ids = online_client_ids
+    async def begin_worker_upgrade_warmup(worker_id: str) -> asyncio.Task | None:
+        worker_id = str(worker_id)
+        client_ids = host_client_ids(worker_id)
+        changed = False
+        terminal_at = int(time.time())
+        for client_id in client_ids:
+            client = registry.clients.get(str(client_id))
+            if client is None:
+                continue
+            metadata = getattr(client, "metadata", None)
+            next_metadata = dict(metadata) if isinstance(metadata, dict) else {}
+            marker = next_metadata.get("worker_maintenance")
+            if not isinstance(marker, dict) or marker.get("active") is not True:
+                continue
+            next_marker = dict(marker)
+            if str(next_marker.get("phase") or "").strip().lower() != "warmup":
+                next_marker.update({
+                    "active": True,
+                    "phase": "warmup",
+                    "upgrade_terminal_at_epoch": terminal_at,
+                    "upgrade_terminal_at_monotonic": time.monotonic(),
+                    "expires_at_epoch": int(time.time() + UPGRADE_DRAIN_TTL_SECONDS),
+                })
+            next_metadata["worker_maintenance"] = next_marker
+            client.metadata = next_metadata
+            changed = True
+        if changed:
+            await persist_registry()
+        if not changed:
+            return None
+        existing = warmup_tasks.get(worker_id)
+        if existing is not None and not existing.done():
+            return existing
+        task = asyncio.create_task(wait_for_worker_pool_ready(worker_id))
+        warmup_tasks[worker_id] = task
+        return task
+
+    # Keep the Worker selectable during planned maintenance. The final Broker
+    # FIFO sees the maintenance marker and holds new requests before dispatch;
+    # filtering the Worker here would turn those requests into immediate 503s.
+    registry.chatgpt_routing_ready = base_routing_ready
+    registry.online_client_ids = base_online_client_ids
 
     async def begin_worker_upgrade_drain(
         worker_id: str,
@@ -210,6 +322,7 @@ def install_worker_upgrade_drain_patch(app: FastAPI) -> FastAPI:
             marker = {
                 "active": True,
                 "reason": "worker-upgrade",
+                "phase": "draining",
                 "owner_worker_id": str(worker_id),
                 "started_at_epoch": int(time.time()),
                 "expires_at_epoch": int(time.time() + UPGRADE_DRAIN_TTL_SECONDS),
@@ -347,8 +460,11 @@ def install_worker_upgrade_drain_patch(app: FastAPI) -> FastAPI:
                 upgrade = metadata.get("worker_upgrade") if isinstance(metadata, dict) else {}
                 state = str(upgrade.get("state") or "") if isinstance(upgrade, dict) else ""
             if state in TERMINAL_UPGRADE_STATES:
-                await clear_worker_upgrade_drain(worker_id)
+                await begin_worker_upgrade_warmup(worker_id)
         return response
 
+    app.state.begin_worker_upgrade_warmup = begin_worker_upgrade_warmup
+    app.state.wait_for_worker_pool_ready = wait_for_worker_pool_ready
+    app.state.worker_pool_has_ready_window = worker_pool_has_ready_window
     app.state.worker_upgrade_drain_patch_installed = True
     return app

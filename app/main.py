@@ -3874,6 +3874,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             cancelled = web_chat_cancel_signal is not None and web_chat_cancel_signal.requested.is_set()
             message = str(error)
             worker_busy = "selected extension is busy" in message.lower()
+            worker_unavailable = (
+                "worker_capacity_queue_timeout" in message.lower()
+                or "selected extension went offline while waiting in the canonical api queue" in message.lower()
+            )
             request_id_conflict = "request id is already active" in message.lower()
             if (
                 request.scope.get("chat2api_mode1_web_chat") is True
@@ -3883,10 +3887,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     request_id=request_id, response_id=response_id, requested_model=body.model,
                     prompt=prompt, principal=principal, stream=body.stream, prompt_mode=body.prompt_mode,
                     started_mono=request_started, error=message,
-                    failure_kind="worker_unavailable" if worker_busy else "worker_failed",
+                    failure_kind="worker_unavailable" if (worker_busy or worker_unavailable) else "worker_failed",
                     request_type=request_type, attachments_count=len(attachments),
                 )
-                release_admission_holds("web_chat_worker_busy" if worker_busy else "web_chat_admission_failed")
+                release_admission_holds("web_chat_worker_busy" if worker_busy else "web_chat_worker_unavailable" if worker_unavailable else "web_chat_admission_failed")
                 if web_chat_cancel_signal is not None:
                     web_chat_cancel_signal.finalized.set()
                     app.state.web_chat_cancel_events.pop(request_id, None)
@@ -3900,6 +3904,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if web_chat_cancel_signal is not None:
                 web_chat_cancel_signal.finalized.set()
                 app.state.web_chat_cancel_events.pop(request_id, None)
+            if worker_unavailable:
+                raise HTTPException(
+                    status_code=503,
+                    detail={
+                        "code": "worker_unavailable",
+                        "message": "Worker capacity is temporarily unavailable; retry shortly.",
+                    },
+                    headers={"Retry-After": "2"},
+                ) from error
             raise HTTPException(status_code=409, detail=message) from error
         except asyncio.CancelledError:
             if web_chat_cancel_signal is not None and web_chat_cancel_signal.requested.is_set():
@@ -4500,6 +4513,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             state = await broker.create(request_id, client_id)
         except RuntimeError as error:
+            reason = str(error).casefold()
+            if (
+                "worker_capacity_queue_timeout" in reason
+                or "selected extension went offline while waiting in the canonical api queue" in reason
+            ):
+                raise HTTPException(
+                    status_code=503,
+                    detail={
+                        "code": "worker_unavailable",
+                        "message": "Worker capacity is temporarily unavailable; retry shortly.",
+                    },
+                    headers={"Retry-After": "2"},
+                ) from error
             raise HTTPException(status_code=409, detail=str(error)) from error
 
         quota_reservation = None

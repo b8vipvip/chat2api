@@ -164,8 +164,10 @@ def test_active_image_and_voice_prompt_writers_share_the_profile_window_lock():
     assert "markProfileComposerClean" in voice_preflight
     assert "state.pendingWindows.has(tabId)" in coordinator
     assert "state.dirtyTabs.has(tabId)" in coordinator
-    assert "if (promptWriteActive() || state.windowPermit)" in coordinator
+    assert "if (state.mutation || state.windowPermit)" in coordinator
+    assert "window_creation_blocked_by_composer: Boolean(state.mutation)" in coordinator
     assert "!lease.write_finished && !isCleanup(lease.purpose)" in coordinator
+    assert "write_finished only means no more text chunks" in coordinator
     assert "finishWriting" in image and "finishWriting" in voice
     request = text("chrome_extension/content_request_v6.js")
     assert request.index('runDispatchStage(active, "prepare_attachments"') < request.index("acquireUiMutationLease?.(")

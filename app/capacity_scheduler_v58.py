@@ -149,6 +149,22 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
     base_publish = broker.publish
     base_send = registry.send
     base_summaries = registry.summaries
+    # The final Worker FIFO is installed after account-generation admission.
+    # Preserve that earlier account policy instead of silently replacing a
+    # Free account's one-generation safety limit with its warm-window count.
+    base_account_generation_limit_for = getattr(broker, "account_generation_limit_for", None)
+    base_account_capacity_snapshot = getattr(broker, "capacity_snapshot", None)
+
+    def account_generation_snapshot(client_id: str) -> dict[str, Any]:
+        if callable(base_account_capacity_snapshot):
+            try:
+                value = base_account_capacity_snapshot(str(client_id))
+                if isinstance(value, dict):
+                    return value
+            except Exception:
+                pass
+        return {}
+
 
     def worker_window_count(client_id: str) -> int:
         row = config["workers"].get(str(client_id)) or {}
@@ -241,10 +257,25 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
         }
 
     def worker_limit(client_id: str) -> int:
-        # One configured window can own one request. The configured window count
-        # therefore remains the request-admission ceiling; idle windows are usable
-        # until all N physical windows are occupied.
-        return worker_window_count(client_id)
+        # Physical warm-window capacity and account generation capacity are
+        # separate. A Free ChatGPT account may keep N warm windows but must only
+        # dispatch one generation at a time; paid/unknown accounts retain the
+        # configured physical limit.
+        configured = worker_window_count(client_id)
+        account = account_generation_snapshot(client_id)
+        if str(account.get("account_type") or "").lower() != "free":
+            return configured
+        raw_limit = account.get("limit_units")
+        if raw_limit is None and callable(base_account_generation_limit_for):
+            try:
+                raw_limit = base_account_generation_limit_for(str(client_id))
+            except Exception:
+                raw_limit = None
+        try:
+            account_limit = max(1, int(raw_limit))
+        except (TypeError, ValueError):
+            account_limit = 1
+        return min(configured, account_limit)
 
     def logical_key() -> str:
         return str(registry.routing_key_context.get() or "master")
@@ -259,35 +290,76 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
     def rate_limit_remaining(client_id: str) -> float:
         return max(0.0, float(cooldown_until.get(str(client_id), 0.0)) - time.time())
 
+    def worker_upgrade_maintenance_active(client_id: str) -> bool:
+        client = registry.clients.get(str(client_id))
+        if client is None:
+            return False
+        metadata = getattr(client, "metadata", None)
+        metadata = dict(metadata) if isinstance(metadata, dict) else {}
+        marker = metadata.get("worker_maintenance")
+        if not isinstance(marker, dict) or marker.get("active") is not True:
+            return False
+        try:
+            expires_at = float(marker.get("expires_at_epoch") or 0)
+        except (TypeError, ValueError):
+            expires_at = 0
+        return not expires_at or expires_at > time.time()
+
+    def worker_queue_wait_limit_seconds(client_id: str) -> float:
+        override = getattr(app.state, "worker_capacity_queue_wait_seconds", None)
+        raw = override
+        if raw is None:
+            raw = account_generation_snapshot(client_id).get("account_generation_queue_wait_seconds")
+        try:
+            value = float(raw) if raw is not None else 600.0
+        except (TypeError, ValueError):
+            value = 600.0
+        return max(0.1, min(1800.0, value))
+
     def first_eligible(client_id: str) -> str | None:
         queue = worker_queues.get(str(client_id))
         return queue[0] if queue else None
 
     def capacity_snapshot(client_id: str) -> dict[str, Any]:
-        limit = worker_limit(client_id)
+        configured = worker_window_count(client_id)
+        account = account_generation_snapshot(client_id)
+        account_type = str(account.get("account_type") or "unknown").lower()
+        generation_limit = worker_limit(client_id)
         used = used_units(client_id)
         remaining = rate_limit_remaining(client_id)
         evidence = verified_window_capacity(client_id)
+        generation_limit_source = (
+            "account-free-safety"
+            if account_type == "free" and generation_limit < configured
+            else "configured-window-count-v59"
+        )
         return {
             "verified_pool_capacity": evidence,
-            "limit_units": limit,
-            "configured_limit_units": worker_window_count(client_id),
-            "window_count": worker_window_count(client_id),
-            "configured_window_count": worker_window_count(client_id),
-            "baseline_total_window_target": worker_window_count(client_id),
+            # Keep the legacy limit_units field physical: other window-pool
+            # consumers use it to describe the warm browser pool. Admission
+            # uses generation_limit_units, which may be lower for Free accounts.
+            "limit_units": configured,
+            "generation_limit_units": generation_limit,
+            "generation_available_units": max(0, generation_limit - used),
+            "configured_limit_units": configured,
+            "window_count": configured,
+            "configured_window_count": configured,
+            "baseline_total_window_target": configured,
             "dynamic_window_buffer": 0,
             "standby_admission_permits": 0,
             "verified_ready_required_when_fresh": True,
             "used_units": used,
-            "available_units": max(0, limit - used),
+            "available_units": max(0, configured - used),
             "active_requests": used,
             "request_weights": dict(broker.client_active_requests.get(str(client_id), {}) or {}),
             "queued_requests": queue_depth(client_id),
             "limit_source": "configured-window-count-v59",
+            "generation_limit_source": generation_limit_source,
             "worker_explicit_limit": str(client_id) in config["workers"],
-            "account_generation_limit": limit,
-            "account_generation_queue": True,
-            "account_generation_queue_wait_seconds": None,
+            "account_type": account_type,
+            "account_generation_limit": generation_limit,
+            "account_generation_queue": bool(account.get("account_generation_queue", True)),
+            "account_generation_queue_wait_seconds": account.get("account_generation_queue_wait_seconds"),
             "reserve_window_target": 0,
             "current_window_count_includes_active": True,
             "speculative_window_pool": False,
@@ -302,15 +374,45 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
         client_id = str(client_id)
         key_id = logical_key()
         started = time.perf_counter()
+        loop = asyncio.get_running_loop()
+        queue_wait_limit = worker_queue_wait_limit_seconds(client_id)
+        queue_deadline = loop.time() + queue_wait_limit
         worker_queue = worker_queues[client_id]
         worker_queue.append(request_id)
+        maintenance_wait_total = 0.0
+        maintenance_wait_started: float | None = None
 
         try:
             async with condition:
                 while True:
+                    now = loop.time()
+                    if worker_upgrade_maintenance_active(client_id):
+                        if maintenance_wait_started is None:
+                            maintenance_wait_started = now
+                        # Keep the same FIFO item queued through both the
+                        # restart outage and post-restart browser warmup. During
+                        # warmup the Worker may be selectable, but it must not
+                        # consume a request slot until at least one window is
+                        # verified ready.
+                        try:
+                            await asyncio.wait_for(condition.wait(), timeout=1.0)
+                        except asyncio.TimeoutError:
+                            pass
+                        continue
                     if client_id not in registry.online_client_ids():
                         raise RuntimeError(
                             "selected extension went offline while waiting in the canonical API queue"
+                        )
+                    if maintenance_wait_started is not None:
+                        maintenance_duration = max(0.0, now - maintenance_wait_started)
+                        maintenance_wait_total += maintenance_duration
+                        queue_deadline += maintenance_duration
+                        maintenance_wait_started = None
+                    queue_remaining = queue_deadline - now
+                    if queue_remaining <= 0:
+                        raise RuntimeError(
+                            "worker_capacity_queue_timeout "
+                            f"(configured={worker_limit(client_id)}, waited={round(queue_wait_limit, 1)}s)"
                         )
                     remaining = rate_limit_remaining(client_id)
                     # A fresh v224 pool report with ZERO unclaimed ready
@@ -332,7 +434,7 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
                         break
                     if remaining > 0:
                         try:
-                            await asyncio.wait_for(condition.wait(), timeout=max(0.1, min(remaining, 30.0)))
+                            await asyncio.wait_for(condition.wait(), timeout=max(0.1, min(remaining, queue_remaining, 30.0)))
                         except asyncio.TimeoutError:
                             pass
                     else:
@@ -340,7 +442,7 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
                         # verified idle window evidence may unblock FIFO, but
                         # physical standby never increases the configured N.
                         try:
-                            await asyncio.wait_for(condition.wait(), timeout=1.0)
+                            await asyncio.wait_for(condition.wait(), timeout=max(0.1, min(queue_remaining, 1.0)))
                         except asyncio.TimeoutError:
                             pass
 
@@ -366,6 +468,13 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
                     "server_api_fifo_revision": 58,
                     "capacity_queue_mode": "server-worker-fifo-v147",
                     "capacity_queue_scheduler": "oldest-request-worker-capacity-v147",
+                    "account_generation_account_type": str(account_generation_snapshot(client_id).get("account_type") or "unknown").lower(),
+                    "account_generation_limit": worker_limit(client_id),
+                    "account_generation_configured_limit": worker_baseline_total(client_id),
+                    "worker_maintenance_waited": maintenance_wait_total > 0,
+                    "worker_maintenance_wait_ms": round(maintenance_wait_total * 1000, 1),
+                    "worker_queue_wait_limit_seconds": round(queue_wait_limit, 1),
+                    "worker_queue_wait_ms": round(max(0.0, (time.perf_counter() - started - maintenance_wait_total) * 1000), 1),
                     "extension_capacity_limit_units": worker_limit(client_id),
                     "worker_verified_pool_capacity_at_admission": evidence_at_admission,
                     "worker_verified_spare_window_claim": selected_window_id,
@@ -491,7 +600,7 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
         for row in rows:
             client_id = str(row.get("client_id") or "")
             snapshot = capacity_snapshot(client_id)
-            row["busy"] = snapshot["used_units"] >= snapshot["limit_units"]
+            row["busy"] = snapshot["used_units"] >= snapshot["generation_limit_units"]
             row["capacity"] = snapshot
             row["window_count"] = snapshot["window_count"]
             row["configured_window_count"] = snapshot["configured_window_count"]
@@ -499,7 +608,8 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
             row["max_concurrency"] = snapshot["window_count"]
             row["configured_max_concurrency"] = snapshot["window_count"]
             row["concurrency_limit_source"] = snapshot["limit_source"]
-            row["account_generation_limit"] = snapshot["limit_units"]
+            row["account_generation_limit"] = snapshot["generation_limit_units"]
+            row["account_generation_configured_limit"] = snapshot["configured_limit_units"]
             row["worker_window_settings"] = {
                 "window_count": snapshot["window_count"],
                 "max_concurrency": snapshot["window_count"],

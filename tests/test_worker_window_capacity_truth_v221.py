@@ -9,16 +9,21 @@ def src(path: str) -> str:
     return (ROOT / path).read_text(encoding="utf-8")
 
 
-def test_configured_window_count_is_the_request_admission_ceiling():
+def test_physical_window_count_and_account_generation_ceiling_are_separate():
     scheduler = src("app/capacity_scheduler_v58.py")
     assert 'def worker_window_count(client_id: str) -> int:' in scheduler
     assert 'row.get("window_count", row.get("max_concurrency"))' in scheduler
     worker_limit_start = scheduler.index("def worker_limit(client_id: str) -> int:")
     worker_limit_end = scheduler.index("\n    def logical_key()", worker_limit_start)
     worker_limit = scheduler[worker_limit_start:worker_limit_end]
-    assert "return worker_window_count(client_id)" in worker_limit
+    assert "configured = worker_window_count(client_id)" in worker_limit
+    assert "return configured" in worker_limit
+    assert "account_type" in worker_limit and "account_limit" in worker_limit
     assert "min(configured, 1)" not in scheduler
-    assert '"available_units": max(0, limit - used)' in scheduler
+    assert '"limit_units": configured' in scheduler
+    assert '"available_units": max(0, configured - used)' in scheduler
+    assert '"generation_limit_units": generation_limit' in scheduler
+    assert '"generation_available_units": max(0, generation_limit - used)' in scheduler
     assert '"current_window_count_includes_active": True' in scheduler
     assert '"reserve_window_target": 0' in scheduler
     assert 'metadata.get("worker_page_focus_required")' not in scheduler
@@ -33,7 +38,9 @@ def test_window_manager_displays_physical_state_without_false_unavailable_standb
     manager = src("app/admin_window_manager_v88.js")
     backend = src("app/window_manager_v88_patch.py")
     assert "窗口数量 N 是该 Worker 需要保持打开的物理窗口总数" in manager
-    assert "空闲窗口可直接接待" in manager
+    assert "空闲物理窗口会继续预热" in manager
+    assert "实际生成并发上限" in manager
+    assert "scheduler_generation_limit_units" in manager
     assert "备用（并发已满，暂不可调用）" not in manager
     assert 'if (value === "ready") return "可接待"' in manager
     assert '"current_window_count": len(cached_active)' in backend

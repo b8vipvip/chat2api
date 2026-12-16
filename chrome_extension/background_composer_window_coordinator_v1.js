@@ -18,8 +18,9 @@
     mutation: null,
     windowPermit: null,
     pendingWindows: new Map(),
-    // Persist admission failures by tab. Only a live prompt writer excludes
-    // opening other windows. Dirty/pending rows never own that exclusion.
+    // Persist admission failures by tab. A live profile mutation lease owns the
+    // shared composer and blocks new windows until submit/cleanup releases it.
+    // Dirty/pending rows are tab-local and do not independently own that gate.
     dirtyTabs: new Map(),
     gate: Promise.resolve(),
     acquire_busy: 0,
@@ -316,8 +317,9 @@
       if (!lease || lease.request_id !== id || lease.tab_id !== tabId || lease.token !== String(token || "")) {
         return { ok: false, lost: true, error: "composer_mutation_lease_lost" };
       }
-      // A verified prompt ends the write, even if Send is still disabled.
-      // Only an explicit editor repair may re-enter, never a heartbeat.
+      // A verified prompt ends text insertion, even if Send is still disabled.
+      // The profile lease remains active until submit confirmation or cleanup;
+      // this phase only controls whether the same owner may re-enter repair.
       const wasFinished = lease.write_finished;
       if (writePhase === "repair") {
         if (isCleanup(lease.purpose) || !wasFinished || state.windowPermit
@@ -367,11 +369,15 @@
         return { ok: false, busy: true, reason: "window_creation_recovery_pending" };
       }
       expireLeases();
-      if (promptWriteActive() || state.windowPermit) {
+      // Text insertion may be complete while the unsent prompt still sits
+      // in ChatGPT's profile-shared composer. Keep window creation excluded
+      // until submit confirmation (or failed-draft cleanup) releases the
+      // profile mutation lease; write_finished only means no more text chunks.
+      if (state.mutation || state.windowPermit) {
         state.window_open_busy += 1;
         return {
           ok: false, busy: true,
-          reason: promptWriteActive() ? "composer_mutation_in_progress" : "another_window_creation_in_progress",
+          reason: state.mutation ? "composer_mutation_in_progress" : "another_window_creation_in_progress",
         };
       }
       const inventory = await chrome.windows.getAll({ populate: true }).catch(() => null);
@@ -523,6 +529,7 @@
       version: 1,
       mutation_active: Boolean(state.mutation),
       prompt_write_active: promptWriteActive(),
+      window_creation_blocked_by_composer: Boolean(state.mutation),
       mutation_request_id: state.mutation?.request_id || "",
       mutation_tab_id: state.mutation?.tab_id || null,
       mutation_expires_at: state.mutation?.expires_at || null,

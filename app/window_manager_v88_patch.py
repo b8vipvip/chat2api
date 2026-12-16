@@ -195,8 +195,19 @@ def install_window_manager_v88_patch(app: FastAPI) -> FastAPI:
                 getattr(broker, "capacity_snapshot", None)
             ) else {}
             scheduler_limit = int(scheduler.get("limit_units") or 0)
+            scheduler_generation_limit = int(
+                scheduler.get("generation_limit_units")
+                if scheduler.get("generation_limit_units") is not None else scheduler_limit
+            )
             scheduler_used = int(scheduler.get("used_units") or 0)
             scheduler_available = max(0, int(scheduler.get("available_units") or 0))
+            scheduler_generation_available = max(
+                0,
+                int(
+                    scheduler.get("generation_available_units")
+                    if scheduler.get("generation_available_units") is not None else scheduler_available
+                ),
+            )
             scheduler_queued = int(scheduler.get("queued_requests") or 0)
 
             if live_verified and not login_ready:
@@ -234,11 +245,14 @@ def install_window_manager_v88_patch(app: FastAPI) -> FastAPI:
                 "chatgpt_routing_ready": login_ready,
                 "reception_ready": bool(online and live_verified and login_ready),
                 "scheduler_limit_units": scheduler_limit,
+                "scheduler_generation_limit_units": scheduler_generation_limit,
                 "scheduler_baseline_total": int(scheduler.get("window_count") or scheduler.get("baseline_total_window_target") or scheduler_limit),
                 "scheduler_used_units": scheduler_used,
                 "scheduler_available_units": scheduler_available,
+                "scheduler_generation_available_units": scheduler_generation_available,
                 "scheduler_queued_requests": scheduler_queued,
                 "scheduler_limit_source": scheduler.get("limit_source"),
+                "scheduler_generation_limit_source": scheduler.get("generation_limit_source"),
                 "scheduler_explicit_limit": bool(scheduler.get("worker_explicit_limit")),
                 "scheduler_cooldown_seconds": scheduler.get("rate_limit_cooldown_remaining_seconds", 0),
                 "truth_status": truth_status,
@@ -296,11 +310,19 @@ def install_window_manager_v88_patch(app: FastAPI) -> FastAPI:
                     int(w.get("scheduler_used_units") or 0) > 0
                     or int(w.get("scheduler_queued_requests") or 0) > 0
                 )),
+                "scheduler_generation_limit_units": sum(int(w.get("scheduler_generation_limit_units") or 0) for w in workers if w.get("online") and (
+                    int(w.get("scheduler_used_units") or 0) > 0
+                    or int(w.get("scheduler_queued_requests") or 0) > 0
+                )),
                 "scheduler_queued_requests": sum(int(w.get("scheduler_queued_requests") or 0) for w in workers if w.get("online") and (
                     int(w.get("scheduler_used_units") or 0) > 0
                     or int(w.get("scheduler_queued_requests") or 0) > 0
                 )),
                 "scheduler_available_units": sum(int(w.get("scheduler_available_units") or 0) for w in workers if w.get("online") and (
+                    int(w.get("scheduler_used_units") or 0) > 0
+                    or int(w.get("scheduler_queued_requests") or 0) > 0
+                )),
+                "scheduler_generation_available_units": sum(int(w.get("scheduler_generation_available_units") or 0) for w in workers if w.get("online") and (
                     int(w.get("scheduler_used_units") or 0) > 0
                     or int(w.get("scheduler_queued_requests") or 0) > 0
                 )),

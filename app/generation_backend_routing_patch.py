@@ -70,6 +70,31 @@ def _health(worker: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
+def _planned_worker_upgrade_active(registry: Any, client_id: str) -> bool:
+    """Do not let a stale generation-proxy failure bypass the planned-upgrade FIFO.
+
+    During an explicitly marked Worker upgrade, new requests must reach the
+    canonical Broker queue and wait for post-upgrade warmup. Once the marker is
+    cleared or expires, the ordinary fresh-probe fail-closed rule applies again.
+    The marker is stored on the live ExtensionClient, not the LinuxWorkerStore.
+    """
+    clients = getattr(registry, "clients", None)
+    client = clients.get(str(client_id)) if isinstance(clients, dict) else None
+    metadata = getattr(client, "metadata", None) if client is not None else None
+    marker = metadata.get("worker_maintenance") if isinstance(metadata, dict) else None
+    if not isinstance(marker, dict) or marker.get("active") is not True:
+        return False
+    if str(marker.get("reason") or "").strip().lower() != "worker-upgrade":
+        return False
+    if str(marker.get("phase") or "").strip().lower() not in {"draining", "warmup"}:
+        return False
+    try:
+        expires_at = float(marker.get("expires_at_epoch") or 0)
+    except (TypeError, ValueError):
+        return False
+    return not expires_at or expires_at > time.time()
+
+
 def install_generation_backend_routing_patch(app: FastAPI) -> FastAPI:
     """Keep explicitly broken Linux Worker generation transports out of routing.
 
@@ -101,6 +126,12 @@ def install_generation_backend_routing_patch(app: FastAPI) -> FastAPI:
     store = getattr(app.state, "linux_workers", None)
 
     def generation_backend_routable(client_id: str) -> bool:
+        # Planned Worker restarts deliberately keep the extension selectable:
+        # the final Broker FIFO holds the request until a fresh post-upgrade
+        # ready-window heartbeat arrives. Do not reject it here using a stale
+        # pre-upgrade proxy-health failure.
+        if _planned_worker_upgrade_active(registry, client_id):
+            return True
         if store is None or not hasattr(store, "worker_for_extension"):
             return True
         try:
