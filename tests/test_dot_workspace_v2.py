@@ -194,6 +194,11 @@ def test_dot_workspace_api_scopes_conversations_and_settings(tmp_path, monkeypat
         "idempotency_key": str(uuid.uuid4()),
         "conversation_id": conversation_id,
     }
+    monkeypatch.delenv("CHAT2API_DOT_DESKTOP_VISION_ENABLED", raising=False)
+    desktop_task = client.post(base + "/tasks", headers=a, json=desktop_body)
+    assert desktop_task.status_code == 409  # Per-user preference cannot bypass the server-wide safety gate.
+
+    monkeypatch.setenv("CHAT2API_DOT_DESKTOP_VISION_ENABLED", "1")
     desktop_task = client.post(base + "/tasks", headers=a, json=desktop_body)
     assert desktop_task.status_code == 200
     assert desktop_task.json()["data"]["desktop_vision"] is True
