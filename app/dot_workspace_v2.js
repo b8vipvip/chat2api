@@ -313,12 +313,15 @@
     const desktopTasks=state.tasks.filter(t=>t.provider==="desktop_session").slice(0,8);
     state.filesLoading=true;state.filesError="";renderActivity();
     try{
-      const results=await Promise.all(desktopTasks.map(async task=>{
+      const results=[];
+      // The runner decrypts each bounded checkpoint in memory. Read tasks
+      // sequentially so opening Files cannot fan out up to eight large blobs.
+      for(const task of desktopTasks){
         try{
           const payload=await api(base+"/tasks/"+encodeURIComponent(task.id)+"/files");
-          return {task,configured:payload.configured===true,files:Array.isArray(payload.data)?payload.data:[]};
-        }catch(error){return {task,error};}
-      }));
+          results.push({task,configured:payload.configured===true,files:Array.isArray(payload.data)?payload.data:[]});
+        }catch(error){results.push({task,error});}
+      }
       state.files=[];state.fileConfigByTask={};
       const errors=[];
       for(const result of results){
