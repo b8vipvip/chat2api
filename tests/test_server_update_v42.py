@@ -367,6 +367,6 @@ def test_host_updater_retries_only_the_known_ubuntu_docker_hub_404():
     assert "failed to resolve source metadata for docker.io/library/ubuntu:24\\.04" in updater
     assert "docker.io/library/ubuntu:24\\.04: not found" in updater
     assert "mirror.gcr.io/library/ubuntu:24.04" in updater
-    assert 'run_compose_build "chat2api" ""' in updater
-    assert 'run_compose_build "video-renderer" "mirror.gcr.io/library/ubuntu:24.04"' in updater
+    assert 'run_compose_build "" "mirror.gcr.io/library/ubuntu:24.04"' in updater
+    assert "full Compose build" in updater
     assert "docker compose config -q" in updater
