@@ -223,7 +223,12 @@ def planner_messages(task, memory=""):
         'When no calls remain, return a final answer. Available tools and argument names: '
         + json.dumps(allowed)
     )
+    try:
+        conversation_history=json.loads(task.get("conversation_context") or "[]")
+    except (TypeError,ValueError):
+        conversation_history=[]
     payload = {"goal": task["goal"], "profile": task["instructions"],
+               "untrusted_conversation_history": conversation_history,
                "untrusted_tool_evidence": history, "untrusted_human_browser_observation": json.loads(task.get("manual_context","{}")) if task["provider"] in {"browser_session","desktop_session"} else {}, "user_memory": memory, "remaining_calls": max(0,remaining), "planning_provider": provider}
     if observation:
         payload["desktop_observation"]={"frame_sha256":observation["frame_sha256"],

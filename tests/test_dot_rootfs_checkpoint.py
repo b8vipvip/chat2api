@@ -131,3 +131,61 @@ def test_snapshot_clear_removes_only_exact_private_temp_names(tmp_path):
     assert rootfs.clear_snapshot(directory, OWNER, TASK) == 2
     assert not target.exists() and not temp.exists()
     assert unrelated.read_bytes() == b"keep"
+
+
+def test_restore_verifies_entire_archive_before_output_and_falls_back(tmp_path):
+    directory = private_dir(tmp_path / "rootfs")
+    target, backup = rootfs.snapshot_paths(directory, OWNER, TASK)
+    rootfs.write_snapshot(directory, io.BytesIO(b"old complete archive"), KEY, OWNER, TASK, BASE)
+    rootfs.write_snapshot(directory, io.BytesIO(b"new archive"), KEY, OWNER, TASK, BASE)
+    damaged = bytearray(target.read_bytes())
+    damaged[-1] ^= 1
+    target.write_bytes(damaged)
+    output = io.BytesIO()
+    result = rootfs.restore_snapshot(directory, output, KEY, OWNER, TASK, BASE)
+    assert result["recovered_from_backup"] is True
+    assert output.getvalue() == b"old complete archive"
+    backup.write_bytes(b"corrupt previous generation")
+    output = io.BytesIO()
+    with pytest.raises(rootfs.SnapshotCorrupt, match="No authenticated"):
+        rootfs.restore_snapshot(directory, output, KEY, OWNER, TASK, BASE)
+    assert output.getvalue() == b""
+
+
+def test_failed_archive_producer_does_not_publish(tmp_path):
+    directory = private_dir(tmp_path / "rootfs")
+    target, backup = rootfs.snapshot_paths(directory, OWNER, TASK)
+    rootfs.write_snapshot(directory, io.BytesIO(b"old"), KEY, OWNER, TASK, BASE)
+    def failed():
+        raise RuntimeError("docker save failed")
+    with pytest.raises(RuntimeError, match="docker save failed"):
+        rootfs.write_snapshot(directory, io.BytesIO(b"incomplete archive"), KEY,
+                              OWNER, TASK, BASE, before_publish=failed)
+    assert decrypt_bytes(target.read_bytes()) == b"old"
+    assert not backup.exists()
+    assert not list(directory.glob("*.tmp"))
+
+
+def test_restore_does_not_fallback_after_destination_failure(tmp_path):
+    directory = private_dir(tmp_path / "rootfs")
+    rootfs.write_snapshot(directory, io.BytesIO(b"old"), KEY, OWNER, TASK, BASE)
+    rootfs.write_snapshot(directory, io.BytesIO(b"new"), KEY, OWNER, TASK, BASE)
+    class BrokenDestination:
+        calls = 0
+        def write(self, data):
+            self.calls += 1
+            raise OSError("import pipe failed")
+    destination = BrokenDestination()
+    with pytest.raises(OSError, match="import pipe failed"):
+        rootfs.restore_snapshot(directory, destination, KEY, OWNER, TASK, BASE)
+    assert destination.calls == 1
+
+
+def test_unsafe_lock_rejects_storage_transaction(tmp_path):
+    directory = private_dir(tmp_path / "rootfs")
+    sentinel = tmp_path / "outside"
+    sentinel.write_bytes(b"unchanged")
+    (directory / ".rootfs-checkpoints.lock").symlink_to(sentinel)
+    with pytest.raises(OSError):
+        rootfs.write_snapshot(directory, io.BytesIO(b"archive"), KEY, OWNER, TASK, BASE)
+    assert sentinel.read_bytes() == b"unchanged"

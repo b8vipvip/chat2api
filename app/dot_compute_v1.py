@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
 MAX_REPLY = 65536
+MAX_WORKSPACE_REPLY = 40 * 1024 * 1024
 COMPUTE_CANCEL_ACK_TIMEOUT_SECONDS = 20
 
 
@@ -40,15 +41,20 @@ def compute_binding(provider: str, *, allow_cleanup: bool = False) -> str | None
 
 
 async def execute_compute(user, provider, tool, arguments, *, task_id=None, manual=False, visual=False,
-                          timeout_seconds=90):
+                          timeout_seconds=90, max_reply=MAX_REPLY, raw_result=False):
     cleanup = (provider, tool) in {
         ("browser_session", "delete_task_session"),
         ("desktop_session", "delete_task_state"),
     }
+    workspace_read=provider=="desktop_session" and tool in {"list_workspace","download_workspace_file"}
+    if (type(max_reply) is not int or not MAX_REPLY <= max_reply <= MAX_WORKSPACE_REPLY
+            or type(raw_result) is not bool
+            or ((max_reply>MAX_REPLY or raw_result) and not workspace_read)):
+        raise HTTPException(500, "Invalid compute response policy")
     if not compute_binding(provider, allow_cleanup=cleanup):
         raise HTTPException(503, "Dot compute runner disabled")
     allowed = {("browser", "open_url"), ("code", "run_python")} | {("browser_session",name) for name in ("navigate","click","type_text","scroll","observe","frame","press_key","clear_profile","grant_login","restore","delete_task_session")}
-    allowed |= {("desktop_session",name) for name in ("start","open_app","observe","frame","close","click","type_text","scroll","press_key","save_workspace","restore_workspace","clear_workspace","delete_task_state","save_close","enable_autosave","disable_autosave","renew_autosave")}
+    allowed |= {("desktop_session",name) for name in ("start","open_app","observe","frame","close","click","type_text","scroll","press_key","save_workspace","restore_workspace","clear_workspace","delete_task_state","save_close","enable_autosave","disable_autosave","renew_autosave","list_workspace","download_workspace_file")}
     if provider == "desktop_session" and not manual:
         if tool in {"save_workspace","restore_workspace","clear_workspace","delete_task_state","save_close","enable_autosave","disable_autosave","renew_autosave"}:
             raise HTTPException(403,"Workspace checkpoint requires manual takeover")
@@ -72,11 +78,11 @@ async def execute_compute(user, provider, tool, arguments, *, task_id=None, manu
     try:
         async with asyncio.timeout(timeout_seconds):
             reader, writer = await asyncio.open_unix_connection(
-                os.environ["CHAT2API_DOT_COMPUTE_SOCKET"], limit=MAX_REPLY)
+                os.environ["CHAT2API_DOT_COMPUTE_SOCKET"], limit=max_reply)
             writer.write(payload)
             await writer.drain()
             reply = await reader.readline()
-            if not reply or len(reply) >= MAX_REPLY or not reply.endswith(b"\n"):
+            if not reply or len(reply) >= max_reply or not reply.endswith(b"\n"):
                 raise ValueError("Invalid compute response")
             result = json.loads(reply)
             if not isinstance(result, dict) or type(result.get("ok")) is not bool:
@@ -91,6 +97,8 @@ async def execute_compute(user, provider, tool, arguments, *, task_id=None, manu
                                     "Isolated compute request failed")
             if not isinstance(result.get("data"), list):
                 raise ValueError("Missing compute result")
+            if raw_result:
+                return result
             return JSONResponse({"data":result["data"],**({"frame":result.get("frame","")} if provider in {"browser_session","desktop_session"} else {})})
     except asyncio.CancelledError as exc:
         cancel_ack = writer is None

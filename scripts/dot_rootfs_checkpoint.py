@@ -5,6 +5,7 @@ module never invokes Docker and never writes plaintext archives to disk.
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -14,8 +15,9 @@ import stat
 import struct
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Callable
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -306,7 +308,77 @@ def verify_snapshot(path: str | Path, key: bytes, owner: str, task: str, base_im
         os.close(fd)
 
 
+@contextmanager
+def _storage_lock(directory: Path):
+    """Serialize cooperating writers, restores and deletes across runner processes."""
+    _private_directory(directory)
+    fd = os.open(directory / ".rootfs-checkpoints.lock",
+                 os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise SnapshotError("Unsafe rootfs transaction lock")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def restore_snapshot(
+    directory: str | Path, destination: BinaryIO, key: bytes,
+    owner: str, task: str, base_image: str,
+    *, max_bytes: int = MAX_ROOTFS_BYTES,
+) -> dict:
+    """Verify the whole archive before emitting bytes; fall back to an intact prior generation.
+
+    The caller must still discard a failed import and verify the loaded image identity
+    before allowing execution. Never fall back after output has started.
+    """
+    target, backup = snapshot_paths(directory, owner, task)
+    with _storage_lock(target.parent):
+        for path in (target, backup):
+            try:
+                fd = _open_private_file(path)
+            except FileNotFoundError:
+                continue
+            try:
+                with os.fdopen(fd, "rb", closefd=False) as source:
+                    before = os.fstat(fd)
+                    try:
+                        header = decrypt_stream(source, _NullWriter(), key, owner, task,
+                                                base_image, max_bytes=max_bytes)
+                    except SnapshotCorrupt:
+                        continue
+                    after = os.fstat(fd)
+                    if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                            after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                        raise SnapshotError("Rootfs snapshot changed during verification")
+                    source.seek(0)
+                    decrypt_stream(source, destination, key, owner, task, base_image,
+                                   max_bytes=max_bytes)
+                    final = os.fstat(fd)
+                    if (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (
+                            final.st_size, final.st_mtime_ns, final.st_ctime_ns):
+                        raise SnapshotError("Rootfs snapshot changed during restoration")
+                    return {**header, "recovered_from_backup": path == backup}
+            finally:
+                os.close(fd)
+        raise SnapshotCorrupt("No authenticated rootfs snapshot generation")
+
+
 def write_snapshot(
+    directory: str | Path, source: BinaryIO, key: bytes, owner: str, task: str,
+    base_image: str, *, max_bytes: int = MAX_ROOTFS_BYTES,
+    before_publish: Callable[[], None] | None = None,
+) -> dict:
+    target, _ = snapshot_paths(directory, owner, task)
+    with _storage_lock(target.parent):
+        return _write_snapshot_unlocked(directory, source, key, owner, task, base_image,
+                                        max_bytes=max_bytes, before_publish=before_publish)
+
+
+def _write_snapshot_unlocked(
     directory: str | Path,
     source: BinaryIO,
     key: bytes,
@@ -315,6 +387,7 @@ def write_snapshot(
     base_image: str,
     *,
     max_bytes: int = MAX_ROOTFS_BYTES,
+    before_publish: Callable[[], None] | None = None,
 ) -> dict:
     """Atomically publish a verified snapshot while retaining one valid prior generation."""
     target, backup = snapshot_paths(directory, owner, task)
@@ -327,19 +400,23 @@ def write_snapshot(
             destination.flush()
             os.fsync(destination.fileno())
         verify_snapshot(temp, key, owner, task, base_image)
+        # A producer may return partial bytes and exit unsuccessfully. Do not rotate
+        # a committed generation until the caller has checked producer completion.
+        if before_publish is not None:
+            before_publish()
 
         backup_info = None
         if backup.exists() or backup.is_symlink():
             backup_info = os.lstat(backup)
             if (not stat.S_ISREG(backup_info.st_mode) or backup_info.st_uid != os.getuid()
                     or backup_info.st_mode & 0o077 or backup_info.st_nlink != 1
-                    or backup_info.st_size > max_bytes + MAX_HEADER_BYTES + 1024 * 1024):
+                    or backup_info.st_size > MAX_ROOTFS_BYTES + 1024 * 1024):
                 raise SnapshotError("Unsafe previous rootfs snapshot")
             try:
                 verify_snapshot(backup, key, owner, task, base_image)
             except SnapshotCorrupt:
-                os.unlink(backup)
-                backup_info = None
+                # Do not destroy any generation before a successful publication.
+                pass
 
         if target.exists() or target.is_symlink():
             try:
@@ -348,8 +425,7 @@ def write_snapshot(
                 # Keep a valid previous generation; replace only the corrupt head.
                 pass
             else:
-                if backup_info is not None:
-                    os.unlink(backup)
+                # Replace in one atomic operation; do not unlink the backup first.
                 os.replace(target, backup)
         os.replace(temp, target)
         dir_fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -370,6 +446,12 @@ def write_snapshot(
 
 
 def clear_snapshot(directory: str | Path, owner: str, task: str) -> int:
+    target, _ = snapshot_paths(directory, owner, task)
+    with _storage_lock(target.parent):
+        return _clear_snapshot_unlocked(directory, owner, task)
+
+
+def _clear_snapshot_unlocked(directory: str | Path, owner: str, task: str) -> int:
     """Delete only this task's private snapshot generations and exact temp names."""
     target, backup = snapshot_paths(directory, owner, task)
     _private_directory(target.parent)
