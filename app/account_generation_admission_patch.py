@@ -16,9 +16,9 @@ from . import v13_patch, v21_patch
 
 PATCH_ID = "account-generation-admission-v1"
 FREE_ACCOUNT_GENERATION_LIMIT = 1
-DEFAULT_FREE_QUEUE_WAIT_SECONDS = 180.0
+DEFAULT_FREE_QUEUE_WAIT_SECONDS = 300.0
 MIN_FREE_QUEUE_WAIT_SECONDS = 30.0
-MAX_FREE_QUEUE_WAIT_SECONDS = 300.0
+MAX_FREE_QUEUE_WAIT_SECONDS = 600.0
 
 
 def _account_type(registry: Any, client_id: str) -> str:
