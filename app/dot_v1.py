@@ -4215,7 +4215,7 @@ def install_dot_v1(app: FastAPI):
             raise HTTPException(404,"Workspace files not found",headers=PRIVATE)
         user,_=await resolve_dot_task_principal(app,owner)
         result=await execute_compute(user,"desktop_session","list_workspace",{},task_id=str(task_id),
-                                     timeout_seconds=30,max_reply=4*1024*1024,raw_result=True)
+                                     timeout_seconds=30,max_reply=8*1024*1024,raw_result=True)
         rows=result.get("data") if isinstance(result,dict) else None
         if not isinstance(result,dict) or not result.get("ok") or not isinstance(rows,list) or len(rows)!=1 or not isinstance(rows[0],dict):
             raise HTTPException(502,"Workspace file index unavailable",headers=PRIVATE)
