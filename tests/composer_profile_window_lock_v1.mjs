@@ -189,6 +189,10 @@ const duringCleanup=await dirtyRestart.tryAcquireWindowPermit("idle-cleanup");
 assert.equal(duringCleanup.busy,true,
   "a cleanup that is clearing a shared composer must finish before another window is created");
 await dirtyRestart.releaseMutationLease("req_writing_f",exactCleanup.token,senderA);
+const afterCleanup=await dirtyRestart.tryAcquireWindowPermit("after-exact-cleanup");
+assert.equal(afterCleanup.ok,true,
+  "exact failed-draft cleanup must release the profile lease and resume window creation");
+await dirtyRestart.releaseWindowPermit(afterCleanup.token);
 assert.equal(await dirtyRestart.clearDirtyComposer(11),true);
 const afterDirtyRecovery=await dirtyRestart.tryAcquireWindowPermit("safe-after-cleanup");
 assert.equal(afterDirtyRecovery.ok,true);
