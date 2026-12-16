@@ -52,10 +52,15 @@ def _snapshot(summary: dict[str, Any]) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _snapshot_updated_at(summary: dict[str, Any]) -> int:
+def _inventory_verified_at(summary: dict[str, Any]) -> int:
+    snapshot = _snapshot(summary)
+    if "inventory_verified_at_ms" in snapshot:
+        value = snapshot["inventory_verified_at_ms"]
+        return value if type(value) is int and value > 0 else 0
+    # Workers built before the inventory watermark still use report freshness.
     try:
-        return int(_snapshot(summary).get("updated_at_ms") or 0)
-    except (TypeError, ValueError):
+        return int(snapshot.get("updated_at_ms") or 0)
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -107,7 +112,7 @@ def install_window_manager_v88_patch(app: FastAPI) -> FastAPI:
                 continue
             if _version_tuple(_worker_bundle_version(summary)) < LIVE_TRUTH_MIN_BUNDLE:
                 continue
-            before[client_id] = _snapshot_updated_at(summary)
+            before[client_id] = _inventory_verified_at(summary)
             control_id = "window_refresh_" + secrets.token_urlsafe(8).replace("-", "").replace("_", "")
             try:
                 await registry.send(client_id, {
@@ -132,7 +137,7 @@ def install_window_manager_v88_patch(app: FastAPI) -> FastAPI:
                 row = current.get(client_id)
                 if not row or not bool(row.get("online")):
                     continue
-                if _snapshot_updated_at(row) > before.get(client_id, 0):
+                if _inventory_verified_at(row) > before.get(client_id, 0):
                     verified.add(client_id)
             if verified == attempted:
                 break

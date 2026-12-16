@@ -68,9 +68,10 @@
   }
   function nativeDialogFocusableElements(root) {
     const focusable=[];
-    const pending=Array.from(root?.childNodes || []);
+    // Preserve DOM order so initial focus and Tab wrap follow nested actions.
+    const pending=Array.from(root?.childNodes || []).reverse();
     while(pending.length) {
-      const node=pending.shift();
+      const node=pending.pop();
       if(!node || typeof node!=="object")continue;
       const tag=String(node.tagName||"").toLowerCase();
       const hidden=node.hidden===true || node.getAttribute?.("aria-hidden")==="true" ||
@@ -94,7 +95,7 @@
           node.isConnected!==false && (nativeFocusable || tabFocusable))
         focusable.push(node);
       if(hidden || inert || styleHidden || disabled)continue;
-      pending.push(...Array.from(node.childNodes || []).filter(child=>child && typeof child==="object"));
+      pending.push(...Array.from(node.childNodes || []).filter(child=>child && typeof child==="object").reverse());
     }
     return focusable;
   }
@@ -436,6 +437,28 @@
     let positioningBound=false;
     let clickPinned=false;
     let suppressFocusReopen=false;
+    let nativeLinked=false;
+    const resetNativePopover=()=>{
+      nativeLinked=false;
+      if(links.getAttribute("popover")==="manual"){
+        try { if(links.matches(":popover-open"))links.hidePopover(); } catch (_) {}
+        links.removeAttribute("popover");
+      }
+    };
+    const showLinkedPopover=()=>{
+      const openModal=[...nativeDialogPortals].some(([overlay,entry])=>entry.modal && entry.open && overlay.isConnected);
+      if(context.dialogScope || openModal || typeof links.showPopover!=="function" || typeof links.hidePopover!=="function")return;
+      if(nativeLinked)return;
+      links.setAttribute("popover","manual");
+      links.style.margin="0";
+      // Older engines may open a popover while ignoring the source option.
+      let acceptedSource=false;
+      try {
+        links.showPopover({get source(){acceptedSource=true;return trigger;}});
+        nativeLinked=acceptedSource && links.matches(":popover-open");
+      } catch (_) {}
+      if(!nativeLinked)resetNativePopover();
+    };
     const placePopover=()=>{
       const rect=wrapper.getBoundingClientRect?.();
       const viewportWidth=Number(window.innerWidth);
@@ -503,6 +526,7 @@
         sourceChipPopoverPortals.set(wrapper,links);
         if(links.parentElement!==portalHost)portalHost.appendChild(links);
         links.setAttribute("data-open","true");
+        showLinkedPopover();
         ensureSourceChipPopoverDismissal();
         ensureSourceChipPortalObserver();
         activeSourceChipPopovers.set(wrapper,{close:closePopover,portal:links});
@@ -510,6 +534,7 @@
         placePopover();
       } else {
         links.setAttribute("data-open","false");
+        resetNativePopover();
         activeSourceChipPopovers.delete(wrapper);
         unbindPositioning();
       }
@@ -2683,8 +2708,14 @@
       portalHost.appendChild(overlay);
       nativeDialogPortals.set(overlay,{
         host:context.host,placeholder,trigger,triggerId:dialog.trigger_interaction_id,
-        sourceId:dialog.source_id,open:dialog.open,
+        sourceId:dialog.source_id,open:dialog.open,modal:dialog.modal,
       });
+      if(dialog.open && dialog.modal){
+        // A native popover's top layer would otherwise draw above this overlay.
+        for(const entry of [...activeSourceChipPopovers.values()]){
+          if(entry.portal.getAttribute("popover")==="manual")entry.close();
+        }
+      }
       ensureNativeDialogPortalObserver();
       if(dialog.open){
         const previous=context.previousFocusBySource?.get(dialog.source_id);

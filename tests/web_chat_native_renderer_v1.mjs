@@ -2402,3 +2402,23 @@ console.log("native-renderer-bounded-dialog-text-input-passed");
     assets:[],files:[],root:widget}));
   assert.ok(exactText(mixed).includes("CSS examples") && findAll(mixed,n=>n.textContent==="Run").length===1);
 }
+
+// Nested native actions participate in the dialog's ordinary DOM tab order.
+{
+  const nested=structuredClone(externalDialogSnapshot);
+  const controls=nested.root.children[1].children;
+  nested.root.children[1].children=[{tag:"div",children:[controls[0]]},controls[1]];
+  const host=new FakeElement("host");
+  document.body.appendChild(host);
+  assert.equal(interactiveRenderer.renderNativeSnapshot(host,nested,[],async()=>({ok:true})),true);
+  const overlay=findAll(document.body,node=>node.className==="native-dialog-portal-overlay").at(-1);
+  const dialog=overlay.childNodes[0];
+  const actions=findAll(dialog,node=>node.className==="native-action-control");
+  assert.equal(document.activeElement===actions[0],true,"focus must start at nested first action in DOM order");
+  actions[1].focus();
+  await dialog.dispatchEvent({type:"keydown",key:"Tab",shiftKey:false,preventDefault(){},stopPropagation(){}});
+  assert.equal(document.activeElement===actions[0],true,"Tab from DOM-last must wrap to nested first action");
+  await dialog.dispatchEvent({type:"keydown",key:"Tab",shiftKey:true,preventDefault(){},stopPropagation(){}});
+  assert.equal(document.activeElement===actions[1],true,"Shift+Tab from DOM-first must wrap to DOM-last");
+  host.remove();
+}

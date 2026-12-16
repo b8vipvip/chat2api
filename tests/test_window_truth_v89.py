@@ -61,7 +61,7 @@ def test_server_never_promotes_cached_active_rows_without_fresh_proof() -> None:
     assert "LIVE_TRUTH_REVISION = 90" in source
     assert "LIVE_TRUTH_MIN_BUNDLE = (0, 8, 27)" in source
     assert '"type": "window.manager.refresh"' in source
-    assert "_snapshot_updated_at(row) > before.get(client_id, 0)" in source
+    assert "_inventory_verified_at(row) > before.get(client_id, 0)" in source
     assert "if live_verified and login_ready:" in source
     assert '"cached_active_rows_suppressed"' in source
     assert 'truth_status = "upgrade-required"' in source
