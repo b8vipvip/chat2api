@@ -300,6 +300,7 @@
     $("dotDefaultMemory").checked = !!settings.use_memory;
     $("dotDefaultMultiAgent").checked = !!settings.multi_agent;
     $("dotDefaultDynamicAgents").checked = !!settings.dynamic_agents;
+    $("dotDefaultDesktopVision").checked = !!settings.desktop_vision;
     $("dotProactiveEnabled").checked = settings.proactive_enabled !== false;
     $("dotMemoryItems").textContent = (memoryItems.data || []).length
       ? "已保存 " + (memoryItems.data || []).length + " 条可检索记忆。可在上方编辑长期参考资料。"
@@ -329,6 +330,7 @@
       use_memory: $("dotDefaultMemory").checked,
       multi_agent: $("dotDefaultMultiAgent").checked,
       dynamic_agents: $("dotDefaultDynamicAgents").checked,
+      desktop_vision: $("dotDefaultDesktopVision").checked,
       proactive_enabled: $("dotProactiveEnabled").checked
     };
     await dotApi("/api/user/chat/dot/profile", {method:"PUT", body:JSON.stringify({
