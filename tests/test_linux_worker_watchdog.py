@@ -185,3 +185,12 @@ def test_linux_worker_scripts_have_valid_bash_syntax():
         ROOT / "scripts" / "linux_extension_autoreload.sh",
     ):
         subprocess.run(["bash", "-n", str(script)], check=True)
+
+
+
+def test_bootstrap_applies_worker_bundle_before_starting_chrome():
+    source = read(ROOT / "scripts" / "bootstrap_linux_worker.sh")
+    autoreload = source.index("systemctl start chat2api-extension-autoreload.service")
+    chrome = source.index("systemctl start chat2api-chrome.service")
+    assert autoreload < chrome
+    assert "production updates arrive through the server drain coordinator" in source
