@@ -76,8 +76,8 @@
       content.append(meta);
       if(["running","queued","paused","scheduled","pending_approval","manual"].includes(task.status)){
         const actions=document.createElement("div");actions.className="dot-task-actions";
-        if(task.status==="paused"||task.status==="scheduled")actions.append(actionButton("继续",()=>controlTask(task.id,"resume")));
-        if(task.status==="running"||task.status==="queued")actions.append(actionButton("暂停",()=>controlTask(task.id,"pause")));
+        if(task.status==="paused")actions.append(actionButton("继续",()=>controlTask(task.id,"resume")));
+        if(task.status==="scheduled"||(task.status==="running"&&(task.provider||task.multi_agent)))actions.append(actionButton("暂停",()=>controlTask(task.id,"pause")));
         if(task.status!=="pending_approval")actions.append(actionButton("停止",()=>controlTask(task.id,"stop")));
         content.append(actions);
       }
@@ -276,13 +276,13 @@
   }
   async function pauseAll(){
     const snapshot=await api(base);
-    const ids=(snapshot.tasks||[]).filter(t=>["running","queued"].includes(t.status)).map(t=>t.id);
+    const ids=(snapshot.tasks||[]).filter(t=>t.status==="scheduled"||(t.status==="running"&&(t.provider||t.multi_agent))).map(t=>t.id);
     for(const id of ids)await api(base+"/tasks/"+encodeURIComponent(id)+"/control/pause","POST",{});
     await refreshCurrent();
   }
   async function resumeAll(){
     const snapshot=await api(base);
-    const ids=(snapshot.tasks||[]).filter(t=>["paused","scheduled"].includes(t.status)).map(t=>t.id);
+    const ids=(snapshot.tasks||[]).filter(t=>t.status==="paused").map(t=>t.id);
     for(const id of ids)await api(base+"/tasks/"+encodeURIComponent(id)+"/control/resume","POST",{});
     await refreshCurrent();
   }
