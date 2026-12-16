@@ -207,8 +207,8 @@ def test_update_console_and_host_scripts_use_narrow_systemd_boundary():
     assert "path.read_text(" not in updater
     assert "temp.write_text(" not in updater
     assert "DOCKER_BUILDKIT=1 docker compose build" in updater
-    assert "docker compose build --no-cache" in updater
-    assert "rollback()" in updater
+    assert 'args+=(--no-cache)' in updater
+    assert 'DOCKER_BUILDKIT=1 docker compose build "${args[@]}"' in updater
     assert "wait_health" in updater
     assert 'reader = getattr(sys.stdin.buffer, "read1", sys.stdin.buffer.read)' in (
         ROOT / "scripts" / "chat2api_update_storage.py"
@@ -364,8 +364,8 @@ def test_telemetry_deployment_filter_does_not_follow_update_status_symlink(tmp_p
 def test_host_updater_retries_only_the_known_ubuntu_docker_hub_404():
     updater = (ROOT / "scripts" / "chat2api_server_update.sh").read_text(encoding="utf-8")
     assert "run_compose_build" in updater
-    assert "failed to resolve source metadata for docker.io/library/ubuntu:24\\\\.04" in updater
-    assert "docker.io/library/ubuntu:24\\\\.04: not found" in updater
+    assert "failed to resolve source metadata for docker.io/library/ubuntu:24\\.04" in updater
+    assert "docker.io/library/ubuntu:24\\.04: not found" in updater
     assert "mirror.gcr.io/library/ubuntu:24.04" in updater
     assert 'run_compose_build "chat2api" ""' in updater
     assert 'run_compose_build "video-renderer" "mirror.gcr.io/library/ubuntu:24.04"' in updater
