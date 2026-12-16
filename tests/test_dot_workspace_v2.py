@@ -206,12 +206,21 @@ def test_dot_workspace_api_scopes_conversations_and_settings(tmp_path, monkeypat
 
 
 
-def test_dot_workspace_never_advertises_unpersisted_desktop_workspace_exports():
+def test_dot_workspace_exposes_only_persisted_file_save_and_download_controls():
     from pathlib import Path
 
-    source = (Path(__file__).resolve().parents[1] / "app" / "dot_workspace_v2.js").read_text(encoding="utf-8")
-    assert "保存工作区" not in source
-    assert "保存并关闭桌面" not in source
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "app" / "dot_workspace_v2.js").read_text(encoding="utf-8")
+    runner = (root / "scripts" / "dot_compute_runner.py").read_text(encoding="utf-8")
+    adapter = (root / "app" / "dot_compute_v1.py").read_text(encoding="utf-8")
+    assert "保存工作区" in source
+    assert "保存并关闭桌面" in source
+    assert "state.fileConfigByTask[task.id]===true" in source
+    assert "loadWorkspaceFiles" in source
+    assert "/files/download?path=" in source
+    assert "此工作空间尚无独立文件附件" not in source
+    assert '"list_workspace","download_workspace_file"' in runner
+    assert '"list_workspace","download_workspace_file"' in adapter
     assert 'const manual=task.status==="paused"&&!task.stop_requested;' in source
     assert "正在执行当前人工操作，请等待完成后再继续接管。" in source
     assert "const keepBottom=root.scrollHeight-root.scrollTop-root.clientHeight<80;" in source
