@@ -3,7 +3,7 @@ import uuid
 
 import pytest
 
-from app.dot_v1 import DotGoal, DotStore, DotUserSettings
+from app.dot_v1 import DotGoal, DotProactiveRule, DotStore, DotUserSettings
 
 
 def make_goal(text, conversation_id=None, task_id=None):
@@ -97,3 +97,22 @@ def test_dot_legacy_tasks_are_migrated_to_individual_conversations(tmp_path):
     assert rows[0]["id"] == task["id"]
     assert rows[0]["title"] == "历史任务"
     assert migrated.conversation_tasks("owner", task["id"])[0]["id"] == task["id"]
+
+def test_dot_proactive_runs_share_a_persistent_conversation(tmp_path):
+    store = DotStore(tmp_path)
+    rule = store.create_proactive_rule(
+        "owner",
+        DotProactiveRule(goal="检查新的失败 Actions", model="default", interval_seconds=3600),
+    )
+    assert rule["conversation_id"]
+    with store.tx() as db:
+        db.execute("UPDATE dot_proactive_rules SET next_run=0 WHERE owner=? AND id=?", ("owner", rule["id"]))
+    due = store.due_proactive_rules()
+    assert any(item["id"] == rule["id"] for item in due)
+    task = store.materialize_proactive_rule("owner", rule["id"])
+    assert task["conversation_id"] == rule["conversation_id"]
+    assert store.conversation_tasks("owner", rule["conversation_id"])[0]["id"] == task["id"]
+
+    with store.tx() as db:
+        db.execute("UPDATE dot_user_settings SET proactive_enabled=0 WHERE owner=?", ("owner",))
+    assert not any(item["id"] == rule["id"] for item in store.due_proactive_rules())
