@@ -39,6 +39,7 @@ GENERATION_HEALTH_FILE = Path(
     )
 )
 GENERATION_HEALTH_MAX_AGE_SECONDS = 300
+REQUIRED_GENERATION_PROBES = ("chatgpt_home", "conversation_route", "sentinel_route")
 
 base.AGENT_VERSION = AGENT_VERSION
 base.ALLOWED_COMMANDS = set(base.ALLOWED_COMMANDS) | {"upgrade_worker"}
@@ -105,9 +106,20 @@ def _generation_proxy_test() -> dict[str, object]:
         parsed = _probe_line(line)
         if parsed:
             probes.append(parsed)
-    landing = next((item for item in probes if item.get("name") == "chatgpt_home"), None)
+    probes_by_name = {
+        str(item.get("name") or ""): item
+        for item in probes
+    }
+    landing = probes_by_name.get("chatgpt_home")
     http_status = str((landing or {}).get("http_status") or "000")[:8]
-    ready = result.returncode == 0 and bool(probes) and all(item.get("ok") is True for item in probes)
+    # network_access is separate diagnostic telemetry, not a generation gate.
+    # The shell probe deliberately allows it to fail when all real ChatGPT
+    # endpoints are reachable; mirror that contract here instead of treating
+    # ipwho.is or another generic network probe as a hard dependency.
+    ready = result.returncode == 0 and all(
+        name in probes_by_name and probes_by_name[name].get("ok") is True
+        for name in REQUIRED_GENERATION_PROBES
+    )
     return {
         "ok": ready,
         "http_status": http_status,
