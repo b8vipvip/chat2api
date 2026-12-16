@@ -356,7 +356,7 @@ build_new_image() {
   # official Ubuntu 24.04 tag. Retry only this known resolver failure, using
   # Google's Docker Hub mirror for the isolated renderer base image. The API
   # image is rebuilt separately first, and deployment remains gated on both.
-  if grep -Eq 'failed to resolve source metadata for docker.io/library/ubuntu:24\\.04|docker.io/library/ubuntu:24\\.04: not found' "$build_log"; then
+  if grep -Eq 'failed to resolve source metadata for docker.io/library/ubuntu:24\.04|docker.io/library/ubuntu:24\.04: not found' "$build_log"; then
     log "Docker Hub mirror did not resolve ubuntu:24.04; retrying exact services with mirror.gcr.io"
     if run_compose_build "chat2api" ""; then
       if run_compose_build "video-renderer" "mirror.gcr.io/library/ubuntu:24.04"; then
