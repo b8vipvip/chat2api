@@ -22,6 +22,7 @@ from contextlib import asynccontextmanager, contextmanager
 import logging
 from pathlib import Path
 from urllib.parse import quote
+import unicodedata
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
@@ -4216,7 +4217,7 @@ def install_dot_v1(app: FastAPI):
         result=await execute_compute(user,"desktop_session","list_workspace",{},task_id=str(task_id),
                                      timeout_seconds=30,max_reply=4*1024*1024,raw_result=True)
         rows=result.get("data") if isinstance(result,dict) else None
-        if not result.get("ok") or not isinstance(rows,list) or len(rows)!=1 or not isinstance(rows[0],dict):
+        if not isinstance(result,dict) or not result.get("ok") or not isinstance(rows,list) or len(rows)!=1 or not isinstance(rows[0],dict):
             raise HTTPException(502,"Workspace file index unavailable",headers=PRIVATE)
         files=rows[0].get("files",[])
         if not isinstance(files,list):
@@ -4244,7 +4245,7 @@ def install_dot_v1(app: FastAPI):
                 raise HTTPException(404,"Workspace file not found",headers=PRIVATE) from error
             raise
         rows=result.get("data") if isinstance(result,dict) else None
-        if not result.get("ok") or not isinstance(rows,list) or len(rows)!=1 or not isinstance(rows[0],dict):
+        if not isinstance(result,dict) or not result.get("ok") or not isinstance(rows,list) or len(rows)!=1 or not isinstance(rows[0],dict):
             raise HTTPException(502,"Workspace file unavailable",headers=PRIVATE)
         entry=rows[0]
         if entry.get("name")!=path or type(entry.get("size")) is not int or not isinstance(entry.get("data"),str):
