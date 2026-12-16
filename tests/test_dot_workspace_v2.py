@@ -6,12 +6,13 @@ import pytest
 from app.dot_v1 import DotGoal, DotProactiveRule, DotStore, DotUserSettings
 
 
-def make_goal(text, conversation_id=None, task_id=None):
+def make_goal(text, conversation_id=None, task_id=None, provider=""):
     return DotGoal(
         goal=text,
         model="default",
         idempotency_key=task_id or uuid.uuid4(),
         conversation_id=uuid.UUID(conversation_id) if conversation_id else None,
+        provider=provider,
     )
 
 
@@ -216,3 +217,22 @@ def test_dot_workspace_never_advertises_unpersisted_desktop_workspace_exports():
     assert "const keepBottom=root.scrollHeight-root.scrollTop-root.clientHeight<80;" in source
     assert 'window.addEventListener("pageshow"' in source
     assert 'document.addEventListener("visibilitychange"' in source
+
+
+
+def test_dot_conversation_context_never_crosses_tool_provider_boundaries(tmp_path):
+    store = DotStore(tmp_path)
+    conversation = store.create_conversation("owner", "多工具对话")
+    gmail_task = store.create("owner", make_goal("读取客户邮件", conversation["id"], provider="gmail"))
+    claimed = store.claim("owner", gmail_task["id"])
+    store.finish("owner", gmail_task["id"], claimed["request_id"], "completed", "邮件中包含私有客户资料")
+
+    github_task = store.create("owner", make_goal("检查仓库 CI", conversation["id"], provider="github"))
+    assert json.loads(github_task["conversation_context"]) == []
+
+    next_gmail_task = store.create("owner", make_goal("继续总结同一邮件", conversation["id"], provider="gmail"))
+    history = json.loads(next_gmail_task["conversation_context"])
+    assert history == [
+        {"role": "user", "content": "读取客户邮件"},
+        {"role": "assistant", "content": "邮件中包含私有客户资料"},
+    ]
