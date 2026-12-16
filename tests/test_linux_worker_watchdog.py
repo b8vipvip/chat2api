@@ -98,6 +98,9 @@ def test_installer_adds_systemd_watchdog_service_and_timer():
 def test_extension_autoreload_uses_git_tree_version_and_single_attempt_failure_guard():
     source = read(ROOT / "scripts" / "linux_extension_autoreload.sh")
 
+    assert 'CENTRAL_SYNC_ENABLED="${CHAT2API_EXTENSION_CENTRAL_SYNC}"' in source
+    assert 'CENTRAL_SYNC_ENABLED=0' in source
+    assert "explicit opt-in" in source
     for token in (
         'git -C "${repo_real}" rev-parse "HEAD:${extension_rel}"',
         'status --porcelain --untracked-files=all',
