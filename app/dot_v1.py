@@ -3235,7 +3235,8 @@ class DotRuntime:
             check_dot_model(self.app,current_principal,task["model"])
             verify_binding(self.app,task)
             context={"provider":provider,"steps":json.dumps(history,ensure_ascii=False),
-                     "goal":goal,"instructions":task["instructions"]}
+                     "goal":goal,"instructions":task["instructions"],
+                     "conversation_context":task.get("conversation_context","[]")}
             if ordinal<MAX_AGENT_READ_STEPS:
                 messages=planner_messages(context)
                 messages[0]["content"]+=" Independent provider agent; at most "+str(MAX_AGENT_READ_STEPS-ordinal)+" read calls remain."
@@ -4598,7 +4599,7 @@ def install_dot_v1(app: FastAPI):
             raise HTTPException(409, "Selected tool is disabled or not authorized", headers=PRIVATE)
         try:
             return response(await asyncio.to_thread(store.create, owner, body, connection_binding))
-        except ValueError as error:
+        except (KeyError,ValueError) as error:
             raise conflict(error) from error
 
     @app.post("/api/user/chat/dot/tasks/{task_id}/run")
