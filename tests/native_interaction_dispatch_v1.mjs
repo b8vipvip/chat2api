@@ -112,6 +112,37 @@ focusOps.length=0;
 assert.equal((await recover()).reason,"worker-window-no-longer-foreground");
 assert.equal(focusOps.length,0);
 chromeHasFocus=true;
+{
+  const beforeSubmit=()=>new Promise(resolve=>listeners[0](
+    {type:"chat2api.page.visibility.recover",requestId:hiddenRequestId,prepareSubmit:true},
+    {tab:{id:tab.id}},resolve));
+  const peer={id:27,windowId:7,active:true,url:"https://chatgpt.com/"};
+  state.requestTabs.set("req_peer",{tabId:peer.id,windowId:peer.windowId});
+  state.visibilityFocusLeases.set("req_peer",{workerWindowId:peer.windowId});
+  const get=context.chrome.tabs.get;
+  context.chrome.tabs.get=async id=>id===peer.id?peer:{...await get(id),active:true};
+  const owner={mutation_active:true,mutation_request_id:hiddenRequestId,mutation_tab_id:tab.id};
+  context.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__={
+    snapshot:()=>owner,mutation:{purpose:"request-compose-submit"}};
+  focusedWindowId=99;
+  assert.equal((await beforeSubmit()).ok,false,"an unrelated foreground window stays focused");
+  focusedWindowId=peer.windowId;
+  assert.equal((await recover()).ok,false,"passive events cannot switch Worker windows");
+  owner.mutation_request_id="req_peer";
+  assert.equal((await beforeSubmit()).ok,false,"a waiting request cannot take focus");
+  owner.mutation_request_id=hiddenRequestId;
+  peer.active=false;
+  assert.equal((await beforeSubmit()).ok,false);
+  peer.active=true;
+  assert.equal(focusOps.length,0);
+  assert.equal((await beforeSubmit()).ok,true);
+  assert.equal(focusedWindowId,tab.windowId);
+  assert.equal(focusOps.length,1);
+  context.chrome.tabs.get=get;
+  state.requestTabs.delete("req_peer");
+  state.visibilityFocusLeases.delete("req_peer");
+  delete context.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__;
+}
 listeners[0]({type:"chat2api.event",event:{type:"chat.completed",request_id:hiddenRequestId}});
 await new Promise(resolve=>setTimeout(resolve,0));
 assert.equal(focusedWindowId,99,"terminal event restores the user's previous window");

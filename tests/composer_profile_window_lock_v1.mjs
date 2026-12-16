@@ -85,15 +85,20 @@ assert.equal(blockedDuringCreate.reason,"window_creation_in_progress");
 assert.equal(await coordinator.registerPendingWindow(permit.token,22,202,"pool-standby"),true);
 assert.equal(await coordinator.releaseWindowPermit(permit.token),true);
 
-const blockedUntilEmptyProof=await coordinator.acquireMutationLease("req_writing_c","request-compose-submit",senderB);
+const pendingSender={tab:tabs.get(22)};
+const blockedUntilEmptyProof=await coordinator.acquireMutationLease("req_writing_c","request-compose-submit",pendingSender);
 assert.equal(blockedUntilEmptyProof.busy,true);
 assert.equal(blockedUntilEmptyProof.reason,"new_window_not_verified");
-assert.equal((await coordinator.tryAcquireWindowPermit("second-window")).busy,true,
-  "a second window cannot open while the first new page is still unverified");
+const nextWindow=await coordinator.tryAcquireWindowPermit("second-window");
+assert.equal(nextWindow.ok,true,"a loading tab cannot prevent replenishment");
+await coordinator.releaseWindowPermit(nextWindow.token);
 
 const restarted=makeContext();
-const restartedBusy=await restarted.acquireMutationLease("req_writing_c","request-compose-submit",senderB);
+const restartedBusy=await restarted.acquireMutationLease("req_writing_c","request-compose-submit",pendingSender);
 assert.equal(restartedBusy.busy,true);
+const otherReady=await restarted.acquireMutationLease("req_writing_c","request-compose-submit",senderB);
+assert.equal(otherReady.ok,true,"a verified neighbor can accept work during verification");
+await restarted.releaseMutationLease("req_writing_c",otherReady.token,senderB);
 assert.equal(restarted.snapshot().pending_window_verification,1,
   "pending new-window verification survives an MV3 service-worker restart");
 assert.equal(await restarted.markWindowReady(22),true);
@@ -108,7 +113,7 @@ assert.equal(crashPermit.ok,true);
 tabs.set(33,{id:33,windowId:303,url:"https://chatgpt.com/",status:"loading"});
 const afterCreateCrash=makeContext();
 const recoveredCreation=await afterCreateCrash.acquireMutationLease(
-  "req_writing_d","request-compose-submit",senderB,
+  "req_writing_d","request-compose-submit",{tab:tabs.get(33)},
 );
 assert.equal(recoveredCreation.busy,true);
 assert.equal(recoveredCreation.reason,"new_window_not_verified");
@@ -130,18 +135,36 @@ assert.equal(blockedAfterMutationRestart.busy,true,
 assert.equal(blockedAfterMutationRestart.reason,"composer_mutation_in_progress");
 await afterMutationRestart.releaseMutationLease("req_writing_e",persistedMutation.token,senderA);
 
-// A terminal/ambiguous leftover is a persistent profile-wide blocker, not
-// merely a local standby classification.
-assert.equal(await afterMutationRestart.markComposerDirty(11,"req_writing_f","submission-outcome-unconfirmed",42),true);
+// End just the opening exclusion. Preserve writer ownership through cleanup,
+// and never re-arm it with a delayed heartbeat after an MV3 restart.
+const sending=await afterMutationRestart.acquireMutationLease("req_sending","request-compose-submit",senderA);
+assert.equal((await afterMutationRestart.renewMutationLease("req_sending",sending.token,senderB,"finished")).ok,false);
+assert.equal(afterMutationRestart.snapshot().prompt_write_active,true);
+assert.equal((await afterMutationRestart.renewMutationLease("req_sending",sending.token,senderA,"finished")).ok,true);
+const awaitingProof=makeContext();
+assert.equal((await awaitingProof.renewMutationLease("req_sending",sending.token,senderA)).ok,true);
+assert.equal(awaitingProof.snapshot().prompt_write_active,false);
+assert.equal(awaitingProof.snapshot().mutation_active,true);
+const duringProof=await awaitingProof.tryAcquireWindowPermit("after-write-before-proof");
+assert.equal(duringProof.ok,true);
+assert.equal((await awaitingProof.renewMutationLease("req_sending",sending.token,senderA,"repair")).busy,true);
+await awaitingProof.releaseWindowPermit(duringProof.token);
+assert.equal((await awaitingProof.renewMutationLease("req_sending",sending.token,senderA,"repair")).ok,true);
+assert.equal((await awaitingProof.tryAcquireWindowPermit("during-repair")).busy,true);
+assert.equal((await awaitingProof.renewMutationLease("req_sending",sending.token,senderA,"finished")).ok,true);
+await awaitingProof.releaseMutationLease("req_sending",sending.token,senderA);
+
+assert.equal(await awaitingProof.markComposerDirty(11,"req_writing_f","submission-outcome-unconfirmed",42),true);
 const dirtyRestart=makeContext();
-const blockedByDirty=await dirtyRestart.tryAcquireWindowPermit("must-not-open");
-assert.equal(blockedByDirty.busy,true);
+const despiteDirty=await dirtyRestart.tryAcquireWindowPermit("recover-pool");
+assert.equal(despiteDirty.ok,true);
 assert.equal(dirtyRestart.snapshot().dirty_composer_tabs,1,
   "dirty composer quarantine survives an MV3 service-worker restart");
-assert.equal(blockedByDirty.reason,"profile_composer_dirty");
-const blockedOtherRequest=await dirtyRestart.acquireMutationLease("req_writing_g","request-compose-submit",senderB);
-assert.equal(blockedOtherRequest.busy,true);
-assert.equal(blockedOtherRequest.reason,"profile_composer_dirty");
+await dirtyRestart.releaseWindowPermit(despiteDirty.token);
+const otherRequest=await dirtyRestart.acquireMutationLease("req_writing_g","request-compose-submit",senderB);
+assert.equal(otherRequest.ok,true);
+assert.equal((await dirtyRestart.tryAcquireWindowPermit("writing-elsewhere")).busy,true);
+await dirtyRestart.releaseMutationLease("req_writing_g",otherRequest.token,senderB);
 const blockedSameTabWrite=await dirtyRestart.acquireMutationLease("req_writing_h","request-compose-submit",senderA);
 assert.equal(blockedSameTabWrite.busy,true,
   "a dirty tab cannot begin another prompt write before exact recovery");
@@ -150,6 +173,9 @@ const exactCleanup=await dirtyRestart.acquireMutationLease(
 );
 assert.equal(exactCleanup.ok,true,
   "the dirty tab may acquire the cleanup-only recovery lease for its exact prior request");
+const duringCleanup=await dirtyRestart.tryAcquireWindowPermit("idle-cleanup");
+assert.equal(duringCleanup.ok,true,"cleanup is not a prompt write");
+await dirtyRestart.releaseWindowPermit(duringCleanup.token);
 await dirtyRestart.releaseMutationLease("req_writing_f",exactCleanup.token,senderA);
 assert.equal(await dirtyRestart.clearDirtyComposer(11),true);
 const afterDirtyRecovery=await dirtyRestart.tryAcquireWindowPermit("safe-after-cleanup");
@@ -162,7 +188,8 @@ failNextSessionWrite = true;
 assert.equal(await dirtyRestart.clearDirtyComposer(11),false);
 assert.equal(dirtyRestart.snapshot().dirty_composer_tabs,1,
   "a failed dirty-marker write restores the fail-closed in-memory marker");
-assert.equal((await dirtyRestart.tryAcquireWindowPermit("must-stay-blocked")).reason,"profile_composer_dirty");
+assert.equal((await dirtyRestart.acquireMutationLease("req_retry_k","request-compose-submit",senderA)).reason,
+  "profile_composer_dirty","a failed durable cleanup cannot release this tab");
 assert.equal(await dirtyRestart.clearDirtyComposer(11),true);
 
 const persistenceLease=await dirtyRestart.acquireMutationLease("req_writing_l","request-compose-submit",senderB);
@@ -244,4 +271,11 @@ const opened=await staggerContext.chat2apiCreateWindowStaggered(
 assert.equal(opened.id,303);
 assert.deepEqual(order,["permit","storage","beforeCreate","create","pending","release"]);
 
-console.log("Worker profile-wide composer lease blocks window creation, survives MV3 restart, and holds new pages until empty-composer verification");
+const listener=runtimeListeners.at(-1);
+for(const type of ["mark-dirty","mark-clean"]){
+  const result=await new Promise(resolve=>listener({
+    type:"chat2api.composer-profile."+type,tabId:11,requestId:"req_own_tab"
+  },senderA,resolve));
+  assert.equal(result.ok,true,"marker RPC follows the content-side {ok} contract");
+}
+console.log("Worker prompt writes exclude window creation. Pending verification and dirty composers stay tab-local across MV3 restarts.");

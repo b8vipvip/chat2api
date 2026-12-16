@@ -68,9 +68,10 @@
   }
   function nativeDialogFocusableElements(root) {
     const focusable=[];
-    const pending=Array.from(root?.childNodes || []);
+    // Preserve DOM order so initial focus and Tab wrap follow nested actions.
+    const pending=Array.from(root?.childNodes || []).reverse();
     while(pending.length) {
-      const node=pending.shift();
+      const node=pending.pop();
       if(!node || typeof node!=="object")continue;
       const tag=String(node.tagName||"").toLowerCase();
       const hidden=node.hidden===true || node.getAttribute?.("aria-hidden")==="true" ||
@@ -94,7 +95,7 @@
           node.isConnected!==false && (nativeFocusable || tabFocusable))
         focusable.push(node);
       if(hidden || inert || styleHidden || disabled)continue;
-      pending.push(...Array.from(node.childNodes || []).filter(child=>child && typeof child==="object"));
+      pending.push(...Array.from(node.childNodes || []).filter(child=>child && typeof child==="object").reverse());
     }
     return focusable;
   }
@@ -436,6 +437,28 @@
     let positioningBound=false;
     let clickPinned=false;
     let suppressFocusReopen=false;
+    let nativeLinked=false;
+    const resetNativePopover=()=>{
+      nativeLinked=false;
+      if(links.getAttribute("popover")==="manual"){
+        try { if(links.matches(":popover-open"))links.hidePopover(); } catch (_) {}
+        links.removeAttribute("popover");
+      }
+    };
+    const showLinkedPopover=()=>{
+      const openModal=[...nativeDialogPortals].some(([overlay,entry])=>entry.modal && entry.open && overlay.isConnected);
+      if(context.dialogScope || openModal || typeof links.showPopover!=="function" || typeof links.hidePopover!=="function")return;
+      if(nativeLinked)return;
+      links.setAttribute("popover","manual");
+      links.style.margin="0";
+      // Older engines may open a popover while ignoring the source option.
+      let acceptedSource=false;
+      try {
+        links.showPopover({get source(){acceptedSource=true;return trigger;}});
+        nativeLinked=acceptedSource && links.matches(":popover-open");
+      } catch (_) {}
+      if(!nativeLinked)resetNativePopover();
+    };
     const placePopover=()=>{
       const rect=wrapper.getBoundingClientRect?.();
       const viewportWidth=Number(window.innerWidth);
@@ -503,6 +526,7 @@
         sourceChipPopoverPortals.set(wrapper,links);
         if(links.parentElement!==portalHost)portalHost.appendChild(links);
         links.setAttribute("data-open","true");
+        showLinkedPopover();
         ensureSourceChipPopoverDismissal();
         ensureSourceChipPortalObserver();
         activeSourceChipPopovers.set(wrapper,{close:closePopover,portal:links});
@@ -510,6 +534,7 @@
         placePopover();
       } else {
         links.setAttribute("data-open","false");
+        resetNativePopover();
         activeSourceChipPopovers.delete(wrapper);
         unbindPositioning();
       }
@@ -1828,6 +1853,29 @@
   const TABLE_TAGS = new Set(["table","thead","tbody","tr","th","td"]);
   const TABLE_GEOMETRY = new Set([...FLOW_DIMENSIONS,"whiteSpace","padding","marginTop","marginBottom","borderWidth","borderStyle","borderRadius","borderSpacing","borderCollapse","boxSizing","display"]);
   const SHELL_GEOMETRY = new Set([...FLOW_DIMENSIONS,"display","padding","marginTop","marginBottom","gap","rowGap","columnGap","gridTemplateColumns","flexDirection","flexWrap","alignItems","justifyContent","alignSelf","justifySelf","borderStyle","borderWidth","borderRadius","boxSizing","whiteSpace"]);
+  // A captured editor often wraps one pre in multiple painted flex boxes
+  // with a language chip and a viewport scroll action. Our own code card
+  // owns that presentation. Keep mixed prose, widgets and media intact.
+  function codeLayout(node,children,plainWrapper) {
+    if(node.tag==="pre")return children.some(part=>part.interactive)?null:{pre:node};
+    if(node.tag==="button" && (node.control?.kind==="copy" ||
+       (node.control?.kind==="action" &&
+        /^(?:scroll to (?:the )?(?:bottom|top)|滚动到(?:底部|顶部)|回到顶部)$/i.test(String(node.control.label || "").trim()))))
+      return {toolbar:true};
+    if(!plainWrapper && !(node.tag==="p" && !node.control && !node.interaction_id))return null;
+    let label=(node.text || "").trim(), pre=null, toolbar=false;
+    for(const child of children) {
+      if(child.empty)continue;
+      const part=child.code;
+      if(!part || (part.pre && pre) || (part.label && (pre || label)))return null;
+      pre ||= part.pre;
+      label ||= part.label;
+      toolbar ||= part.toolbar;
+    }
+    if(label && (label.length>32 || /\s/.test(label) || !normalizeCodeLanguage(label)))return null;
+    if(!plainWrapper && (pre || toolbar))return null;
+    return {pre,label,toolbar};
+  }
   // Inspect once per snapshot. A full-bleed Worker table shell may be a
   // flex column with a wide inner div and empty decoration siblings.
   // Only collapse wrappers that contain tables and no other semantic
@@ -1852,12 +1900,19 @@
       const images=node.tag==='img'?1:children.reduce((sum,item)=>sum+item.images,0);
       const imageOnly=node.tag==='img'||(plainWrapper&&!text&&images===1&&children.every(item=>item.empty||item.imageOnly));
       const imagePresentation=imageOnly && (hasExplicitImageSlot(node) || children.some(item=>item.imagePresentation));
-      const info={empty,tables,tableOnly,tableShell,prose,images,imageOnly,imagePresentation};
+      const interactive=Boolean(node.interaction_id || node.control || children.some(part=>part.interactive));
+      const code=codeLayout(node,children,plainWrapper);
+      const info={empty,tables,tableOnly,tableShell,prose,images,imageOnly,imagePresentation,code,interactive};
       layouts.set(node,info);
       return info;
     }
     visit(root);
     return layouts;
+  }
+  // Polling and rendering must agree for archived snapshots as well as new ones.
+  function codeCardFilter(root) {
+    const layouts=classifyLayout(root);
+    return node=>Boolean(layouts.get(node)?.code?.pre);
   }
   // Computed grid tracks are Worker-viewport pixels, not responsive CSS.
   // Preserve the column count and relative proportions at client width.
@@ -2076,6 +2131,11 @@
   function createNode(value,snapshot,depth,context) {
     if (depth > 64) throw new Error("native tree depth exceeded");
     const tag = value.tag;
+    const card=context.layouts.get(value)?.code;
+    if(card?.pre && card.pre!==value){
+      return createNode(card.pre,snapshot,depth+1,{...context,
+        codeLanguageHint:card.label || context.codeLanguageHint});
+    }
     // A source pill contains nested flex wrappers. The first matching
     // ancestor owns the whole chip; descendants must not attach a second,
     // partial set of links before the grouped "+N" label is processed.
@@ -2545,7 +2605,7 @@
         let child=children[childIndex];
         if(context.layouts.get(value)?.tableShell && context.layouts.get(child)?.empty)continue;
         let nextContext=childContext;
-        const languageHint=nativeLanguageLabel(child);
+        const languageHint=context.layouts.get(child)?.code?.label && nativeLanguageLabel(child);
         const next=children[childIndex+1];
         if(languageHint && next && nativePreCount(next)===1 && !nativeTextOutsidePre(next).trim()){
           const detected=nativeCodeLanguageForNode(next);
@@ -2648,8 +2708,14 @@
       portalHost.appendChild(overlay);
       nativeDialogPortals.set(overlay,{
         host:context.host,placeholder,trigger,triggerId:dialog.trigger_interaction_id,
-        sourceId:dialog.source_id,open:dialog.open,
+        sourceId:dialog.source_id,open:dialog.open,modal:dialog.modal,
       });
+      if(dialog.open && dialog.modal){
+        // A native popover's top layer would otherwise draw above this overlay.
+        for(const entry of [...activeSourceChipPopovers.values()]){
+          if(entry.portal.getAttribute("popover")==="manual")entry.close();
+        }
+      }
       ensureNativeDialogPortalObserver();
       if(dialog.open){
         const previous=context.previousFocusBySource?.get(dialog.source_id);
@@ -2853,5 +2919,5 @@
       return true;
     } catch (_) { nativeRenderGenerations.delete(host); clearNativeDialogPortalsForHost(host); return false; }
   }
-  window.Chat2APINativeRendererV1 = Object.freeze({validateSnapshot,renderNativeSnapshot,safeMediaUrl,safeGeneratedFileUrl,safeExternalLinkUrl,highlightCodeElement,normalizeCodeLanguage,detectCodeLanguage,flushPlaybackWithin});
+  window.Chat2APINativeRendererV1 = Object.freeze({validateSnapshot,renderNativeSnapshot,codeCardFilter,safeMediaUrl,safeGeneratedFileUrl,safeExternalLinkUrl,highlightCodeElement,normalizeCodeLanguage,detectCodeLanguage,flushPlaybackWithin});
 })();

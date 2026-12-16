@@ -58,10 +58,9 @@
     composerOpenBarrierDiagnostic: null,
     dirtyStandbyTabs: new Set(),
     uncertainDirtyStandbyTabs: new Set(),
-    // Every Worker is automated: a non-empty composer is abnormal state,
-    // never a user draft. The quarantine/protected sets are diagnostic
-    // classifications only; confirmed dirty or uncertain composers both
-    // block every new ChatGPT surface until that page is verified empty.
+    // Dirty/uncertain composers are local admission failures. They count
+    // toward the physical target without stopping unrelated window creation.
+    idleComposerClears: 0,
     replenishableDirtyStandbyTabs: new Set(),
     protectedDirtyStandbyTabs: new Set(),
     reconcilePromise: null,
@@ -368,23 +367,32 @@
     // extension service worker because hidden page timers may be throttled.
     if (!state.runtimeDocumentEpoch.has(tabId)) state.runtimeDocumentEpoch.set(tabId, {});
     const epoch = state.runtimeDocumentEpoch.get(tabId);
-    let latest = await readDraftStatus(tabId,"",true,true);
-    if(latest?.ok!==true || latest.revision!==1 || latest.standby_ready!==true
-        || latest.composer_present!==true || latest.composer_empty!==true) return latest;
-    for (let sample = 1; sample < 4; sample += 1) {
-      await sleep(150);
+    let latest;
+    let retried = false;
+    for (let sample = 0; sample < 4; sample += 1) {
+      if (sample) await sleep(150);
       if (state.runtimeDocumentEpoch.get(tabId) !== epoch) return null;
-      latest = await readDraftStatus(tabId);
-      if (latest?.ok!==true || latest.revision!==1 || latest.standby_ready!==true
-          || latest.composer_present!==true || latest.composer_empty!==true
-          || latest.active_request===true || latest.mutation_pending===true) return latest;
+      latest = sample ? await readDraftStatus(tabId) : await readDraftStatus(tabId,"",true,true);
+      if (state.runtimeDocumentEpoch.get(tabId) !== epoch) return null;
+      if (latest?.draft_cleanup_reason === "idle-pool-residue-cleared") state.idleComposerClears += 1;
+      if (latest?.ok !== true || latest.revision !== 1 || latest.composer_present !== true
+          || latest.active_request === true || latest.mutation_pending === true) return latest;
+      // ChatGPT can restore a draft after the first empty frame. Give it
+      // one more recovery attempt, then start four fresh samples from zero.
+      if (sample && !retried && latest.composer_empty === false) {
+        retried = true;
+        sample = -1;
+        continue;
+      }
+      if (latest.standby_ready !== true || latest.composer_empty !== true) return latest;
     }
-    return state.runtimeDocumentEpoch.get(tabId) === epoch ? latest : null;
+    return latest;
   }
 
   async function composerOpenBarrier(value, options = {}) {
-    // Reconcile and slot allocation share the pool's serial gate. A reserved
-    // slot without a fully established route cannot yet prove submission.
+    // The coordinator serializes the final Chrome operation with prompt
+    // writers, including after MV3 restart. A reservation, delayed submit,
+    // idle draft or pending readiness check is not itself a prompt write.
     const allowedRequestId = String(options?.allowUnsubmittedRequestId || "");
     const allowedTabId = Number(options?.allowTabId);
     const report = (reason, requestCount = 0, failedProofs = 0) => {
@@ -401,8 +409,11 @@
       };
       return reason === "clear";
     };
-    if (!value) return report("router_unavailable");
-    if (state.reservations.size || value.terminalSettlements?.size) return report("reservation_or_terminal_pending");
+    // Startup may expose the router singleton before its persisted route
+    // inventory has hydrated. Never interpret that empty in-memory snapshot as
+    // proof that no request is active; wait for the router's real authority.
+    if (!value || value.loaded !== true) value = await routerReady();
+    if (!value || value.loaded !== true) return report("router_not_ready");
     // Never infer absence from the pool's best-effort filtered inventory.
     // A failed Chrome query must defer, not grant permission to open.
     const windows=await chrome.windows.getAll({populate:true}).catch(()=>null);
@@ -416,33 +427,17 @@
         state.uncertainDirtyStandbyTabs.delete(id);
       }
     }
-    // A non-empty composer in an automatic Worker is not a user draft. It is
-    // abnormal automation residue or cross-tab profile contamination. Rebuild
-    // the idle-tab evidence on every window operation instead of trusting only
-    // in-memory flags, which are lost on an MV3 service-worker restart.
-    if(typeof value.pruneMissingRoutes==="function")await value.pruneMissingRoutes(windows);
-    if(state.reservations.size || value.terminalSettlements?.size)return report("reservation_or_terminal_pending");
-
+    if (typeof value.pruneMissingRoutes === "function") await value.pruneMissingRoutes(windows);
     const requests = new Map();
-    const activeRequestTabs = new Set();
     for (const route of Object.values(value.routes || {})) {
-      if (route?.inflight_request_id) {
-        requests.set(String(route.inflight_request_id),route.tab_id);
-        if (Number.isInteger(route.tab_id)) activeRequestTabs.add(route.tab_id);
-      }
+      if (route?.inflight_request_id) requests.set(String(route.inflight_request_id), route.tab_id);
     }
     for (const [id, active] of value.activeRequests || []) {
-      if (!requests.has(String(id))) requests.set(String(id),active?.tab_id);
-      if (Number.isInteger(active?.tab_id)) activeRequestTabs.add(active.tab_id);
+      if (!requests.has(String(id))) requests.set(String(id), active?.tab_id);
     }
-    if ([...requests.values()].some(id=>!Number.isInteger(id))) return report("request_tab_unknown", requests.size);
 
-    // Saved-route recovery is the sole exception to the normal rule that an
-    // active request must prove its submit completed before another window
-    // operation can proceed. It may exclude only the exact request owning the
-    // exact tab being reset, and only while that tab is still empty and no UI
-    // mutation has started. The held window permit prevents the request from
-    // acquiring its composer lease until navigation and readiness proof finish.
+    // Navigating the specific surface of a saved request still requires
+    // matching live ownership and an untouched, empty editor on that tab.
     if (allowedRequestId) {
       if (!Number.isInteger(allowedTabId) || requests.get(allowedRequestId) !== allowedTabId) {
         return report("allowed_request_tab_mismatch", requests.size, 1);
@@ -464,73 +459,10 @@
       requests.delete(allowedRequestId);
     }
 
-    const diagnosticTabs = globalThis.__CHAT2API_NATIVE_PAGE_DIAG_TAB_IDS_V1__;
-    const idleChatTabs = windows.flatMap(win => (Array.isArray(win.tabs) ? win.tabs : [])
-      .filter(tab => Number.isInteger(tab?.id)
-        && !diagnosticTabs?.has?.(tab.id)
-        && tab.status === "complete"
-        && isChatGpt(tab.url || tab.pendingUrl || "")
-        && !activeRequestTabs.has(tab.id)));
-    const idleProofs = await Promise.all(idleChatTabs.map(async tab => ({
-      tab,
-      draft: await readVerifiedStandbyDraft(tab.id),
-    })));
-    for (const {tab,draft} of idleProofs) {
-      const id = tab.id;
-      const coordinator = globalThis.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__;
-      const empty = draft?.ok === true && draft.revision === 1
-        && draft.composer_present === true && draft.composer_empty === true
-        && draft.standby_ready === true && draft.active_request !== true
-        && draft.mutation_pending !== true;
-      if (empty) {
-        state.dirtyStandbyTabs.delete(id);
-        state.uncertainDirtyStandbyTabs.delete(id);
-        state.replenishableDirtyStandbyTabs.delete(id);
-        state.protectedDirtyStandbyTabs.delete(id);
-        await coordinator?.clearDirtyComposer?.(id);
-        continue;
-      }
-      // Any failed/dirty composer proof revokes the cached ready state so
-      // request admission cannot race this window-operation safety check.
-      state.runtimeDocumentEpoch.set(id, {});
-      state.runtimeReadyTabs.delete(id);
-      state.runtimeRetryAfter.delete(id);
-      if (draft?.ok === true && draft.composer_present === true && draft.composer_empty === false) {
-        await coordinator?.markComposerDirty?.(id, "", "pool-window-barrier-composer-not-empty", Number(draft.composer_chars || 0));
-        state.dirtyStandbyTabs.add(id);
-        state.uncertainDirtyStandbyTabs.delete(id);
-        const safeToQuarantine = draft.safe_to_quarantine === true
-          && draft.draft_automation_owned === true
-          && draft.draft_record_status === "terminal"
-          && draft.draft_human_touched !== true
-          && draft.mutation_pending !== true
-          && draft.active_request !== true;
-        if (safeToQuarantine) {
-          state.replenishableDirtyStandbyTabs.add(id);
-          state.protectedDirtyStandbyTabs.delete(id);
-        } else {
-          state.protectedDirtyStandbyTabs.add(id);
-          state.replenishableDirtyStandbyTabs.delete(id);
-        }
-      } else {
-        await coordinator?.markComposerDirty?.(id, "", "pool-window-barrier-composer-state-unknown", 0);
-        state.uncertainDirtyStandbyTabs.add(id);
-        state.protectedDirtyStandbyTabs.add(id);
-        state.replenishableDirtyStandbyTabs.delete(id);
-      }
+    const coordinator = globalThis.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__;
+    if (coordinator?.snapshot?.()?.prompt_write_active === true) {
+      return report("composer_mutation_in_progress", requests.size);
     }
-    const dirtyPresent = [...state.dirtyStandbyTabs].some(id => tabs.has(id));
-    const uncertainPresent = [...state.uncertainDirtyStandbyTabs].some(id => tabs.has(id));
-    if (dirtyPresent) return report("dirty_composer_present", requests.size);
-    if (uncertainPresent) return report("composer_state_unknown", requests.size);
-    const checks = await Promise.all([...requests].map(async ([id,tabId])=>{
-      const result=await readDraftStatus(tabId,id);
-      return result?.ok===true && result.revision===1 && result.safe_to_open===true
-        && result.submission_confirmed===true && result.composer_empty===true && result.mutation_pending===false;
-    }));
-    const failed = checks.filter(ok => !ok).length;
-    if (failed) return report("request_submit_proof_missing", requests.size, failed);
-    if (state.reservations.size || value.terminalSettlements?.size) return report("reservation_or_terminal_pending", requests.size);
     return report("clear", requests.size);
   }
 
@@ -584,7 +516,9 @@
       assertCurrentEpoch();
       const draft=await readVerifiedStandbyDraft(id);
       assertCurrentEpoch();
-      if(draft?.ok!==true || draft.revision!==1 || draft.standby_ready!==true) {
+      if(draft?.ok!==true || draft.revision!==1 || draft.standby_ready!==true
+          || draft.composer_present !== true || draft.composer_empty !== true
+          || draft.active_request === true || draft.mutation_pending === true) {
         if(draft?.ok===true && draft.composer_present===true && draft.composer_empty===false) {
           state.dirtyStandbyTabs.add(id);
           state.uncertainDirtyStandbyTabs.delete(id);
@@ -603,8 +537,7 @@
           }
         } else {
           // A missing or incomplete composer proof is not evidence of an
-          // empty profile composer. Keep the page unavailable and block any
-          // new ChatGPT surface until a later probe verifies it empty.
+          // empty composer. Keep this page unavailable until reverified.
           state.uncertainDirtyStandbyTabs.add(id);
           state.protectedDirtyStandbyTabs.add(id);
           state.replenishableDirtyStandbyTabs.delete(id);
@@ -622,6 +555,14 @@
       }
       if (settledLoading && state.runtimeLoadingSince.get(id) !== loadingSince)
         throw new Error("ChatGPT document changed during stalled-loading verification");
+      const coordinator = globalThis.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__;
+      if (typeof coordinator?.markWindowReady !== "function") {
+        throw new Error("Worker-wide composer/window coordinator is unavailable during standby promotion");
+      }
+      if (!await coordinator.markWindowReady(id)) {
+        throw new Error("Standby verification could not clear the tab marker");
+      }
+      assertCurrentEpoch();
       state.dirtyStandbyTabs.delete(id);
       state.uncertainDirtyStandbyTabs.delete(id);
       state.replenishableDirtyStandbyTabs.delete(id);
@@ -630,11 +571,6 @@
       state.runtimeFailureByTab.delete(id);
       state.runtimeLastPromotionAt = Date.now();
       state.runtimeRetryAfter.delete(id);
-      const coordinator = globalThis.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__;
-      if (typeof coordinator?.markWindowReady !== "function") {
-        throw new Error("Worker-wide composer/window coordinator is unavailable during standby promotion");
-      }
-      await coordinator.markWindowReady(id);
       return true;
     } catch (error) {
       // A superseded operation may not overwrite the new document’s proof.
@@ -712,7 +648,7 @@
           const currentRouter = router();
           if (currentRouter) {
             if (!await composerOpenBarrier(currentRouter)) {
-              const error = new Error("Login bootstrap window opening deferred until all existing managed composers are verified empty");
+              const error = new Error("Login bootstrap deferred by the window coordinator");
               error.code = "worker_composer_submit_pending";
               throw error;
             }
@@ -778,7 +714,7 @@
       { url: NEW_CHAT_URL, focused: false, type: "normal" },
       { reason: `persistent-window-pool-v132:${reason}`, trackComposerReady: true, deferIfBusy: true, beforeCreate: async () => {
         if (!await composerOpenBarrier(router())) {
-          const error = new Error("Worker window opening deferred until all managed composers are empty and request mutation is settled");
+          const error = new Error("Worker window opening deferred by the window coordinator");
           error.code = "worker_composer_submit_pending";
           throw error;
         }
@@ -916,8 +852,7 @@
     // Ignore stale reservation/route IDs that no longer identify an open physical window.
     const physicalBusyIds = new Set([...busy].filter(id => physicalIds.has(id)));
     const physicalBusyCount = physicalBusyIds.size;
-    // Dirty composer tabs remain physically present but unavailable. Only
-    // terminal automation-owned residue may be cleared; other residue blocks the profile.
+    // Keep unverified tabs in the physical window count, outside the ready set.
     const dirtyIds = new Set(rows
       .filter(row => state.dirtyStandbyTabs.has(row.tab_id))
       .map(row => row.window_id));
@@ -1044,7 +979,7 @@
     return snapshotFrom(rows, value, auth, isDisabled);
   }
 
-  async function shrinkStandby(value, rows, target, reason) {
+  async function shrinkStandby(value, rows, target, reason, compactStandby) {
     let current = rows.slice();
     const protectedIds = await protectedWindowIds();
     let candidates = standbyRows(current, value)
@@ -1054,6 +989,14 @@
     for (const row of candidates) {
       if (excess <= 0) break;
       if (protectedIds.has(row.window_id)) continue;
+      // An earlier removal may have yielded while this candidate navigated
+      // or moved. Let the next inventory settle normal capacity, not this one.
+      const tab = await chrome.tabs.get(row.tab_id).catch(() => null);
+      if (tab?.id !== row.tab_id || tab?.windowId !== row.window_id) {
+        if (!compactStandby) break;
+        continue;
+      }
+      if (!compactStandby && state.runtimeReadyTabs.get(row.tab_id) !== true) break;
       if (await closeWindow(row.window_id)) {
         current = current.filter(item => item.window_id !== row.window_id);
         state.runtimeReadyTabs.delete(row.tab_id);
@@ -1117,7 +1060,7 @@
     // belong to the conversation router; a pool reconciliation never kills them.
     const idleTarget = Math.max(0, requiredTotal - unavailableCount);
     const standbyTarget = compactStandby ? Math.min(1, target) : idleTarget;
-    const reduced = await shrinkStandby(value, rows, standbyTarget, reason);
+    const reduced = await shrinkStandby(value, rows, standbyTarget, reason, compactStandby);
     rows = reduced.rows;
 
     let opened = 0;
@@ -1182,7 +1125,12 @@
           rows.push(row);
           opened += 1;
         } catch (error) {
-          if(error?.code==="worker_composer_submit_pending") composerDeferred=true;
+          if (error?.code === "worker_composer_submit_pending") {
+            composerDeferred = true;
+            if (error.composer_busy_reason) state.composerOpenBarrierDiagnostic = {
+              ...state.composerOpenBarrierDiagnostic, reason: error.composer_busy_reason,
+            };
+          }
           else lastError = String(error?.message || error);
           break;
         }
@@ -1264,6 +1212,7 @@
       quarantined_dirty_standby_tabs: count(result.quarantined_dirty_standby_tabs),
       protected_dirty_standby_tabs: count(result.protected_dirty_standby_tabs),
       dirty_standby_tabs: count(result.dirty_standby_tabs),
+      idle_composer_clears: count(state.idleComposerClears),
       preflight_checks: count(result.runtime_preflight_checks),
       preflight_failures: count(result.runtime_preflight_failures),
       deferred_checks: count(result.runtime_deferred_checks),
@@ -1394,7 +1343,7 @@
       if (typeof withPermit !== "function") throw new Error("Worker-wide composer/window coordinator is unavailable");
       return withPermit("persistent-pool-tab-navigation", async ({ registerPendingWindow }) => {
         if (!await composerOpenBarrier(router())) {
-          const error = new Error("Pool navigation deferred until every managed composer is verified empty");
+          const error = new Error("Pool navigation deferred by the window coordinator");
           error.code = "worker_composer_submit_pending";
           throw error;
         }
@@ -1512,16 +1461,8 @@
       let physical = await physicalWindows();
       const runtimeValidation = await validateIdleRuntime(value, physical, "request-admission-v152");
       let rows = runtimeValidation.rows;
-      const activePhysicalWindows = busyWindowIds(value);
-      const unverifiedIdleWindows = rows.filter(row =>
-        row.routable && row.runtime_ready !== true && !activePhysicalWindows.has(row.window_id)
-      );
-      if (unverifiedIdleWindows.length) {
-        const pending = new Error("A managed ChatGPT window is still loading or has not passed the composer-empty proof");
-        pending.code = "worker_window_runtime_pending";
-        pending.retry_after_ms = 1500;
-        throw pending;
-      }
+      // Only the selected slot must be ready. A dirty/loading neighbor
+      // cannot veto a different physical slot or redirect a server claim.
       const readySlots = standbyRows(rows, value);
       let slot = hasServerClaim
         ? readySlots.find(row => row.window_id === claimedId) || null
@@ -1585,9 +1526,27 @@
     globalThis.resolveTargetTabForRequest = wrappedResolver;
   }
 
+  async function canClearIdleComposer(tab) {
+    const id = tab?.id, windowId = tab?.windowId;
+    if (!Number.isInteger(id) || !Number.isInteger(windowId) || !isChatGpt(tab.url)
+        || isAuthSurface(tab.url) || await disabled()) return false;
+    await ensureLoaded();
+    if (!normalizeTarget(state.target)) return false;
+    const rows = await physicalWindows();
+    if (!rows.some(row => row.tab_id === id && row.window_id === windowId && row.routable)) return false;
+    const value = router();
+    if (!value?.loaded || busyWindowIds(value).has(windowId) || routeByWindow(value).has(windowId)) return false;
+    if (Object.values(value.routes).some(route => route?.tab_id === id)) return false;
+    for (const request of value.activeRequests?.values?.() || []) {
+      if (request?.tab_id === id) return false;
+    }
+    const coordinator = globalThis.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__;
+    const snapshot = coordinator?.snapshot?.();
+    return Boolean(snapshot && snapshot.mutation_tab_id !== id);
+  }
+
   function applyIdleDraftState(id, message) {
-    // This Worker has no manual drafts. Confirmed dirty and unknown composer
-    // observations both revoke admission and block new profile surfaces.
+    // Both dirty and unknown observations immediately revoke local admission.
     if (message.dirty === true || message.dirty === null || message.standby_ready === false) {
       state.runtimeDocumentEpoch.set(id, {});
       state.runtimeReadyTabs.delete(id);
@@ -1612,7 +1571,11 @@
     // An unknown observation cannot erase an already confirmed draft.
   }
 
-  chrome.runtime.onMessage.addListener((message,sender) => {
+  chrome.runtime.onMessage.addListener((message,sender,sendResponse) => {
+    if (message?.type === "chat2api.draft.can-clear-idle") {
+      canClearIdleComposer(sender?.tab).then(ok => sendResponse({ ok })).catch(() => sendResponse({ ok: false }));
+      return true;
+    }
     if(message?.type==="chat2api.draft.pool-state" && Number.isInteger(sender?.tab?.id)){
       const id=sender.tab.id;
       // A non-pool/manual tab must not poison the Worker pool's readiness.

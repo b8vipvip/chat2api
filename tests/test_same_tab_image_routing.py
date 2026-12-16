@@ -21,7 +21,7 @@ def test_gpt_image_v3_stays_in_current_chat_and_does_not_navigate_to_images_gall
 
 def test_same_tab_image_route_keeps_strict_v3_result_controller() -> None:
     controller = (EXTENSION / "content_image_v3.js").read_text(encoding="utf-8")
-    assert "submitted = await submitAndConfirm(active, prompt, mutationLease);" in controller
+    assert "submitAndConfirm(active, prompt, mutationLease)" in controller
     assert "promptEchoedOutsideComposer" in controller
     assert "baseline.get(img) !== src" in controller
     assert "Generated image appeared but could not be captured as image bytes" in controller

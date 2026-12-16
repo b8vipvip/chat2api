@@ -18,9 +18,8 @@
     mutation: null,
     windowPermit: null,
     pendingWindows: new Map(),
-    // Dirty composers are persistent profile-wide blockers, including route
-    // tabs whose request has already become terminal or whose submit result
-    // is ambiguous. Only exact same-tab cleanup may mutate them.
+    // Persist admission failures by tab. Only a live prompt writer excludes
+    // opening other windows. Dirty/pending rows never own that exclusion.
     dirtyTabs: new Map(),
     gate: Promise.resolve(),
     acquire_busy: 0,
@@ -66,6 +65,7 @@
             request_id: String(mutation.request_id),
             tab_id: Number(mutation.tab_id),
             purpose: String(mutation.purpose || "unknown").slice(0, 80),
+            write_finished: mutation.write_finished === true,
             acquired_at: Number(mutation.acquired_at) || now,
             updated_at: Number(mutation.updated_at) || now,
             expires_at: Number(mutation.expires_at),
@@ -239,6 +239,16 @@
     return true;
   }
 
+  function isCleanup(purpose) {
+    return /^draft-cleanup(:|$)/.test(purpose)
+      || purpose === "preflight-owned-draft" || purpose === "startup-restored-owned-draft";
+  }
+
+  function promptWriteActive() {
+    const lease = state.mutation;
+    return Boolean(lease && !lease.write_finished && !isCleanup(lease.purpose));
+  }
+
   async function acquireMutationLease(requestId, purpose, sender) {
     const id = String(requestId || "").trim();
     const tabId = Number(sender?.tab?.id);
@@ -253,31 +263,20 @@
       }
       expireLeases();
       const purposeText = String(purpose || "unknown");
-      const cleanupPurpose = /^draft-cleanup:/.test(purposeText)
-        || purposeText === "preflight-owned-draft"
-        || purposeText === "startup-restored-owned-draft";
-      const barrierCleanupPurpose = purposeText === "draft-cleanup:preflight-owned-draft"
-        || purposeText === "preflight-owned-draft";
-      const mayRecoverDirtyTab = cleanupPurpose && state.dirtyTabs.has(tabId);
-      const mayVerifyPendingTab = barrierCleanupPurpose
-        && state.pendingWindows.size === 1 && state.pendingWindows.has(tabId);
-      // Only the pool's exact owned-draft preflight may mutate a page while a
-      // window permit is held. Other cleanup (including Voice preflight) must
-      // wait, otherwise it could write/clear a composer during window creation.
-      const mayRunCleanupDuringWindowCheck = barrierCleanupPurpose && Boolean(state.windowPermit);
-      if ((state.windowPermit && !mayRunCleanupDuringWindowCheck)
-          || (state.pendingWindows.size && !mayVerifyPendingTab && !mayRunCleanupDuringWindowCheck)
-          || (state.dirtyTabs.size && !mayRecoverDirtyTab && !mayRunCleanupDuringWindowCheck)) {
+      const cleanup = isCleanup(purposeText);
+      // A pending or contaminated tab must pass its own verification before
+      // use. Other verified slots can work while this one recovers.
+      if (!cleanup && (state.windowPermit || state.pendingWindows.has(tabId) || state.dirtyTabs.has(tabId))) {
         state.acquire_busy += 1;
         return {
           ok: false, busy: true,
-          reason: state.windowPermit && !mayRunCleanupDuringWindowCheck ? "window_creation_in_progress"
-            : state.dirtyTabs.size && !mayRecoverDirtyTab && !mayRunCleanupDuringWindowCheck ? "profile_composer_dirty"
-              : "new_window_not_verified",
+          reason: state.windowPermit ? "window_creation_in_progress"
+            : state.dirtyTabs.has(tabId) ? "profile_composer_dirty" : "new_window_not_verified",
         };
       }
       if (state.mutation) {
-        if (state.mutation.request_id === id && state.mutation.tab_id === tabId) {
+        if (state.mutation.request_id === id && state.mutation.tab_id === tabId
+            && (cleanup || promptWriteActive())) {
           state.mutation.ref_count = Math.min(16, state.mutation.ref_count + 1);
           state.mutation.updated_at = Date.now();
           state.mutation.expires_at = Date.now() + MUTATION_TTL_MS;
@@ -307,7 +306,7 @@
     });
   }
 
-  async function renewMutationLease(requestId, token, sender) {
+  async function renewMutationLease(requestId, token, sender, writePhase = "") {
     const id = String(requestId || "");
     const tabId = Number(sender?.tab?.id);
     if (!await hydrate()) return { ok: false, error: "composer_window_coordinator_unavailable" };
@@ -317,9 +316,22 @@
       if (!lease || lease.request_id !== id || lease.tab_id !== tabId || lease.token !== String(token || "")) {
         return { ok: false, lost: true, error: "composer_mutation_lease_lost" };
       }
+      // A verified prompt ends the write, even if Send is still disabled.
+      // Only an explicit editor repair may re-enter, never a heartbeat.
+      const wasFinished = lease.write_finished;
+      if (writePhase === "repair") {
+        if (isCleanup(lease.purpose) || !wasFinished || state.windowPermit
+            || state.pendingWindows.has(tabId) || state.dirtyTabs.has(tabId)) {
+          return { ok: false, busy: true, reason: "composer_repair_deferred" };
+        }
+        lease.write_finished = false;
+      } else if (writePhase === "finished") lease.write_finished = true;
       lease.updated_at = Date.now();
       lease.expires_at = lease.updated_at + MUTATION_TTL_MS;
-      if (!await persist()) return { ok: false, lost: true, error: "composer_window_lease_persist_failed" };
+      if (!await persist()) {
+        lease.write_finished = wasFinished;
+        return { ok: false, lost: true, error: "composer_window_lease_persist_failed" };
+      }
       return { ok: true, expires_at: lease.expires_at };
     });
   }
@@ -355,14 +367,11 @@
         return { ok: false, busy: true, reason: "window_creation_recovery_pending" };
       }
       expireLeases();
-      if (state.mutation || state.windowPermit || state.pendingWindows.size || state.dirtyTabs.size) {
+      if (promptWriteActive() || state.windowPermit) {
         state.window_open_busy += 1;
         return {
           ok: false, busy: true,
-          reason: state.mutation ? "composer_mutation_in_progress"
-            : state.windowPermit ? "another_window_creation_in_progress"
-              : state.dirtyTabs.size ? "profile_composer_dirty"
-                : "new_window_not_verified",
+          reason: promptWriteActive() ? "composer_mutation_in_progress" : "another_window_creation_in_progress",
         };
       }
       const inventory = await chrome.windows.getAll({ populate: true }).catch(() => null);
@@ -441,7 +450,8 @@
           return false;
         }
       }
-      return removedPending || removedDirty;
+      // Already clean is also a successful verification.
+      return true;
     });
   }
 
@@ -492,10 +502,10 @@
       const removed = state.pendingWindows.delete(id);
       const removedDirty = state.dirtyTabs.delete(id);
       if (state.mutation?.tab_id === id) {
-        state.mutation.expires_at = Date.now() + 60 * 1000;
-        state.mutation.updated_at = Date.now();
+        // A removed document can no longer write.
+        state.mutation = null;
       }
-      if (removed || removedDirty || state.mutation?.tab_id === id) {
+      if (removed || removedDirty || previousMutation?.tab_id === id) {
         if (!await persist()) {
           if (previousPending) state.pendingWindows.set(id, previousPending);
           if (previousDirty) state.dirtyTabs.set(id, previousDirty);
@@ -512,6 +522,7 @@
     return {
       version: 1,
       mutation_active: Boolean(state.mutation),
+      prompt_write_active: promptWriteActive(),
       mutation_request_id: state.mutation?.request_id || "",
       mutation_tab_id: state.mutation?.tab_id || null,
       mutation_expires_at: state.mutation?.expires_at || null,
@@ -553,13 +564,17 @@
     const task = type === "chat2api.composer-profile.acquire"
       ? acquireMutationLease(message.requestId, message.purpose, sender)
       : type === "chat2api.composer-profile.renew"
-        ? renewMutationLease(message.requestId, message.token, sender)
+        ? renewMutationLease(message.requestId, message.token, sender, message.writePhase)
         : type === "chat2api.composer-profile.release"
           ? releaseMutationLease(message.requestId, message.token, sender)
           : type === "chat2api.composer-profile.mark-dirty"
             ? markComposerDirty(senderTabId, message.requestId, message.reason, message.chars)
             : clearDirtyComposer(senderTabId, true);
-    Promise.resolve(task).then(sendResponse).catch(error => sendResponse({
+    // Marker methods return booleans internally. Content scripts expect the
+    // same {ok} envelope as acquire, renew and release.
+    Promise.resolve(task).then(result => sendResponse(
+      typeof result === "boolean" ? { ok: result } : result
+    )).catch(error => sendResponse({
       ok: false, error: String(error?.message || error).slice(0, 180),
     }));
     return true;

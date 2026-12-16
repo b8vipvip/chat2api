@@ -88,6 +88,7 @@ const preflightContext = {
     composer_empty:false, standby_ready:false,
   }),
   composerText:()=>"stale automation prompt",
+  composer:()=>({}), clearIdlePoolResidue:async()=>null,
   matchingRecord:async()=>({automation_owned:true,status:"terminal"}),
   clearIfStillOwned:async()=>({cleared:false,reason:"ui-mutation-lease-unavailable"}),
   delay:async()=>{},
@@ -414,8 +415,8 @@ assert.ok(routingSource.includes("markDraftOwnershipTerminal"));
 assert.ok(routingSource.includes('status: "terminal"'));
 
 
-// Window creation may resume only after request-scoped confirmation, not a
-// transport ACK, the first native input chunk, or a temporarily empty editor.
+// Preserve request-scoped submit proof for recovery. It no longer owns
+// the global opening decision.
 const statusStart=source.indexOf("  function poolDraftStatus(");
 const statusEnd=source.indexOf("  async function standbyDraftPreflight(",statusStart);
 const live={requestId:"req_long",submissionConfirmed:false};
@@ -450,33 +451,47 @@ const backgroundPoolState={
 };
 let proof={ok:true,revision:1,safe_to_open:false,submission_confirmed:false,composer_empty:false,mutation_pending:true};
 const checks=[];
+let writing=true;
 let physical=[{id:1,tabs:[{id:101},{id:103}]}];
 const barrierContext={state:backgroundPoolState,chrome:{windows:{getAll:async()=>physical}},
+  routerReady:async()=>null,
+  __CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__:{snapshot:()=>({prompt_write_active:writing})},
   readDraftStatus:async(tab,id)=>{checks.push([tab,id]);return proof;}};
 vm.createContext(barrierContext);
 const barrier=vm.runInContext(poolSource.slice(barrierStart,barrierEnd)+"\ncomposerOpenBarrier",barrierContext);
-const router={routes:{a:{inflight_request_id:"req_long",tab_id:101}},activeRequests:new Map(),terminalSettlements:new Map()};
+const router={loaded:true,routes:{a:{inflight_request_id:"req_long",tab_id:101}},activeRequests:new Map(),terminalSettlements:new Map()};
+assert.equal(await barrier({loaded:false,routes:{},activeRequests:new Map(),terminalSettlements:new Map()}),false,
+  "an unhydrated route snapshot must never authorize a new ChatGPT window");
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"router_not_ready");
 assert.equal(await barrier(router),false);
-assert.deepEqual(checks[0],[101,"req_long"]);
-proof={ok:true,revision:1,safe_to_open:true,submission_confirmed:true,composer_empty:true,mutation_pending:false};
-assert.equal(await barrier(router),true);
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"composer_mutation_in_progress");
+assert.equal(checks.length,0,"opening need not probe every composer");
+writing=false;
+assert.equal(await barrier(router),true,"an active request alone cannot veto opening");
 backgroundPoolState.reservations.set("pending",102);
-assert.equal(await barrier(router),false);
+router.terminalSettlements.set("finished",true);
+assert.equal(await barrier(router),true,"reservation and terminal bookkeeping do not write prompts");
 backgroundPoolState.reservations.clear();
+router.terminalSettlements.clear();
 backgroundPoolState.dirtyStandbyTabs.add(103);
 backgroundPoolState.replenishableDirtyStandbyTabs.add(103);
-assert.equal(await barrier(router),false,
-  "a non-empty composer is profile-level contamination and must block new window creation");
-assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,
-  "dirty_composer_present");
+assert.equal(await barrier(router),true);
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.dirty_standby_tabs,1);
 backgroundPoolState.dirtyStandbyTabs.clear();
 backgroundPoolState.replenishableDirtyStandbyTabs.clear();
 proof=null;
-assert.equal(await barrier(router),false,"missing live submit proof must defer window opening");
+assert.equal(await barrier(router),true,"ordinary creation does not wait for submit proof");
+router.activeRequests.set("req_long",{tab_id:101});
+const restore={allowUnsubmittedRequestId:"req_long",allowTabId:101};
+assert.equal(await barrier(router,restore),false,"reset of the actual route still requires live evidence");
+proof={ok:true,revision:1,composer_present:true,composer_empty:true,mutation_pending:false,
+  submission_confirmed:false,active_request:true,active_request_matches:true};
+assert.equal(await barrier(router,restore),true);
+assert.deepEqual(checks.at(-1),[101,"req_long"]);
+assert.equal(await barrier(router,{...restore,allowTabId:103}),false);
+router.activeRequests.clear();
 
-// Unknown composer evidence must never be advertised as a dirty draft,
-// but it is not proof of an empty shared profile composer and must block
-// additional ChatGPT surfaces until a clean sample arrives.
+// Unknown and dirty observations revoke only that tab's eligibility.
 const publishStart=source.indexOf("  function publishIdleDraftState(");
 const publishEnd=source.indexOf("  function scheduleTerminalRecovery(",publishStart);
 assert.ok(publishStart>=0 && publishEnd>publishStart);
@@ -510,70 +525,35 @@ apply(103,published[0]);
 assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false);
 assert.equal(backgroundPoolState.dirtyStandbyTabs.has(103),false);
 assert.equal(backgroundPoolState.uncertainDirtyStandbyTabs.has(103),true);
-const idleRouter={routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
-assert.equal(await barrier(idleRouter),false,"unknown idle composer is not proof of a clean shared profile");
-assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"composer_state_unknown");
+const idleRouter={loaded:true,routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
+assert.equal(await barrier(idleRouter),true,"an unknown idle editor is local to its tab");
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.uncertain_dirty_standby_tabs,1);
 apply(103,published[1]);
 assert.equal(backgroundPoolState.protectedDirtyStandbyTabs.has(103),true);
 assert.equal(backgroundPoolState.dirtyStandbyTabs.has(103),true);
 assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false,
   "unverified composer residue must remain excluded from request admission");
-assert.equal(await barrier(idleRouter),false,
-  "an unverified automation draft must block new windows until the shared composer is clean");
-assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"dirty_composer_present");
+assert.equal(await barrier(idleRouter),true);
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"clear");
 apply(103,published[0]);
 assert.equal(backgroundPoolState.dirtyStandbyTabs.has(103),true,
   "an unknown observation cannot erase a confirmed dirty-draft classification");
 assert.equal(backgroundPoolState.protectedDirtyStandbyTabs.has(103),true);
 assert.equal(backgroundPoolState.uncertainDirtyStandbyTabs.has(103),true,
   "unknown state must demote the tab to protected without making it routable");
-assert.equal(await barrier(idleRouter),false,
-  "an unknown observation cannot release the profile-level dirty-composer barrier");
-assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"dirty_composer_present");
+assert.equal(await barrier(idleRouter),true);
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.protected_dirty_standby_tabs,1);
 apply(103,published[2]);
 assert.equal(await barrier(idleRouter),true,"verified empty composer releases draft protection");
 assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false,"idle report never promotes admission");
 
 
-// A service-worker restart clears in-memory dirty flags. The barrier must
-// rebuild composer truth from completed idle ChatGPT tabs before it opens a
-// new surface, rather than assuming that an empty Set means every composer is clean.
-const restartPoolState={
-  reservations:new Map(),dirtyStandbyTabs:new Set(),uncertainDirtyStandbyTabs:new Set(),
-  replenishableDirtyStandbyTabs:new Set(),protectedDirtyStandbyTabs:new Set(),
-  runtimeDocumentEpoch:new Map(),runtimeReadyTabs:new Map([[103,true]]),runtimeRetryAfter:new Map(),
-};
-let restartIdleProof={ok:true,revision:1,composer_present:true,composer_empty:true,
-  standby_ready:true,active_request:false,mutation_pending:false};
-const restartContext={
-  state:restartPoolState,
-  chrome:{windows:{getAll:async()=>[{id:1,tabs:[{id:103,status:"complete",url:"https://chatgpt.com/"}]}]}},
-  readVerifiedStandbyDraft:async()=>restartIdleProof,
-  readDraftStatus:async()=>({ok:true,revision:1,safe_to_open:true,submission_confirmed:true,
-    composer_empty:true,mutation_pending:false}),
-  isChatGpt:url=>String(url).startsWith("https://chatgpt.com/"),
-  isAuthSurface:()=>false,
-};
-vm.createContext(restartContext);
-const restartBarrier=vm.runInContext(
-  poolSource.slice(barrierStart,barrierEnd)+"\ncomposerOpenBarrier",restartContext,
-);
-const noActiveRoutes={routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
-assert.equal(await restartBarrier(noActiveRoutes),true,
-  "a fresh empty-composer proof allows the next window operation after restart");
-restartIdleProof={ok:true,revision:1,composer_present:true,composer_empty:false,
-  standby_ready:false,active_request:false,mutation_pending:false,safe_to_quarantine:false};
-assert.equal(await restartBarrier(noActiveRoutes),false,
-  "a dirty composer discovered after restart blocks all new ChatGPT surfaces");
-assert.equal(restartPoolState.dirtyStandbyTabs.has(103),true);
-assert.equal(restartPoolState.runtimeReadyTabs.has(103),false,
-  "dirty proof revokes cached runtime admission");
-restartPoolState.dirtyStandbyTabs.clear();
-restartPoolState.protectedDirtyStandbyTabs.clear();
-restartIdleProof=null;
-assert.equal(await restartBarrier(noActiveRoutes),false,
-  "a missing composer proof after restart also blocks new ChatGPT surfaces");
-assert.equal(restartPoolState.composerOpenBarrierDiagnostic.reason,"composer_state_unknown");
+// A restored dirty tab must not trigger a blocking sweep of idle composers.
+barrierContext.readVerifiedStandbyDraft=async()=>assert.fail("unexpected idle sweep");
+physical=[{id:1,tabs:[{id:101},{id:103,status:"complete",url:"https://chatgpt.com/"}]}];
+apply(103,published[1]);
+assert.equal(await barrier(idleRouter),true);
+assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false);
 
 const pruneStart=routingSource.indexOf("  async function pruneMissingRoutes(");
 const pruneEnd=routingSource.indexOf("  state.pruneMissingRoutes=",pruneStart);
@@ -640,7 +620,19 @@ assert.equal((await sampleProof({second:{...cleanStatus,standby_ready:false}})).
 assert.equal((await sampleProof({second:null})).result,null);
 assert.equal((await sampleProof({navigate:true})).result,null);
 assert.equal((await sampleProof({remove:true})).result,null);
-console.log("Background standby composer proof requires four stable samples and rejects navigation races");
+const laterCalls=[];
+const later={state:{runtimeDocumentEpoch:new Map(),idleComposerClears:0},sleep:async()=>{},
+  readDraftStatus:async(...args)=>{
+    laterCalls.push(args);
+    if(laterCalls.length===2)return {...cleanStatus,composer_empty:false,standby_ready:false};
+    if(laterCalls.length===3)return {...cleanStatus,draft_cleanup_reason:"idle-pool-residue-cleared"};
+    return cleanStatus;
+  }};
+vm.runInNewContext(splitProofSource.slice(proofStart,proofEnd)+"\nthis.probe=readVerifiedStandbyDraft;",later);
+assert.equal((await later.probe(7)).standby_ready,true);
+assert.equal(later.state.idleComposerClears,1);
+assert.deepEqual(laterCalls.map(args=>args[2]===true),[true,false,true,false,false,false]);
+console.log("Background standby proof restarts four stable samples after late restoration and rejects navigation races");
 
 
 // The complete preflight, not only the split draft sampling, is epoch fenced.
@@ -679,3 +671,32 @@ await epochTerminalCase();
 await epochTerminalCase({reject:true});
 await epochTerminalCase({phase:"draft"});
 await epochTerminalCase({phase:"draft",remove:true});
+
+// A waiting text request can outlive the former one-minute limit while
+// another writer is progressing. Never type if cancelled during acquisition.
+{
+  let elapsed=0, released=0, cancelled=false, reason="another_tab_is_writing_composer";
+  const context={state:{uiMutationLease:null},v5:{active:null},Date:{now:()=>elapsed},
+    delay:async ms=>{elapsed+=ms;},setInterval:()=>1,clearInterval:()=>{},
+    chrome:{runtime:{sendMessage:async message=>{
+      if(message.type.endsWith(".release")){released++;return {ok:true};}
+      if(elapsed<70000)return {ok:false,busy:true,reason};
+      if(message.requestId==="req_cancelled")cancelled=true;
+      return {ok:true,token:"t"};
+    }}}};
+  const acquire=vm.runInNewContext(source.slice(leaseStart,leaseEnd)+"\nacquireUiMutationLease",context);
+  const lease=await acquire("req_queued","request-compose-submit",120000);
+  assert.ok(elapsed>=70000);
+  lease.release();
+  assert.equal(released,1);
+  elapsed=0;
+  await assert.rejects(acquire("req_short","request-compose-submit",3000),{code:"composer_writer_timeout"});
+  assert.equal(elapsed,3000);
+  elapsed=0;
+  await assert.rejects(acquire("req_cancelled","request-compose-submit",120000,()=>cancelled),/cancelled/);
+  assert.equal(released,2);
+  assert.equal(context.state.uiMutationLease,null);
+  elapsed=0;reason="profile_composer_dirty";
+  await assert.rejects(acquire("req_dirty","request-compose-submit",120000),{code:"composer_dirty"});
+  assert.equal(elapsed,60000);
+}
