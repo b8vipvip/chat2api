@@ -2456,9 +2456,18 @@
       composer_chars: composerText(findComposer()).length,
       generating_observed: isGenerating(),
     });
-    const lateBudget = active.attachmentCount > 0 ? 45000 : 20000;
-    const confirmed = await waitAfterSend(active, "late", lateBudget);
-    if (confirmed) return confirmed;
+    // Long native editor transactions can leave the user turn collapsed
+    // while request-bound acceptance is still in flight. Wait passively,
+    // without retrying Send or accepting a generic generation indicator.
+    const lateBudget = active.attachmentCount > 0 || active.prompt?.length >= 8192 ? 45000 : 20000;
+    const elapsed = Number.isFinite(active.dispatchTimingStartedAt)
+      ? Math.max(0, performance.now() - active.dispatchTimingStartedAt) : 0;
+    const remaining = Number(active.options?.timeout_seconds || 300) * 1000 - elapsed;
+    if (!active.cancelled && remaining > 0) {
+      const confirmed = await waitAfterSend(active, "late", Math.min(lateBudget, remaining));
+      if (confirmed) return confirmed;
+    }
+    active.composerFailureCode = "composer_send_unconfirmed";
     throw new Error("ChatGPT did not expose this request's accepted user turn or response evidence after clicking Send; duplicate send was suppressed");
   }
 
@@ -2485,7 +2494,7 @@
     const evidence = {
       visibility_recovery_attempt: active.visibilityRecoveryTriggers.size,
       visibility_recovery_trigger: trigger,
-      visibility_recovery_policy: "same-foreground-window-only",
+      visibility_recovery_policy: trigger === "page-event" ? "same-foreground-window-only" : "verified-worker-composer-owner",
     };
     void diagnostic(active, "page-visibility-hidden-during-request", {
       ...evidence, page_visibility_state: document.visibilityState, page_has_focus: document.hasFocus?.() === true,
@@ -2494,6 +2503,7 @@
     try {
       result = await chrome.runtime.sendMessage({
         type:"chat2api.page.visibility.recover", requestId: active.requestId,
+        prepareSubmit: !active.submitStartedAt && ["before-submit","submit-recheck"].includes(trigger),
       });
     } catch (_) {
       result = {ok: false, reason: "runtime-message-failed"};
@@ -2501,6 +2511,7 @@
       active.visibilityRecoveryInFlight = false;
     }
     if (state.active === active && !active.cancelled && !active.completed) {
+      active.visibilityBlockedByPeer = result?.reason === "another-request-holds-worker-visibility-lease";
       void diagnostic(active, "page-visibility-recovery", {...result, ...evidence}).catch(() => {});
     }
   }
@@ -2570,6 +2581,8 @@
       // writePrompt verified this *same editor* before submission. If its
       // framework silently alters a few characters while hydrating, recover
       // only that original draft, once, before any click or network evidence.
+      if (!ready && !active.submitStartedAt && active.visibilityBlockedByPeer)
+        void recoverPageVisibility(active, "submit-recheck");
       if (!ready && attempts === 1 && active.prompt.length >= 8192
           && !isGenerating()) {
         // A verified long draft may need another hydration epoch. Passive
@@ -2601,7 +2614,19 @@
             prompt_repair_delta_chars: observed.length - intended.length,
             prompt_repair_same_editor: true,
           });
-          const verified = await rewriteDriftedDraft(active, current);
+          // A short draft may need one native rewrite after hydration.
+          // Re-enter the same atomic exclusion before touching the editor.
+          let verified = false;
+          if (await active.profileComposerLease?.beginRepair?.()) {
+            try {
+              assertUiMutationLease(active);
+              if (composerText(current) === observed && !isGenerating()) {
+                verified = await rewriteDriftedDraft(active, current);
+              }
+            } finally {
+              await active.profileComposerLease.finishWriting();
+            }
+          }
           await diagnostic(active, "editor-native-rewrite", {
             native_rewrite_verified: verified,
             prompt_repair_same_editor: true,
@@ -2637,8 +2662,10 @@
           send_readiness_wait_ms: Math.round((performance.now() - readyStarted) * 10) / 10,
         });
         if (String(document.visibilityState || "unknown") !== "visible" || document.hasFocus?.() !== true) {
+          active.composerFailureCode = "composer_foreground_lost";
           throw new Error("Worker ChatGPT page lost foreground before submission; the prompt was kept unsent");
         }
+        active.composerFailureCode = "composer_send_not_ready";
         throw new Error("ChatGPT send button did not become ready for the current editor state");
       }
 
@@ -4325,49 +4352,85 @@
           : null,
       );
 
+      // Upload preparation does not write the prompt. The page stays
+      // request-owned and cannot be cleaned by the standby preflight.
+      assertUiMutationLease(active);
+      await runDispatchStage(active, "prepare_attachments", async () => {
+        const attachmentSpecs = Array.isArray(message.attachments) ? message.attachments : [];
+        if (!attachmentSpecs.length) return;
+        // The server grants this Worker access only to files attached to this
+        // exact live request; preserve the same request ID through the bridge.
+        const multimodal = globalThis.__CHAT2API_MULTIMODAL_V4__;
+        if (typeof multimodal?.attach !== "function") {
+          throw new Error("The request-scoped multimodal attachment controller is unavailable");
+        }
+        const prepared = await multimodal.attach(attachmentSpecs, {
+          request_id: active.requestId,
+        });
+        if (prepared?.attachment_verified !== true
+            || Number(prepared.attachments_count) !== attachmentSpecs.length) {
+          throw new Error("ChatGPT did not verify every attachment for this request");
+        }
+        active.attachmentPrepare = {
+          attachments_count: Number(prepared.attachments_count),
+          attachment_prepare_ms: Number(prepared.attachment_prepare_ms || 0),
+          attachment_verification_revision: Number(prepared.attachment_verification_revision || 0),
+          attachment_names: Array.isArray(prepared.attachment_names) ? prepared.attachment_names : [],
+        };
+        void diagnostic(active, "attachments-prepared", active.attachmentPrepare).catch(() => {});
+      });
+
       const draftOwnership = globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__;
       active.requireUiMutationLease = true;
-      const uiMutationLease = await draftOwnership?.acquireUiMutationLease?.(
-        active.requestId, "request-compose-submit", 20000,
-      );
+      // Wait only inside this request's remaining budget, leaving time for
+      // verification and submit. Never write after a cancellation in the queue.
+      const remainingMs = Number(active.options.timeout_seconds || 300) * 1000 - (dispatchElapsedMs(active) || 0);
+      const waitMs = remainingMs - Math.min(15000, remainingMs / 2);
+      const uiMutationLease = await runDispatchStage(active, "wait_for_composer", async () => {
+        if (!Number.isFinite(waitMs) || waitMs < 250) throw new Error("Request deadline reached before composer acquisition");
+        return draftOwnership?.acquireUiMutationLease?.(
+          active.requestId, "request-compose-submit", waitMs,
+          () => active.cancelled || state.active !== active,
+        );
+      });
       if (!uiMutationLease) throw new Error("Worker composer UI mutation lease is unavailable");
       active.uiMutationLease = uiMutationLease;
+      active.profileComposerLease = uiMutationLease.profileLease || null;
       try {
         assertUiMutationLease(active);
-        await runDispatchStage(active, "prepare_attachments", async () => {
-          const attachmentSpecs = Array.isArray(message.attachments) ? message.attachments : [];
-          if (!attachmentSpecs.length) return;
-          // The server grants this Worker access only to files attached to this
-          // exact live request; preserve the same request ID through the bridge.
-          const multimodal = globalThis.__CHAT2API_MULTIMODAL_V4__;
-          if (typeof multimodal?.attach !== "function") {
-            throw new Error("The request-scoped multimodal attachment controller is unavailable");
-          }
-          const prepared = await multimodal.attach(attachmentSpecs, {
-            request_id: active.requestId,
-          });
-          if (prepared?.attachment_verified !== true
-              || Number(prepared.attachments_count) !== attachmentSpecs.length) {
-            throw new Error("ChatGPT did not verify every attachment for this request");
-          }
-          active.attachmentPrepare = {
-            attachments_count: Number(prepared.attachments_count),
-            attachment_prepare_ms: Number(prepared.attachment_prepare_ms || 0),
-            attachment_verification_revision: Number(prepared.attachment_verification_revision || 0),
-            attachment_names: Array.isArray(prepared.attachment_names) ? prepared.attachment_names : [],
-          };
-          void diagnostic(active, "attachments-prepared", active.attachmentPrepare).catch(() => {});
-        });
-
         await runDispatchStage(active, "write_prompt", async () => {
           await writePrompt(active, prompt);
+          await active.profileComposerLease.finishWriting();
         });
         await runDispatchStage(active, "submit_and_confirm", () => submitAndConfirm(active));
+        // Retained text keeps this tab out of service until verified clean.
+        const composerEmptyAfterSubmit = !composerText();
+        const stableComposerClean = composerEmptyAfterSubmit
+          ? await draftOwnership?.markProfileComposerClean?.() === true
+          : false;
+        if (!stableComposerClean) {
+          await draftOwnership?.markProfileComposerDirty?.(
+            active.requestId, composerEmptyAfterSubmit
+              ? "submit-confirmed-but-empty-proof-not-stable"
+              : "submit-confirmed-but-composer-not-empty",
+          );
+        }
+        void diagnostic(active, "profile-composer-post-submit", {
+          profile_composer_empty_after_submit: composerEmptyAfterSubmit,
+          profile_composer_lock_revision: 1,
+        }).catch(() => {});
       } finally {
-        try { uiMutationLease.release(); } catch (_) {}
+        // Failed writes may terminate before verification.
+        await active.profileComposerLease?.finishWriting?.();
+        // The tab-local lease ends after submit confirmation, but the
+        // Worker-wide profile lease remains held until success is known or
+        // failure cleanup has completed in the outer catch.
+        try { uiMutationLease.release({ deferProfileRelease: true }); } catch (_) {}
         if (active.uiMutationLease === uiMutationLease) active.uiMutationLease = null;
         active.requireUiMutationLease = false;
       }
+      try { await active.profileComposerLease?.release?.(); } catch (_) {}
+      active.profileComposerLease = null;
       await monitor(active);
     } catch (error) {
       // Clean the exact unsent automation draft before emitting the terminal:
@@ -4376,10 +4439,16 @@
       try {
         draftCleanup = await globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__?.cleanupFailedRequest?.(active);
       } catch (_) { draftCleanup = { cleared: false, reason: "cleanup-exception" }; }
+      // Finish exact cleanup before another writer can take ownership.
+      try { await active.profileComposerLease?.release?.(); } catch (_) {}
+      active.profileComposerLease = null;
       await emit({
         type: "chat.error",
         request_id: active.requestId,
         error: String(error?.message || error),
+        ...(active.composerFailureCode ? {error_code:active.composerFailureCode} :
+          typeof error?.code === "string" && /^composer_[a-z_]{1,60}$/.test(error.code)
+            ? {error_code:error.code} : {}),
         diagnostics: {
           request_controller: "request-v6",
           response_epoch_revision: 69,

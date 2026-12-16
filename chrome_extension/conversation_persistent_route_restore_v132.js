@@ -85,28 +85,89 @@
     throw lastError || new Error("Timed out restoring persistent route to a fresh ChatGPT page");
   }
 
+  async function verifyComposerEmpty(tabId, timeoutMs = 30000) {
+    const coordinator = globalThis.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__;
+    if (typeof coordinator?.markWindowReady !== "function") {
+      throw new Error("Worker-wide composer/window coordinator is unavailable during saved-route recovery");
+    }
+    const deadline = Date.now() + Math.max(1000, Number(timeoutMs) || 30000);
+    let stableSamples = 0;
+    while (Date.now() < deadline) {
+      const status = await chrome.tabs.sendMessage(tabId, {
+        type: "chat2api.draft.pool-status",
+        recover: stableSamples === 0,
+        backgroundSettle: stableSamples === 0,
+      }).catch(() => null);
+      const empty = status?.ok === true && status.revision === 1
+        && status.composer_present === true && status.composer_empty === true
+        && status.standby_ready === true && status.active_request !== true
+        && status.mutation_pending !== true;
+      stableSamples = empty ? stableSamples + 1 : 0;
+      if (stableSamples >= 4) {
+        if (!await coordinator.markWindowReady(tabId)) {
+          throw new Error("Saved-route recovery could not release its pending composer verification lease");
+        }
+        return true;
+      }
+      await sleep(150);
+    }
+    const error = new Error("Saved-route recovery page did not pass four composer-empty samples");
+    error.code = "worker_window_composer_not_empty";
+    throw error;
+  }
+
   async function resetUnavailableSavedConversation(route, tabId) {
-    await chrome.tabs.update(tabId, { url: NEW_CHAT_URL, active: true });
-    const ready = await waitFresh(tabId);
-    route.conversation_id = null;
-    route.conversation_url = null;
-    route.generation = Number(route.generation || 1) + 1;
-    route.turn_count = 0;
-    route.text_chars = 0;
-    route.attachment_count = 0;
-    route.slow_load_strikes = 0;
-    route.last_open_ms = ready.load_ms;
-    route.last_rotation_reason = "persistent-pool-saved-conversation-unavailable";
-    route.last_active_at = Date.now();
-    // A standby stops being pool capacity as soon as it is assigned to a key.
-    // Keep route ownership true so conversation_routing can re-arm the five-minute
-    // same-key lease after this request reaches a successful terminal state.
-    route.window_owned = true;
-    route.close_after = null;
-    route.persistent_pool_revision = 132;
-    await persistRoutes();
-    state.resets += 1;
-    return ready.tab;
+    const reason = "persistent-route-saved-conversation-reset";
+    const withPermit = globalThis.chat2apiWithComposerWindowPermit;
+    const pool = globalThis[POOL_KEY];
+    const router = globalThis[ROUTER_KEY];
+    if (typeof withPermit !== "function") {
+      throw new Error("Worker-wide composer/window coordinator is unavailable for saved-route recovery");
+    }
+    if (typeof pool?.composerOpenBarrier !== "function" || !router) {
+      throw new Error("Persistent-pool composer safety barrier is unavailable for saved-route recovery");
+    }
+    const requestId = String(route?.inflight_request_id || "");
+    if (!requestId) {
+      throw new Error("Saved-route recovery requires the exact active request that owns this tab");
+    }
+    return withPermit(reason, async ({ registerPendingWindow }) => {
+      if (!await pool.composerOpenBarrier(router, {
+        allowUnsubmittedRequestId: requestId,
+        allowTabId: tabId,
+      })) {
+        const error = new Error("Saved-route navigation deferred until every managed composer is verified empty and its exact request tab is idle");
+        error.code = "worker_composer_submit_pending";
+        throw error;
+      }
+      const current = await chrome.tabs.get(tabId);
+      if (!Number.isInteger(current?.windowId) ||
+          !await registerPendingWindow(tabId, current.windowId, reason)) {
+        throw new Error("Saved-route navigation could not register its pending composer verification lease");
+      }
+      await chrome.tabs.update(tabId, { url: NEW_CHAT_URL, active: true });
+      const ready = await waitFresh(tabId);
+      await verifyComposerEmpty(tabId);
+      route.conversation_id = null;
+      route.conversation_url = null;
+      route.generation = Number(route.generation || 1) + 1;
+      route.turn_count = 0;
+      route.text_chars = 0;
+      route.attachment_count = 0;
+      route.slow_load_strikes = 0;
+      route.last_open_ms = ready.load_ms;
+      route.last_rotation_reason = "persistent-pool-saved-conversation-unavailable";
+      route.last_active_at = Date.now();
+      // A standby stops being pool capacity as soon as it is assigned to a key.
+      // Keep route ownership true so conversation_routing can re-arm the five-minute
+      // same-key lease after this request reaches a successful terminal state.
+      route.window_owned = true;
+      route.close_after = null;
+      route.persistent_pool_revision = 132;
+      await persistRoutes();
+      state.resets += 1;
+      return ready.tab;
+    });
   }
 
   const pool = globalThis[POOL_KEY];

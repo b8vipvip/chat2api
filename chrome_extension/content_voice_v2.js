@@ -71,6 +71,30 @@
     return [...root.querySelectorAll("#prompt-textarea, textarea, [contenteditable='true']")].find(visible) || null;
   }
 
+  function composerText(el = composerInput()) {
+    if (!el) return "";
+    return String(("value" in el ? el.value : el.innerText || el.textContent) || "");
+  }
+
+  function clearComposerText(el) {
+    if (!el) return;
+    el.focus();
+    if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(el, "");
+    } else {
+      const selection = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.execCommand("delete", false);
+      if (composerText(el)) el.replaceChildren();
+    }
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
   function setText(el, text) {
     el.focus();
     if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
@@ -345,39 +369,84 @@
     const input = await waitFor(composerInput, 15000, 150);
     if (!input) throw voiceFailure("VOICE_TEXT_COMPOSER_MISSING",
       "Voice UI has no accessible text composer");
-    const baselineUsers = [...document.querySelectorAll("[data-message-author-role='user']")].filter(visible).length;
-    const baselineAssistants = assistantNodes().length;
-    setText(input, prompt);
-    const written = await waitFor(() => {
-      const value = ("value" in input ? input.value : input.innerText || input.textContent) || "";
-      return normVoiceText(value) === normVoiceText(prompt) ? true : false;
-    }, 3500, 100);
-    if (!written) throw voiceFailure("VOICE_PROMPT_EDITOR_MISMATCH",
-      "The Voice text composer did not retain the complete requested prompt");
-    const button = await waitFor(sendButton, 5000, 100);
-    if (!button) throw voiceFailure("VOICE_SEND_BUTTON_NOT_READY",
-      "Voice text composer has no verified enabled send button");
-    await diagnostic(active, "prompt-editor-verified", { prompt_chars: prompt.length });
-    button.click();
-    await diagnostic(active, "prompt-submit-attempted", { prompt_chars: prompt.length });
-    // A button click is not delivery. Require evidence from the same ChatGPT
-    // conversation before waiting for the model's remote speech audio.
-    const accepted = await waitFor(() => {
-      if (userTurnConfirmed(prompt, baselineUsers)) return "user-turn";
-      if (assistantNodes().length > baselineAssistants) return "assistant-turn";
-      return null;
-    }, 12000, 160);
-    if (!accepted) {
-      await diagnostic(active, "prompt-unverified", {
-        voice_failure_code: "VOICE_TEXT_SUBMISSION_UNVERIFIED",
-        send_button_clicked: true,
-      });
-      throw voiceFailure("VOICE_TEXT_SUBMISSION_UNVERIFIED",
-        "Clicked Voice send, but ChatGPT did not confirm a new user or assistant turn");
+    const ownership = globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__;
+    if (typeof ownership?.acquireUiMutationLease !== "function") {
+      throw new Error("Worker-wide composer mutation coordinator is unavailable for Voice prompt submission");
     }
-    await diagnostic(active, "prompt-accepted", {
-      prompt_chars: prompt.length, confirmation: accepted,
-    });
+    const mutationLease = await ownership.acquireUiMutationLease(active.requestId, "voice-compose-submit", 60000);
+    let submissionAttempted = false;
+    let preflightRejected = false;
+    try {
+      mutationLease.assertActive();
+      if (composerText(input)) {
+        preflightRejected = true;
+        await ownership.markProfileComposerDirty?.(active.requestId, "voice-preflight-composer-not-empty");
+        throw voiceFailure("VOICE_COMPOSER_NOT_EMPTY",
+          "Voice request refused to overwrite a non-empty ChatGPT composer");
+      }
+      const baselineUsers = [...document.querySelectorAll("[data-message-author-role='user']")].filter(visible).length;
+      const baselineAssistants = assistantNodes().length;
+      mutationLease.assertActive();
+      setText(input, prompt);
+      await mutationLease.profileLease?.finishWriting?.();
+      const written = await waitFor(() =>
+        normVoiceText(composerText(input)) === normVoiceText(prompt) ? true : false, 3500, 100);
+      if (!written) throw voiceFailure("VOICE_PROMPT_EDITOR_MISMATCH",
+        "The Voice text composer did not retain the complete requested prompt");
+      const button = await waitFor(sendButton, 5000, 100);
+      if (!button) throw voiceFailure("VOICE_SEND_BUTTON_NOT_READY",
+        "Voice text composer has no verified enabled send button");
+      await diagnostic(active, "prompt-editor-verified", { prompt_chars: prompt.length });
+      mutationLease.assertActive();
+      submissionAttempted = true;
+      button.click();
+      await diagnostic(active, "prompt-submit-attempted", { prompt_chars: prompt.length });
+      // A button click is not delivery. Require evidence from the same ChatGPT
+      // conversation before waiting for the model's remote speech audio.
+      const accepted = await waitFor(() => {
+        if (userTurnConfirmed(prompt, baselineUsers)) return "user-turn";
+        if (assistantNodes().length > baselineAssistants) return "assistant-turn";
+        return null;
+      }, 12000, 160);
+      if (!accepted) {
+        await diagnostic(active, "prompt-unverified", {
+          voice_failure_code: "VOICE_TEXT_SUBMISSION_UNVERIFIED",
+          send_button_clicked: true,
+        });
+        throw voiceFailure("VOICE_TEXT_SUBMISSION_UNVERIFIED",
+          "Clicked Voice send, but ChatGPT did not confirm a new user or assistant turn");
+      }
+      const empty = await waitFor(() => normVoiceText(composerText(composerInput())) === "" ? true : false, 15000, 100);
+      if (!empty) {
+        await ownership.markProfileComposerDirty?.(active.requestId, "voice-composer-not-empty-after-submit");
+        throw voiceFailure("VOICE_COMPOSER_NOT_EMPTY_AFTER_SUBMIT",
+          "Voice prompt was accepted but the composer did not become empty");
+      }
+      if (await ownership.markProfileComposerClean?.() === false) {
+        throw new Error("Voice composer-empty state could not be persisted by the Worker coordinator");
+      }
+      await diagnostic(active, "prompt-accepted", {
+        prompt_chars: prompt.length, confirmation: accepted,
+      });
+    } catch (error) {
+      await mutationLease.profileLease?.finishWriting?.();
+      const current = normVoiceText(composerText(input));
+      const target = normVoiceText(prompt);
+      if (!current) {
+        await ownership.markProfileComposerClean?.();
+      } else if (!preflightRejected && !submissionAttempted
+          && (target.startsWith(current) || current.startsWith(target))) {
+        clearComposerText(input);
+        const empty = await waitFor(() => normVoiceText(composerText(input)) === "" ? true : false, 4000, 100);
+        if (empty) await ownership.markProfileComposerClean?.();
+        else await ownership.markProfileComposerDirty?.(active.requestId, "voice-unsubmitted-prompt-cleanup-failed");
+      } else {
+        await ownership.markProfileComposerDirty?.(active.requestId, "voice-prompt-submit-unconfirmed");
+      }
+      throw error;
+    } finally {
+      mutationLease.release();
+    }
   }
 
   async function verifyInjectedMicrophone(active) {

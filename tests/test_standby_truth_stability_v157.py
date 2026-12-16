@@ -11,6 +11,7 @@ from fastapi import FastAPI
 import httpx
 import pytest
 
+from app import window_manager_v88_patch as patch
 from app.window_manager_v88_patch import install_window_manager_v88_patch
 
 
@@ -41,6 +42,7 @@ class Registry:
         self.sent = 0
         self.updated = 1000
         self.report_enabled = True
+        self.inventory_verified = None
         self.sockets = {"ext_test": object()}
         self.clients = {"ext_test": object()}
 
@@ -53,6 +55,8 @@ class Registry:
                 "chatgpt_login_composer_ready": True,
                 "window_manager_v88": {
                     "updated_at_ms": self.updated,
+                    **({"inventory_verified_at_ms": self.inventory_verified}
+                       if self.inventory_verified is not None else {}),
                     "active": [
                         {"window_id": i, "window_no": i, "status":"ready",
                          "route_key": "", "source":"standby-observer-v152"}
@@ -102,4 +106,49 @@ def test_concurrent_administrative_refreshes_share_one_real_probe():
             assert item["current_window_count"] is None
             assert item["standby_window_count"] is None
             assert registry.sent == 2
+    asyncio.run(scenario())
+
+
+def test_new_report_without_a_new_chrome_inventory_is_not_current(monkeypatch):
+    monkeypatch.setattr(patch, "LIVE_TRUTH_TIMEOUT_SECONDS", .06)
+
+    async def scenario():
+        registry = Registry()
+        registry.inventory_verified = 990
+        app = FastAPI()
+        app.state.registry = registry
+        app.state.admin_sessions = SimpleNamespace(authenticate=lambda _: True)
+        install_window_manager_v88_patch(app)
+
+        async def probe(client_id, message):
+            assert message["type"] == "window.manager.refresh"
+            registry.updated += 1
+            if registry.report_enabled:
+                registry.inventory_verified = registry.updated
+
+        registry.send = probe
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                    base_url="http://testserver") as client:
+            registry.report_enabled = False
+            for watermark in (990, 0, "invalid"):
+                registry.inventory_verified = watermark
+                response = await client.get("/api/admin/window-manager")
+                assert response.status_code == 200
+                data = response.json()
+                item = data["workers"][0]
+                assert data["active"] == []
+                assert item["cached_active_count"] == 3
+                assert item["current_window_count"] is None
+                assert item["standby_window_count"] is None
+                assert item["reception_ready"] is False
+                assert item["truth_status"] == "refresh-timeout"
+
+            registry.report_enabled = True
+            response = await client.get("/api/admin/window-manager")
+            assert response.status_code == 200
+            data = response.json()
+            assert len(data["active"]) == 3
+            assert data["workers"][0]["current_window_count"] == 3
+            assert data["workers"][0]["reception_ready"] is True
+
     asyncio.run(scenario())

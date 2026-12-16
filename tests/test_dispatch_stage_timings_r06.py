@@ -796,3 +796,25 @@ def test_broker_preserves_bounded_worker_dispatch_failure_diagnostics() -> None:
         await broker.release("req_r06_failure_evidence")
 
     asyncio.run(exercise())
+
+
+def test_composer_wait_failure_is_logged_without_page_text(caplog):
+    async def exercise():
+        broker = RequestBroker()
+        state = await broker.create("req_composer_wait", "ext_r06")
+        assert await broker.publish(state.request_id, {
+            "type": "chat.error", "request_id": state.request_id,
+            "error": "private page text", "error_code": "composer_writer_timeout",
+            "diagnostics": {"request_v6_dispatch_stage_evidence_v1": {
+                "wait_for_composer": {"status": "failed", "duration_ms": 70000,
+                                      "raw": "private page text"},
+            }},
+        })
+        assert state.diagnostics["request_v6_dispatch_stage_evidence_v1"]["wait_for_composer"] == {
+            "status": "failed", "duration_ms": 70000,
+        }
+        await broker.release(state.request_id)
+
+    asyncio.run(exercise())
+    assert "stage=wait_for_composer code=composer_writer_timeout" in caplog.text
+    assert "private page text" not in caplog.text

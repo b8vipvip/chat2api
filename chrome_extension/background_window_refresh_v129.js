@@ -37,7 +37,7 @@
 
       // A normal observer report may already be in flight when the server asks
       // for a physical verification. Wait for it to settle, then force a new
-      // report so window_manager_v88.updated_at_ms is guaranteed to advance.
+      // inventory attempt even if it ends up reporting only cached observations.
       if (observer.reportInFlight && typeof observer.reportInFlight.then === "function") {
         await observer.reportInFlight.catch(() => {});
       }

@@ -7,6 +7,9 @@ Worker capability checks still run for the fallback selection.
 """
 from __future__ import annotations
 
+import asyncio
+import time
+
 from fastapi import HTTPException
 
 from .model_catalog import normalize_concrete_model_id
@@ -77,6 +80,40 @@ def may_use_page_default(
 async def select_external_text_worker(
     select, *, path, model, pinned, internal, snapshot, needs_multimodal,
     allow_internal_fallback=False,
+):
+    # Chat/Completions already apply reconnect grace in main.py. Responses
+    # calls the registry directly. Re-run the *original* selection, including
+    # fallback authorization, only while there is no reservation or dispatch.
+    grace = path == "/v1/responses" and not pinned and not internal
+    deadline = time.monotonic() + 8.0
+    while True:
+        try:
+            return await _select_once(
+                select, path=path, model=model, pinned=pinned, internal=internal,
+                snapshot=snapshot, needs_multimodal=needs_multimodal,
+                allow_internal_fallback=allow_internal_fallback,
+            )
+        except (ConnectionError, HTTPException) as error:
+            if not grace or not _reconnecting(error):
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            await asyncio.sleep(min(0.5, remaining))
+
+
+def _reconnecting(error):
+    if isinstance(error, HTTPException):
+        return (error.status_code == 503 and isinstance(error.detail, dict)
+                and error.detail.get("code") == "worker_free_default_evidence_pending")
+    return str(error).startswith((
+        "No Chrome extension is online", "No ChatGPT-ready Chrome extension",
+        "No compatible Chrome extension is available",
+    ))
+
+
+async def _select_once(
+    select, *, path, model, pinned, internal, snapshot, needs_multimodal, allow_internal_fallback,
 ):
     try:
         return await select(), model

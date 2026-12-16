@@ -1,5 +1,16 @@
 # chat2api 版本契约
 
+## v0.22.382
+
+- Web Chat 代码卡片去除重复背景和源页面的滚动按钮。已关闭窗口的同一快照停止自动回传，真实控件保留版本校验。
+- 外部 Responses 在分配窗口前可短暂等待连接恢复。并发任务按剩余时间等待输入框，发送前仅允许持有写入权限的任务在受管任务窗口之间恢复焦点。
+- 运行日志记录失败阶段和受限错误码。Server runtime、Chrome Bridge 和 Worker Bundle 同步升级。
+
+## v0.22.381
+
+- 全自动 Worker 只在任务写入或修正提示词时暂停开窗。空闲窗口误加载的提示词由该窗口清空，连续四次确认输入框为空后才可接待。
+- Server runtime、Chrome Bridge 与 Worker Bundle / manifest 同步升级。Python package 和 Realtime Voice 协议保持不变。
+
 ## v0.22.376
 
 - 发布 #1117 的 Linux Worker 版本一致性修复。保留 v0.22.375 标签，Server runtime、Chrome Bridge 与 Worker Bundle / manifest 同步升级；Python package 和 Realtime Voice 协议不变。
@@ -33,9 +44,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.376`
-- Chrome Bridge：`0.22.376`
-- Chrome Bundle / manifest：`0.22.376`
+- Server runtime / console：`0.22.382`
+- Chrome Bridge：`0.22.382`
+- Chrome Bundle / manifest：`0.22.382`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
@@ -67,14 +78,14 @@ GET /version
   "contract_version": 1,
   "server": {
     "package_version": "0.7.4",
-    "runtime_version": "0.22.376",
-    "expected_runtime_version": "0.22.376",
+    "runtime_version": "0.22.382",
+    "expected_runtime_version": "0.22.382",
     "entrypoint": "app.entry:app",
     "runtime_aligned": true
   },
   "chrome_bridge": {
-    "version": "0.22.376",
-    "bundle_version": "0.22.376",
+    "version": "0.22.382",
+    "bundle_version": "0.22.382",
     "multimodal_revision": 85
   },
   "protocols": {

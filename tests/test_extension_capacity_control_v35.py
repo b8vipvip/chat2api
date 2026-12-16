@@ -195,7 +195,8 @@ def test_console_and_bridge_expose_server_capacity_and_persistent_window_control
     assert "__CHAT2API_TAB_SUPERVISOR_V32__" not in control
     assert "chrome.windows.create" not in control
     assert "chrome.windows.remove" not in control
-    assert "chrome.windows.create" in pool
+    assert "chat2apiCreateWindowStaggered" in pool
+    assert "chrome.windows.create" not in pool
     assert "chrome.windows.remove" in pool
     assert "extension.control.result" in control
     assert "authoritative-global-dispatch-v36" in dispatcher
