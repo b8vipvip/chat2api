@@ -71,7 +71,7 @@ a{color:inherit;text-decoration:none}
 .dot-task-actions button:hover{background:var(--dot-hover)}
 .dot-composer{width:min(790px,calc(100% - 38px));margin:0 auto;padding:11px 13px 9px;border:1px solid #d8d8d8;border-radius:23px;background:#fff;box-shadow:0 5px 22px rgba(0,0,0,.08)}
 .dot-composer:focus-within{border-color:#b9b9b9;box-shadow:0 6px 24px rgba(0,0,0,.1)}
-.dot-composer textarea{display:block;width:100%;min-height:34px;max-height:190px;resize:none;overflow:auto;padding:5px 4px;border:0;outline:0;background:transparent;color:var(--dot-text);font:14px/1.55 inherit}
+.dot-composer textarea{display:block;width:100%;min-height:34px;max-height:190px;resize:none;overflow:auto;padding:5px 4px;border:0;outline:0;background:transparent;color:var(--dot-text);font:inherit;font-size:14px;line-height:1.55}
 .dot-composer textarea::placeholder{color:#85878a}
 .dot-composer-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:3px 1px 0}
 .dot-composer-footer>span{color:var(--dot-muted);font-size:9px;line-height:1.4}
