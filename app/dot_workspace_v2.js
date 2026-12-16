@@ -109,7 +109,12 @@
   function renderBrowserControls(card,task){
     if(!["browser_session","desktop_session"].includes(task.provider))return;
     const desktop=task.provider==="desktop_session";
-    const manual=["paused","manual"].includes(task.status)&&!task.stop_requested;
+    const manual=task.status==="paused"&&!task.stop_requested;
+    if(task.status==="manual"){
+      const hint=document.createElement("small");
+      hint.textContent="正在执行当前人工操作，请等待完成后再继续接管。";
+      card.append(hint);
+    }
     if(task.has_frame){
       const frame=document.createElement("img");
       frame.className="dot-browser-frame";
@@ -177,12 +182,6 @@
       if(task.status==="paused"){
         controls.append(browserActionButton(task,"打开文本编辑器","open_app",()=>({app:"editor"})));
         controls.append(browserActionButton(task,"打开文件管理器","open_app",()=>({app:"files"})));
-        controls.append(browserActionButton(task,"保存工作区","save_workspace",async()=>{
-          return confirm("保存当前工作区文件到加密检查点？")?{}:null;
-        }));
-        controls.append(browserActionButton(task,"保存并关闭桌面","save_close",async()=>{
-          return confirm("加密保存当前工作区和受控配置后关闭桌面？")?{}:null;
-        }));
         controls.append(browserActionButton(task,"关闭桌面","close",async()=>{
           return confirm("未保存的临时文件可能丢失，确认关闭？")?{}:null;
         }));
