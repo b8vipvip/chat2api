@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.22.384 — 2026-12-16
+
+- 新增 DOT 工作台：采用独立工作区界面，用户级 Dot 配置由服务端统一管理；增加任务工作区文件索引与受限下载，并保持 owner/task 隔离、路径校验和文件大小限制。
+- 修复 Ubuntu 24.04 视频渲染镜像在 Docker Hub 解析失败时无法更新的问题：使用 Canonical ECR Public 备用镜像，并同步修正更新启动器的镜像回退校验与回归测试。
+- Server Runtime、Chrome Bridge 和 Worker Bundle / manifest 统一升级至 `0.22.384`；Python package 保持 `0.7.4`。
+- D-07 完整 rootfs 加密快照与恢复仍单独开发，不属于本版本已完成的功能。
+
 ## v0.22.383 — 2026-12-15
 
 - 修复最终 Worker FIFO 覆盖 Free 账号并发限制的问题：Free 账号保留配置的物理预热窗口，但同时仅运行 1 个生成请求；付费账号保持配置的并发容量。
