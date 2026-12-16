@@ -104,3 +104,8 @@ a{color:inherit;text-decoration:none}
 @media(max-width:1120px){.dot-workspace{grid-template-columns:minmax(0,1fr) 270px}.dot-app{grid-template-columns:225px minmax(0,1fr)}}
 @media(max-width:850px){.dot-workspace{grid-template-columns:minmax(0,1fr)}.dot-activity-panel{display:none}.dot-activity-panel.is-open{display:flex;position:absolute;z-index:30;top:62px;right:0;bottom:0;width:min(340px,92vw);box-shadow:-12px 0 28px rgba(0,0,0,.1)}.dot-suggestions{grid-template-columns:1fr}.dot-suggestions button{min-height:62px}}
 @media(max-width:620px){.dot-app{grid-template-columns:minmax(0,1fr)}.dot-sidebar{display:none}.dot-header{min-height:56px;padding:7px 12px}.dot-messages{padding:18px 13px 16px}.dot-welcome{margin-top:8vh}.dot-welcome h1{font-size:23px}.dot-message{grid-template-columns:27px minmax(0,1fr);gap:8px;margin-bottom:20px}.dot-message.user{grid-template-columns:minmax(0,1fr)}.dot-composer{width:calc(100% - 20px);border-radius:20px}.dot-composer-footer>span{max-width:72%;font-size:8px}.dot-disclaimer{font-size:8px}.dot-activity-panel.is-open{top:56px}}
+
+.dot-message-content code{padding:2px 5px;border-radius:5px;background:#f0f0f0;font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}
+.dot-message-content .dot-code{max-width:100%;overflow:auto;padding:12px;border:1px solid var(--dot-line);border-radius:10px;background:#f7f7f8;color:#26282a}
+.dot-message-content .dot-code code{padding:0;background:transparent;white-space:pre;font-size:11px}
+.dot-message-content strong{font-weight:650}
