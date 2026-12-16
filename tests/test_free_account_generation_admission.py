@@ -134,7 +134,8 @@ def test_entry_installs_account_admission_after_final_model_routing():
     patch = (root / "app" / "account_generation_admission_patch.py").read_text(encoding="utf-8")
 
     assert "FREE_ACCOUNT_GENERATION_LIMIT = 1" in patch
-    assert "DEFAULT_FREE_QUEUE_WAIT_SECONDS = 180.0" in patch
+    assert "DEFAULT_FREE_QUEUE_WAIT_SECONDS = 300.0" in patch
+    assert "MAX_FREE_QUEUE_WAIT_SECONDS = 600.0" in patch
     assert '"account_generation_admission": PATCH_ID' in patch
     assert "install_account_generation_admission_patch(app)" in entry
     assert entry.index("install_model_capability_routing_patch(app)") < entry.index("install_account_generation_admission_patch(app)")
