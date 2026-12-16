@@ -425,7 +425,7 @@ exit 0
             "FAIL_MESSAGE": failure_message,
         }
     )
-    shell = "\\n".join(
+    shell = "\n".join(
         [
             "set -Eeuo pipefail",
             "APP_DIR=" + shlex.quote(str(tmp_path)),
@@ -456,4 +456,4 @@ exit 0
     else:
         assert result.returncode == 17
         assert len(recorded) == 2
-        assert "mirror.gcr.io" not in "\\n".join(recorded)
+        assert "mirror.gcr.io" not in "\n".join(recorded)
