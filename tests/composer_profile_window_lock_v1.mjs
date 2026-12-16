@@ -135,8 +135,8 @@ assert.equal(blockedAfterMutationRestart.busy,true,
 assert.equal(blockedAfterMutationRestart.reason,"composer_mutation_in_progress");
 await afterMutationRestart.releaseMutationLease("req_writing_e",persistedMutation.token,senderA);
 
-// End just the opening exclusion. Preserve writer ownership through cleanup,
-// and never re-arm it with a delayed heartbeat after an MV3 restart.
+// Text insertion is finished, but the unsent prompt still occupies the
+// profile-shared composer. Keep the window-open exclusion until submit or cleanup releases the lease.
 const sending=await afterMutationRestart.acquireMutationLease("req_sending","request-compose-submit",senderA);
 assert.equal((await afterMutationRestart.renewMutationLease("req_sending",sending.token,senderB,"finished")).ok,false);
 assert.equal(afterMutationRestart.snapshot().prompt_write_active,true);
