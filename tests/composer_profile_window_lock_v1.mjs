@@ -150,10 +150,16 @@ assert.equal(duringProof.ok,false,
   "verified text is still an unsent profile-shared composer; another window must not open before submit confirmation");
 assert.equal(duringProof.reason,"composer_mutation_in_progress");
 assert.equal(awaitingProof.snapshot().window_creation_blocked_by_composer,true);
-assert.equal((await awaitingProof.renewMutationLease("req_sending",sending.token,senderA,"repair")).busy,true);
-assert.equal((await awaitingProof.renewMutationLease("req_sending",sending.token,senderA,"repair")).ok,true);
-assert.equal((await awaitingProof.tryAcquireWindowPermit("during-repair")).busy,true);
+const repairAfterWrite=await awaitingProof.renewMutationLease(
+  "req_sending",sending.token,senderA,"repair",
+);
+assert.equal(repairAfterWrite.ok,true,
+  "the same request owner may re-enter repair after text insertion has finished");
+assert.equal(awaitingProof.snapshot().prompt_write_active,true);
+assert.equal((await awaitingProof.tryAcquireWindowPermit("during-repair")).busy,true,
+  "repairing the owned composer must continue to block creation of another window");
 assert.equal((await awaitingProof.renewMutationLease("req_sending",sending.token,senderA,"finished")).ok,true);
+assert.equal(awaitingProof.snapshot().prompt_write_active,false);
 await awaitingProof.releaseMutationLease("req_sending",sending.token,senderA);
 const afterSubmitConfirmed=await awaitingProof.tryAcquireWindowPermit("after-submit-confirmed");
 assert.equal(afterSubmitConfirmed.ok,true,
