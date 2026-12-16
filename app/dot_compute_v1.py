@@ -46,7 +46,10 @@ async def execute_compute(user, provider, tool, arguments, *, task_id=None, manu
         ("browser_session", "delete_task_session"),
         ("desktop_session", "delete_task_state"),
     }
-    if type(max_reply) is not int or not MAX_REPLY <= max_reply <= MAX_WORKSPACE_REPLY or type(raw_result) is not bool:
+    workspace_read=provider=="desktop_session" and tool in {"list_workspace","download_workspace_file"}
+    if (type(max_reply) is not int or not MAX_REPLY <= max_reply <= MAX_WORKSPACE_REPLY
+            or type(raw_result) is not bool
+            or ((max_reply>MAX_REPLY or raw_result) and not workspace_read)):
         raise HTTPException(500, "Invalid compute response policy")
     if not compute_binding(provider, allow_cleanup=cleanup):
         raise HTTPException(503, "Dot compute runner disabled")
