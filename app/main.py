@@ -2021,12 +2021,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     )
                     if selected:
                         if must_queue:
+                            try:
+                                active_units = int(broker.client_used_units(selected))
+                            except Exception:
+                                active_units = None
                             logger.info(
                                 "Web Chat selected a ready Worker at its concurrency limit; Broker FIFO queue will wait",
-                                extra={
-                                    "client_id": selected,
-                                    "active_units": getattr(broker, "client_used_units", lambda _id: 0)(selected),
-                                },
+                                extra={"client_id": selected, "active_units": active_units},
                             )
                         return selected
                 except Exception as availability_error:

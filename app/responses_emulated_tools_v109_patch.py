@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import uuid
 from collections import OrderedDict
@@ -182,8 +183,17 @@ def needs_emulated_tools(body: dict[str, Any], app: FastAPI | None = None) -> bo
     tools = _request_tools(body)
     if any(tool.get("type") == "image_generation" for tool in tools):
         return False
-    if app is not None and _has_tool_output_input(body):
-        return bool(_stored_tool_catalog(app, body))
+    if _has_tool_output_input(body):
+        if app is not None:
+            return bool(_stored_tool_catalog(app, body))
+        value = body.get("input")
+        return any(
+            isinstance(item, dict)
+            and str(item.get("type") or "").strip() == "tool_search_output"
+            and isinstance(item.get("tools"), list)
+            and bool(item.get("tools"))
+            for item in (value if isinstance(value, list) else [])
+        )
     emulated = [tool for tool in tools
                 if str(tool.get("type") or "").strip() in SUPPORTED_EMULATED_TYPES]
     if not emulated:

@@ -186,7 +186,9 @@ def _tool_config(body: dict[str, Any]) -> tuple[list[str], bool]:
     # intentionally bypassed and these declarations must not break an
     # otherwise ordinary text response. Explicit/required tool choices still
     # fail closed here unless the emulated middleware owns the request.
-    if unsupported and choice not in {"auto", "none"}:
+    choice_auto = choice == "auto" or (isinstance(choice, dict) and str(choice.get("type") or "") == "auto")
+    choice_none = choice == "none" or (isinstance(choice, dict) and str(choice.get("type") or "") == "none")
+    if unsupported and not (choice_auto or choice_none):
         raise NotImplementedError(
             "Responses v108 currently supports native ChatGPT Web Search only; external tool types require explicit emulated tool intent: "
             + ", ".join(sorted(set(unsupported)))
