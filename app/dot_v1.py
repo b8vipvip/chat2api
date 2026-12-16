@@ -3095,6 +3095,11 @@ class DotRuntime:
             pass  # another executor committed this exact step
 
     async def model_result(self, task, text):
+        if task.get("origin")=="proactive":
+            settings=await asyncio.to_thread(self.store.user_settings,task["owner"])
+            if not settings.get("proactive_enabled",True):
+                await self.finish(task,"cancelled",error="主动监测已在 DOT 配置中关闭")
+                return
         # Recheck stop intent for every provider, including one-time evidence
         # tasks that intentionally have no persistent local_device_id.
         if await asyncio.to_thread(self.store.stopped,task["owner"],task["id"],task["request_id"]):
@@ -3150,6 +3155,11 @@ class DotRuntime:
             await self.checkpoint(task, phase="tool", pending_call=json.dumps(plan, ensure_ascii=False))
 
     async def tool_step(self, task, user):
+        if task.get("origin")=="proactive":
+            settings=await asyncio.to_thread(self.store.user_settings,task["owner"])
+            if not settings.get("proactive_enabled",True):
+                await self.finish(task,"cancelled",error="主动监测已在 DOT 配置中关闭")
+                return
         verify_binding(self.app, task)
         plan = parse_plan(task["pending_call"], task)
         if plan["action"] != "tool":
