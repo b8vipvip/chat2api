@@ -292,7 +292,7 @@
     if(!confirm("将为当前对话启动一个隔离浏览器任务。浏览器访问仍受服务端网络策略限制，登录和外部提交不会自动授权。继续？"))return;
     const model=state.settings.default_model||state.models[0]?.id;
     if(!model)throw new Error("请先在 DOT 配置中选择默认模型。");
-    const body={goal:"启动一个隔离浏览器会话，先检查浏览器是否可用，不要登录账号、提交表单或执行任何外部写入。等待我提供下一步指令。",model,provider:"browser_session",conversation_id:state.selected,idempotency_key:crypto.randomUUID(),use_memory:false,multi_agent:false,dynamic_agents:false};
+    const body={goal:"启动一个隔离浏览器会话并确认画面可用。不要登录账号、提交表单或执行任何外部写入。浏览器准备好后立即暂停自动操作并等待用户人工接管，后续每一步都等待用户明确指令。",model,provider:"browser_session",conversation_id:state.selected,idempotency_key:crypto.randomUUID(),use_memory:false,multi_agent:false,dynamic_agents:false};
     await api(base+"/tasks","POST",body);await refreshCurrent();
   }
   async function sendMessage(event){
