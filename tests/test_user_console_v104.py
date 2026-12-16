@@ -229,13 +229,16 @@ def test_zpay_signature_matches_provider_canonical_contract() -> None:
 def test_user_console_contains_requested_modules_without_sensitive_runtime_disclosure() -> None:
     html = (ROOT / "app" / "user_console_v104.html").read_text(encoding="utf-8")
     js = (ROOT / "app" / "user_console_v104.js").read_text(encoding="utf-8")
-    for label in ("API 密钥", "请求记录", "账户资料", "费用中心", "模型库", "测试场", "数据看板", "开发文档"):
+    for label in ("API 密钥", "请求记录", "账户资料", "费用中心", "模型库", "DOT 配置", "测试场", "数据看板", "开发文档"):
         assert label in html
     public_surface = html + "\n" + js
     # The model-library page may explain that availability comes from Workers,
-    # but transport/host identity details must remain private.
-    for forbidden in ("Chrome", "extension", "Linux", "client_id", "pairing", "Window Management"):
+    # but transport/host identity details must remain private. The user-facing
+    # DOT settings intentionally expose device pairing as an account feature;
+    # the internal API route name is not rendered as UI copy.
+    for forbidden in ("Chrome", "extension", "Linux", "client_id", "Window Management"):
         assert forbidden not in public_surface
+    assert "pairing" not in html
 
 
 def test_user_api_privacy_boundary_does_not_relay_runtime_failure_text() -> None:

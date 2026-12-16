@@ -172,6 +172,8 @@ jobs:
           node --check app/chat_stream_recovery_v1.js
           node --check app/chat_voice_client_v1.js
           node --check app/chat_client_v1.js
+          node --check app/dot_workspace_v2.js
+          node --check app/user_console_v104.js
           node --check app/video_generation_v1.js
           node --check app/chat_image_drop_v1.js
           python - <<'PY'
@@ -456,3 +458,25 @@ jobs:
           path: junit-shard-${{ matrix.shard }}.xml
           if-no-files-found: ignore
           retention-days: 7
+
+
+  ci-gate:
+    name: CI gate
+    needs: [test, python-test-plan, python-tests]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require static checks, complete test plan and every Python shard
+        env:
+          STATIC_RESULT: ${{ needs.test.result }}
+          PLAN_RESULT: ${{ needs.python-test-plan.result }}
+          PYTHON_RESULT: ${{ needs.python-tests.result }}
+        run: |
+          set -euo pipefail
+          for result in "$STATIC_RESULT" "$PLAN_RESULT" "$PYTHON_RESULT"; do
+            if [[ "$result" != "success" ]]; then
+              echo "CI stage did not succeed: $result" >&2
+              exit 1
+            fi
+          done
+          echo "All static checks, the complete test plan and all Python shards passed."

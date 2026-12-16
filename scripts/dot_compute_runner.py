@@ -1489,6 +1489,10 @@ def desktop_checkpoint(owner, task, *, files=None, clear=False, retire=False, en
 def desktop_arguments(tool, args, manual=False):
     if not isinstance(args,dict):
         raise Rejected("Invalid desktop arguments")
+    if tool in {"list_workspace"} and not args:
+        return
+    if tool=="download_workspace_file" and set(args)=={"path"} and workspace_path(args["path"]):
+        return
     if tool in {"start","observe","frame","close"} and not args:
         return
     if tool == "open_app" and set(args)=={"app"} and isinstance(args["app"],str) and args["app"] in DESKTOP_APPS:
@@ -1707,7 +1711,8 @@ def desktop_autosave_tick():
 def desktop_command(owner,task,tool,args,client=None,*,manual=False):
     if not isinstance(owner,str) or not isinstance(task,str) or not re.fullmatch(r"[0-9a-f]{64}",owner) or not re.fullmatch(r"[0-9a-f-]{36}",task):
         raise Rejected("Invalid desktop identity")
-    if os.environ.get("DOT_DESKTOP_SESSION_ENABLED")!="1" and tool not in {"clear_workspace","delete_task_state"}:
+    if os.environ.get("DOT_DESKTOP_SESSION_ENABLED")!="1" and tool not in {
+            "clear_workspace","delete_task_state","list_workspace","download_workspace_file"}:
         raise Rejected("Desktop session disabled")
     input_action=tool in {"click","type_text","scroll","press_key"}
     expected_frame=None
@@ -1717,6 +1722,42 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
             raise Rejected("A fresh desktop frame is required for input")
         args={key:value for key,value in args.items() if key!="frame_sha256"}
     desktop_arguments(tool,args,manual)
+    if tool in {"list_workspace","download_workspace_file"}:
+        configured=(os.environ.get("DOT_DESKTOP_PERSISTENCE_ENABLED")=="1"
+                    and bool(os.environ.get("DOT_DESKTOP_STATE_DIR"))
+                    and bool(os.environ.get("DOT_DESKTOP_STATE_KEY_FILE")))
+        if not configured:
+            if tool=="download_workspace_file":
+                raise Rejected("Desktop workspace persistence is not configured")
+            return {"ok":True,"data":[{"configured":False,"files":[],
+                "text":"Desktop workspace persistence is not configured"}]}
+        checkpoint=desktop_checkpoint(owner,task,include_environment=True,allow_missing=True)
+        if checkpoint is None:
+            if tool=="download_workspace_file":
+                raise Rejected("Workspace file not found")
+            return {"ok":True,"data":[{"configured":True,"files":[]}]}
+        entries=checkpoint.get("files",[])
+        if tool=="list_workspace":
+            metadata=[]
+            for entry in entries:
+                if "data" in entry:
+                    raw=base64.b64decode(entry["data"],validate=True)
+                    metadata.append({"path":entry["name"],"type":"file","size":len(raw),
+                                     "executable":bool(entry.get("executable",False))})
+                elif "directory" in entry:
+                    metadata.append({"path":entry["name"],"type":"directory","size":0})
+                elif "symlink" in entry:
+                    metadata.append({"path":entry["name"],"type":"symlink","size":0,
+                                     "target":entry["symlink"]})
+            return {"ok":True,"data":[{"configured":True,"files":metadata}]}
+        target=args["path"]
+        entry=next((item for item in entries if item.get("name")==target and "data" in item),None)
+        if entry is None:
+            raise Rejected("Workspace file not found")
+        raw=base64.b64decode(entry["data"],validate=True)
+        if len(raw)>MAX_DESKTOP_WORKSPACE:
+            raise Rejected("Workspace file exceeds download budget")
+        return {"ok":True,"data":[{"name":target,"size":len(raw),"data":entry["data"]}]}
     reap_sessions()
     session=DESKTOP_SESSIONS.get(owner)
     if session is not None and session["task"]!=task:

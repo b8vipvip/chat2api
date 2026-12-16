@@ -1,4 +1,5 @@
 import json
+import uuid
 import importlib.util
 import shutil
 from pathlib import Path
@@ -2758,3 +2759,94 @@ def test_desktop_user_folder_creation_rolls_back_on_partial_failure(tmp_path, mo
         assert desktop.user_folders_ready is False
     finally:
         os.close(workspace_fd)
+
+
+
+def test_desktop_workspace_file_index_and_download_are_owner_task_scoped(tmp_path,monkeypatch):
+    import base64
+    import uuid
+
+    directory=tmp_path/"desktop-state"
+    directory.mkdir(mode=0o700)
+    key=tmp_path/"desktop-state.key"
+    key.write_bytes(b"k"*32)
+    key.chmod(0o600)
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_STATE_DIR",str(directory))
+    monkeypatch.setenv("DOT_DESKTOP_STATE_KEY_FILE",str(key))
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","0")
+
+    owner="a"*64
+    task=str(uuid.uuid4())
+    files=[
+        {"name":"notes.txt","data":base64.b64encode(b"hello").decode()},
+        {"name":"docs","directory":True},
+        {"name":"docs/readme.md","data":base64.b64encode(b"# Dot").decode(),"executable":False},
+        {"name":"latest.txt","symlink":"notes.txt"},
+    ]
+    runner.desktop_checkpoint(owner,task,files=files,environment={"apps":[],"config":[]})
+
+    listing=runner.desktop_command(owner,task,"list_workspace",{})
+    assert listing["ok"] is True
+    assert listing["data"][0]["configured"] is True
+    indexed={item["path"]:item for item in listing["data"][0]["files"]}
+    assert indexed["notes.txt"]=={"path":"notes.txt","type":"file","size":5,"executable":False}
+    assert indexed["docs"]=={"path":"docs","type":"directory","size":0}
+    assert indexed["latest.txt"]=={"path":"latest.txt","type":"symlink","size":0,"target":"notes.txt"}
+
+    downloaded=runner.desktop_command(owner,task,"download_workspace_file",{"path":"docs/readme.md"})
+    item=downloaded["data"][0]
+    assert item["name"]=="docs/readme.md" and item["size"]==5
+    assert base64.b64decode(item["data"],validate=True)==b"# Dot"
+
+    other_task=runner.desktop_command(owner,str(uuid.uuid4()),"list_workspace",{})
+    assert other_task["data"][0]["files"]==[]
+    other_owner=runner.desktop_command("b"*64,task,"list_workspace",{})
+    assert other_owner["data"][0]["files"]==[]
+    with pytest.raises(runner.Rejected):
+        runner.desktop_command(owner,task,"download_workspace_file",{"path":"../notes.txt"})
+    with pytest.raises(runner.Rejected):
+        runner.desktop_command(owner,task,"download_workspace_file",{"path":"docs"})
+
+
+def test_desktop_workspace_file_index_reports_unconfigured_persistence(tmp_path,monkeypatch):
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","0")
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","0")
+    monkeypatch.delenv("DOT_DESKTOP_STATE_DIR",raising=False)
+    monkeypatch.delenv("DOT_DESKTOP_STATE_KEY_FILE",raising=False)
+    result=runner.desktop_command("a"*64,str(uuid.uuid4()),"list_workspace",{})
+    assert result["data"][0]["configured"] is False
+    assert result["data"][0]["files"]==[]
+
+
+def test_compute_raw_workspace_response_accepts_explicit_bounded_large_reply(tmp_path,monkeypatch):
+    import asyncio
+    import json
+    import uuid
+    from app.dot_compute_v1 import execute_compute
+
+    async def scenario():
+        path=str(tmp_path/"runner.sock")
+        expected="x"*100000
+        async def handle(reader,writer):
+            request=json.loads(await reader.readline())
+            assert request["provider"]=="desktop_session"
+            assert request["tool"]=="download_workspace_file"
+            writer.write((json.dumps({"ok":True,"data":[{"data":expected}]})+"\n").encode())
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+        server=await asyncio.start_unix_server(handle,path=path)
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_SOCKET",path)
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_REVISION","rev-1")
+        monkeypatch.setenv("CHAT2API_DOT_COMPUTE_PROVIDERS","desktop_session")
+        try:
+            result=await execute_compute({"user_id":"owner"},"desktop_session","download_workspace_file",
+                {"path":"large.bin"},task_id=str(uuid.uuid4()),timeout_seconds=10,
+                max_reply=200000,raw_result=True)
+            assert result["data"][0]["data"]==expected
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(scenario())
