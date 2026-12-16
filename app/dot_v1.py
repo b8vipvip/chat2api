@@ -3947,12 +3947,8 @@ def install_dot_v1(app: FastAPI):
         owner,principal=await identity(request,True)
         if body.default_model:
             check_dot_model(app,principal,body.default_model)
-        readonly_providers={"github","gmail","github,gmail","slack","github,slack","gmail,slack","github,gmail,slack"}
-        compute_providers={"browser","code","browser_session","desktop_session"}
-        if body.default_provider in readonly_providers and not selection_binding(app,owner,body.default_provider):
-            raise HTTPException(409,"默认插件尚未连接或授权已失效",headers=PRIVATE)
-        if body.default_provider and body.default_provider not in readonly_providers|compute_providers:
-            raise HTTPException(422,"不支持的默认工具",headers=PRIVATE)
+        if body.default_provider and not selection_binding(app,owner,body.default_provider):
+            raise HTTPException(409,"默认工具尚未启用或授权已失效",headers=PRIVATE)
         if body.dynamic_agents and (not body.multi_agent or not read_agent_providers(body.default_provider)):
             raise HTTPException(422,"动态 Agent 需要多 Agent 和只读插件默认工具",headers=PRIVATE)
         return JSONResponse(await asyncio.to_thread(store.user_settings,owner,body),headers=PRIVATE)
