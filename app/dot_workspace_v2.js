@@ -134,7 +134,12 @@
       card.append(frame);
       if(manual){const hint=document.createElement("small");hint.textContent="任务已暂停/等待接管；点击画面可操作。";card.append(hint);}
     }else{
-      const note=document.createElement("p");note.textContent="隔离"+(desktop?"云桌面":"浏览器")+"正在初始化，画面准备好后会显示在这里。";card.append(note);
+      const note=document.createElement("p");
+      const waiting=["queued","pending_approval","scheduled","running","paused","manual","interrupted"].includes(task.status);
+      note.textContent=waiting
+        ?"隔离"+(desktop?"云桌面":"浏览器")+"尚未提供画面；启动后会显示在这里。"
+        :"当前任务没有可用的实时画面。";
+      card.append(note);
     }
     if(!manual){
       if(!desktop&&task.status==="interrupted"&&task.has_frame){
