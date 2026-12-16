@@ -21,6 +21,7 @@ import uuid
 from contextlib import asynccontextmanager, contextmanager
 import logging
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
@@ -1242,6 +1243,11 @@ class DotStore:
         with self.tx() as db:
             return [dict(row) for row in db.execute(
                 "SELECT * FROM dot_tasks WHERE owner=? ORDER BY created DESC LIMIT 100", (owner,))]
+
+    def get_task(self, owner, task_id):
+        with self.tx() as db:
+            row=db.execute("SELECT * FROM dot_tasks WHERE owner=? AND id=?",(owner,task_id)).fetchone()
+            return dict(row) if row else None
 
     def create(self, owner, body, connection_binding=""):
         now = time.time()
@@ -4199,6 +4205,61 @@ def install_dot_v1(app: FastAPI):
             raise HTTPException(404,"No browser frame",headers=PRIVATE)
         return Response(base64.b64decode(frame),media_type="image/jpeg",
                         headers={**PRIVATE,"X-Content-Type-Options":"nosniff"})
+
+    @app.get("/api/user/chat/dot/tasks/{task_id}/files")
+    async def dot_workspace_files(task_id: uuid.UUID, request: Request):
+        owner,_=await identity(request)
+        task=await asyncio.to_thread(store.get_task,owner,str(task_id))
+        if not task or task["provider"]!="desktop_session":
+            raise HTTPException(404,"Workspace files not found",headers=PRIVATE)
+        user,_=await resolve_dot_task_principal(app,owner)
+        result=await execute_compute(user,"desktop_session","list_workspace",{},task_id=str(task_id),
+                                     timeout_seconds=30,max_reply=4*1024*1024,raw_result=True)
+        rows=result.get("data") if isinstance(result,dict) else None
+        if not result.get("ok") or not isinstance(rows,list) or len(rows)!=1 or not isinstance(rows[0],dict):
+            raise HTTPException(502,"Workspace file index unavailable",headers=PRIVATE)
+        files=rows[0].get("files",[])
+        if not isinstance(files,list):
+            raise HTTPException(502,"Workspace file index unavailable",headers=PRIVATE)
+        return JSONResponse({"configured":rows[0].get("configured") is True,
+                             "data":files},headers=PRIVATE)
+
+    @app.get("/api/user/chat/dot/tasks/{task_id}/files/download")
+    async def dot_workspace_file_download(task_id: uuid.UUID, request: Request, path: str):
+        owner,_=await identity(request)
+        task=await asyncio.to_thread(store.get_task,owner,str(task_id))
+        if not task or task["provider"]!="desktop_session":
+            raise HTTPException(404,"Workspace file not found",headers=PRIVATE)
+        if (not path or len(path.encode("utf-8"))>1024 or "\\" in path
+                or any(unicodedata.category(ch).startswith("C") for ch in path)
+                or any(part in {"",".",".."} for part in path.split("/"))):
+            raise HTTPException(404,"Workspace file not found",headers=PRIVATE)
+        user,_=await resolve_dot_task_principal(app,owner)
+        try:
+            result=await execute_compute(user,"desktop_session","download_workspace_file",{"path":path},
+                                         task_id=str(task_id),timeout_seconds=90,
+                                         max_reply=40*1024*1024,raw_result=True)
+        except HTTPException as error:
+            if error.status_code in {404,422}:
+                raise HTTPException(404,"Workspace file not found",headers=PRIVATE) from error
+            raise
+        rows=result.get("data") if isinstance(result,dict) else None
+        if not result.get("ok") or not isinstance(rows,list) or len(rows)!=1 or not isinstance(rows[0],dict):
+            raise HTTPException(502,"Workspace file unavailable",headers=PRIVATE)
+        entry=rows[0]
+        if entry.get("name")!=path or type(entry.get("size")) is not int or not isinstance(entry.get("data"),str):
+            raise HTTPException(502,"Workspace file unavailable",headers=PRIVATE)
+        try:
+            raw=base64.b64decode(entry["data"],validate=True)
+        except (ValueError,TypeError,binascii.Error) as error:
+            raise HTTPException(502,"Workspace file unavailable",headers=PRIVATE) from error
+        if len(raw)!=entry["size"] or len(raw)>24*1024*1024:
+            raise HTTPException(502,"Workspace file size validation failed",headers=PRIVATE)
+        filename=path.rsplit("/",1)[-1]
+        disposition="attachment; filename=\"download\"; filename*=UTF-8''"+quote(filename,safe="")
+        return Response(raw,media_type="application/octet-stream",
+                        headers={**PRIVATE,"Content-Disposition":disposition,
+                                 "X-Content-Type-Options":"nosniff"})
 
     @app.post("/api/user/chat/dot/tasks/{task_id}/browser/control")
     async def dot_browser_control(task_id: uuid.UUID, body: DotBrowserAction, request: Request):
