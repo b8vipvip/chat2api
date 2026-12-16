@@ -146,11 +146,12 @@
         const key=prompt("输入按键，例如 Tab、Enter、Escape","Tab");
         return key?{key}:null;
       }));
-      controls.append(browserActionButton(task,"允许一次登录提交","login-grant",async()=>{
-        if(!confirm("仅允许当前页面域名的一次 POST 请求，60 秒内有效。仅在信任的网站用于登录。"))return null;
-        return {expected_updated:task.updated,confirm:true};
+      controls.append(actionButton("允许一次登录提交",async()=>{
+        if(!confirm("仅允许当前页面域名的一次 POST 请求，60 秒内有效。仅在信任的网站用于登录。"))return;
+        await api(base+"/tasks/"+encodeURIComponent(task.id)+"/browser/login-grant","POST",
+          {expected_updated:task.updated,confirm:true});
+        await refreshCurrent();
       }));
-      controls.lastChild?.addEventListener("click",()=>{});
     }else{
       controls.append(browserActionButton(task,"输入文字","type_text",async()=>{
         const text=prompt("输入到当前焦点");return text?{text}:null;
