@@ -291,9 +291,11 @@
   }
   async function loadConversations(){
     const payload=await api(base+"/conversations");
+    const previous=state.selected;
     state.conversations=payload.data||[];
     if(state.selected&&!state.conversations.some(x=>x.id===state.selected))state.selected="";
     if(!state.selected&&state.conversations.length)state.selected=state.conversations[0].id;
+    if(previous!==state.selected)state.filesDirty=true;
     renderConversationList();
   }
   async function loadTasks(){
@@ -321,6 +323,7 @@
         for(const file of result.files)state.files.push({...file,task_id:result.task.id,task_goal:result.task.goal||""});
       }
       state.filesError=errors.length?errors[0]:"";
+      state.filesFetchedAt=Date.now();
       state.filesDirty=false;
     }finally{
       state.filesLoading=false;renderActivity();
@@ -354,8 +357,10 @@
   async function refreshCurrent(){
     if(state.busy||document.hidden)return;
     state.busy=true;
-    try{await loadConversations();if(state.selected)await loadTasks();}
-    catch(error){setStatus("连接暂时中断 · "+error.message);}
+    try{
+      if(state.panel==="files"&&Date.now()-(state.filesFetchedAt||0)>15000)state.filesDirty=true;
+      await loadConversations();if(state.selected)await loadTasks();
+    }catch(error){setStatus("连接暂时中断 · "+error.message);}
     finally{state.busy=false;}
   }
   async function controlTask(taskId,action){
@@ -397,7 +402,7 @@
     }
     const body={goal,model,provider,use_memory:!!state.settings.use_memory,multi_agent:!!state.settings.multi_agent,dynamic_agents:!!state.settings.dynamic_agents,desktop_vision:desktopVision,conversation_id:state.selected,idempotency_key:crypto.randomUUID()};
     try{
-      await api(base+"/tasks","POST",body);$("dotPrompt").value="";resizePrompt();await loadConversations();await loadTasks();
+      await api(base+"/tasks","POST",body);state.filesDirty=true;$("dotPrompt").value="";resizePrompt();await loadConversations();await loadTasks();
       $("dotMessages").scrollTop=$("dotMessages").scrollHeight;
     }catch(error){showError(error);}
     finally{$("dotSend").disabled=!$("dotPrompt").value.trim();}
@@ -406,6 +411,7 @@
   function showError(error){setStatus(error.message||"操作失败");alert(error.message||"操作失败");}
   function setPanel(name){
     state.panel=name;
+    if(name==="files")state.filesDirty=true;
     document.querySelectorAll(".dot-panel-tabs [data-panel]").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.panel===name)));
     renderActivity();
     if(name==="files"&&state.filesDirty)loadWorkspaceFiles().catch(showError);
