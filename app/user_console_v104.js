@@ -350,7 +350,7 @@
   async function createDotPairing() {
     const result = await dotApi("/api/user/chat/dot/devices/pairing", {method:"POST"});
     $("dotPairingResult").classList.remove("hidden");
-    $("dotPairingResult").textContent = "配对码：" + (result.code || "") + " · 有效期至 " + time(result.expires_at ? result.expires_at * 1000 : null) + "。请仅在你自己的本地客户端中输入。";
+    $("dotPairingResult").textContent = "配对码：" + (result.code || "") + " · 有效期 " + Number(result.expires_in || 300) + " 秒。请仅在你自己的本地客户端中输入。";
   }
 
   async function createDotProactiveRule(event) {
