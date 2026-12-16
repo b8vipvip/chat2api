@@ -115,6 +115,6 @@ def test_release_proof_rejects_invalid_merge_sha(tmp_path):
 
 def test_reconcile_workflow_binds_release_receipt_to_resolved_tag_commit():
     workflow = (ROOT / ".github" / "workflows" / "gptauto-reconcile.yml").read_text(encoding="utf-8")
-    assert 'read -r release_id release_tag release_sha <<<"$proof"' in workflow
+    assert "IFS=$'\\t' " + 'read -r release_id release_tag release_sha <<<"$proof"' in workflow
     assert 'head_sha=$release_sha' in workflow
     assert 'release-sha=$release_sha' in workflow
