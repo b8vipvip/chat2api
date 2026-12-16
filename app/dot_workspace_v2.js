@@ -51,7 +51,9 @@
     return statusLabel(task);
   }
   function renderMessages(){
-    const root=$("dotMessages");root.replaceChildren();
+    const root=$("dotMessages");
+    const keepBottom=root.scrollHeight-root.scrollTop-root.clientHeight<80;
+    root.replaceChildren();
     $("dotWelcome").classList.toggle("hidden",state.tasks.length>0);
     if(!state.tasks.length){root.append($("dotWelcome"));return;}
     for(const task of state.tasks){
@@ -83,7 +85,7 @@
       }
       assistant.append(avatar,content);root.append(assistant);
     }
-    root.scrollTop=root.scrollHeight;
+    if(keepBottom)root.scrollTop=root.scrollHeight;
   }
   function actionButton(label,fn){const b=document.createElement("button");b.type="button";b.textContent=label;b.addEventListener("click",()=>fn().catch(showError));return b;}
   async function browserControl(task, action, args={}) {
@@ -246,6 +248,7 @@
   }
   async function selectConversation(id){
     state.selected=id;renderConversationList();await loadTasks();
+    $("dotMessages").scrollTop=$("dotMessages").scrollHeight;
   }
   async function createConversation(){
     const payload=await api(base+"/conversations","POST",{title:"新对话"});
@@ -314,6 +317,7 @@
     const body={goal,model,provider,use_memory:!!state.settings.use_memory,multi_agent:!!state.settings.multi_agent,dynamic_agents:!!state.settings.dynamic_agents,desktop_vision:desktopVision,conversation_id:state.selected,idempotency_key:crypto.randomUUID()};
     try{
       await api(base+"/tasks","POST",body);$("dotPrompt").value="";resizePrompt();await loadConversations();await loadTasks();
+      $("dotMessages").scrollTop=$("dotMessages").scrollHeight;
     }catch(error){showError(error);}
     finally{$("dotSend").disabled=!$("dotPrompt").value.trim();}
   }
@@ -337,6 +341,9 @@
   document.querySelectorAll("[data-prompt]").forEach(b=>b.addEventListener("click",()=>{$("dotPrompt").value=b.dataset.prompt;resizePrompt();$("dotSend").disabled=false;$("dotPrompt").focus();}));
   $("dotComposerSettings").addEventListener("click",()=>location.href="/settings#dot");
   document.addEventListener("click",e=>{if(!e.target.closest("#dotMenu")&&!e.target.closest("#dotMenuButton")){$("dotMenu").classList.add("hidden");$("dotMenuButton").setAttribute("aria-expanded","false");}});
-  refresh().then(()=>{state.timer=setInterval(refreshCurrent,3000);}).catch(showError);
-  window.addEventListener("pagehide",()=>{if(state.timer)clearInterval(state.timer);});
+  function startPolling(){if(!state.timer)state.timer=setInterval(refreshCurrent,3000);}
+  refresh().then(startPolling).catch(showError);
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshCurrent();});
+  window.addEventListener("pageshow",()=>{startPolling();refreshCurrent();});
+  window.addEventListener("pagehide",()=>{if(state.timer){clearInterval(state.timer);state.timer=null;}});
 })();
