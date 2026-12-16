@@ -131,7 +131,17 @@
     }else{
       const note=document.createElement("p");note.textContent="隔离"+(desktop?"云桌面":"浏览器")+"正在初始化，画面准备好后会显示在这里。";card.append(note);
     }
-    if(!manual)return;
+    if(!manual){
+      if(!desktop&&task.status==="interrupted"&&task.has_frame){
+        card.append(browserActionButton(task,"恢复浏览器检查点","restore",async()=>{
+          return confirm("重新打开任务最近一次加密保存的安全 HTTPS 页面，不重放此前点击、输入或登录提交。继续？")?{}:null;
+        }));
+      }
+      if(desktop&&["paused","interrupted"].includes(task.status)&&!task.stop_requested){
+        card.append(browserActionButton(task,"启动 / 恢复桌面","start",()=>({})));
+      }
+      return;
+    }
     const controls=document.createElement("div");controls.className="dot-browser-controls";
     if(!desktop){
       controls.append(browserActionButton(task,"打开网页","navigate",async()=>{
@@ -161,26 +171,26 @@
       }));
       controls.append(browserActionButton(task,"向上滚动","scroll",()=>({dy:-400})));
       controls.append(browserActionButton(task,"向下滚动","scroll",()=>({dy:400})));
-      controls.append(browserActionButton(task,"启动 / 恢复桌面","start",()=>({})));
-      controls.append(browserActionButton(task,"打开文本编辑器","open_app",()=>({app:"editor"})));
-      controls.append(browserActionButton(task,"打开文件管理器","open_app",()=>({app:"files"})));
-      controls.append(browserActionButton(task,"保存工作区","save_workspace",async()=>{
-        return confirm("保存当前工作区文件到加密检查点？")?{}:null;
-      }));
-      controls.append(browserActionButton(task,"保存并关闭桌面","save_close",async()=>{
-        return confirm("加密保存当前工作区和受控配置后关闭桌面？")?{}:null;
-      }));
-      controls.append(browserActionButton(task,"关闭桌面","close",async()=>{
-        return confirm("未保存的临时文件可能丢失，确认关闭？")?{}:null;
-      }));
+      if(["paused","interrupted"].includes(task.status)){
+        controls.append(browserActionButton(task,"启动 / 恢复桌面","start",()=>({})));
+      }
+      if(task.status==="paused"){
+        controls.append(browserActionButton(task,"打开文本编辑器","open_app",()=>({app:"editor"})));
+        controls.append(browserActionButton(task,"打开文件管理器","open_app",()=>({app:"files"})));
+        controls.append(browserActionButton(task,"保存工作区","save_workspace",async()=>{
+          return confirm("保存当前工作区文件到加密检查点？")?{}:null;
+        }));
+        controls.append(browserActionButton(task,"保存并关闭桌面","save_close",async()=>{
+          return confirm("加密保存当前工作区和受控配置后关闭桌面？")?{}:null;
+        }));
+        controls.append(browserActionButton(task,"关闭桌面","close",async()=>{
+          return confirm("未保存的临时文件可能丢失，确认关闭？")?{}:null;
+        }));
+      }
     }
     controls.append(browserActionButton(task,"刷新画面","observe",()=>({})));
     card.append(controls);
-    if(!desktop&&["paused","interrupted"].includes(task.status)){
-      card.append(browserActionButton(task,"恢复浏览器检查点","restore",async()=>{
-        return confirm("重新打开任务最近一次加密保存的安全 HTTPS 页面，不重放此前点击、输入或登录提交。继续？")?{}:null;
-      }));
-    }
+
   }
   function renderActivity(){
     const root=$("dotPanelContent");root.replaceChildren();
