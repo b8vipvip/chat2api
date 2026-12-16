@@ -321,7 +321,7 @@ normalize_legacy_updater_mode() {
 run_compose_build() {
   local service="${1:-}"
   local renderer_base="${2:-}"
-  local -a args=(build)
+  local -a args=()
   if [[ "$USE_BUILD_CACHE" == "false" ]]; then
     args+=(--no-cache)
   fi
@@ -332,7 +332,7 @@ run_compose_build() {
   if [[ -n "$service" ]]; then
     args+=("$service")
   fi
-  DOCKER_BUILDKIT=1 docker compose build "${args[@]:1}"
+  DOCKER_BUILDKIT=1 docker compose build "${args[@]}"
 }
 
 build_new_image() {
