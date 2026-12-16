@@ -146,13 +146,19 @@ assert.equal((await awaitingProof.renewMutationLease("req_sending",sending.token
 assert.equal(awaitingProof.snapshot().prompt_write_active,false);
 assert.equal(awaitingProof.snapshot().mutation_active,true);
 const duringProof=await awaitingProof.tryAcquireWindowPermit("after-write-before-proof");
-assert.equal(duringProof.ok,true);
+assert.equal(duringProof.ok,false,
+  "verified text is still an unsent profile-shared composer; another window must not open before submit confirmation");
+assert.equal(duringProof.reason,"composer_mutation_in_progress");
+assert.equal(awaitingProof.snapshot().window_creation_blocked_by_composer,true);
 assert.equal((await awaitingProof.renewMutationLease("req_sending",sending.token,senderA,"repair")).busy,true);
-await awaitingProof.releaseWindowPermit(duringProof.token);
 assert.equal((await awaitingProof.renewMutationLease("req_sending",sending.token,senderA,"repair")).ok,true);
 assert.equal((await awaitingProof.tryAcquireWindowPermit("during-repair")).busy,true);
 assert.equal((await awaitingProof.renewMutationLease("req_sending",sending.token,senderA,"finished")).ok,true);
 await awaitingProof.releaseMutationLease("req_sending",sending.token,senderA);
+const afterSubmitConfirmed=await awaitingProof.tryAcquireWindowPermit("after-submit-confirmed");
+assert.equal(afterSubmitConfirmed.ok,true,
+  "window creation resumes only after the profile lease is released");
+await awaitingProof.releaseWindowPermit(afterSubmitConfirmed.token);
 
 assert.equal(await awaitingProof.markComposerDirty(11,"req_writing_f","submission-outcome-unconfirmed",42),true);
 const dirtyRestart=makeContext();
@@ -174,8 +180,8 @@ const exactCleanup=await dirtyRestart.acquireMutationLease(
 assert.equal(exactCleanup.ok,true,
   "the dirty tab may acquire the cleanup-only recovery lease for its exact prior request");
 const duringCleanup=await dirtyRestart.tryAcquireWindowPermit("idle-cleanup");
-assert.equal(duringCleanup.ok,true,"cleanup is not a prompt write");
-await dirtyRestart.releaseWindowPermit(duringCleanup.token);
+assert.equal(duringCleanup.busy,true,
+  "a cleanup that is clearing a shared composer must finish before another window is created");
 await dirtyRestart.releaseMutationLease("req_writing_f",exactCleanup.token,senderA);
 assert.equal(await dirtyRestart.clearDirtyComposer(11),true);
 const afterDirtyRecovery=await dirtyRestart.tryAcquireWindowPermit("safe-after-cleanup");
@@ -278,4 +284,4 @@ for(const type of ["mark-dirty","mark-clean"]){
   },senderA,resolve));
   assert.equal(result.ok,true,"marker RPC follows the content-side {ok} contract");
 }
-console.log("Worker prompt writes exclude window creation. Pending verification and dirty composers stay tab-local across MV3 restarts.");
+console.log("Window creation stays excluded until send confirmation or exact cleanup releases the profile lease; pending verification and dirty composers survive MV3 restarts.");
