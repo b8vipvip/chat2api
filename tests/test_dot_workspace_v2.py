@@ -113,6 +113,5 @@ def test_dot_proactive_runs_share_a_persistent_conversation(tmp_path):
     assert task["conversation_id"] == rule["conversation_id"]
     assert store.conversation_tasks("owner", rule["conversation_id"])[0]["id"] == task["id"]
 
-    with store.tx() as db:
-        db.execute("UPDATE dot_user_settings SET proactive_enabled=0 WHERE owner=?", ("owner",))
+    store.user_settings("owner", DotUserSettings(proactive_enabled=False))
     assert not any(item["id"] == rule["id"] for item in store.due_proactive_rules())
