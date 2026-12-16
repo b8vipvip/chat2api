@@ -86,6 +86,101 @@
     root.scrollTop=root.scrollHeight;
   }
   function actionButton(label,fn){const b=document.createElement("button");b.type="button";b.textContent=label;b.addEventListener("click",()=>fn().catch(showError));return b;}
+  async function browserControl(task, action, args={}) {
+    if(task.provider==="desktop_session"&&["click","type_text","scroll","press_key"].includes(action)){
+      const frameUrl=base+"/tasks/"+encodeURIComponent(task.id)+"/frame?v="+encodeURIComponent(task.updated);
+      const response=await fetch(frameUrl,{credentials:"same-origin",cache:"no-store"});
+      if(!response.ok)throw new Error("无法获取当前桌面画面，请刷新后重试");
+      const digest=await crypto.subtle.digest("SHA-256",await response.arrayBuffer());
+      args={...args,frame_sha256:Array.from(new Uint8Array(digest),value=>value.toString(16).padStart(2,"0")).join("")};
+    }
+    const result=await api(base+"/tasks/"+encodeURIComponent(task.id)+"/browser/control","POST",
+      {action,arguments:args,expected_updated:task.updated});
+    await refreshCurrent();
+    return result;
+  }
+  function browserActionButton(task,label,action,argsFactory){
+    return actionButton(label,async()=>{
+      const args=argsFactory?await argsFactory():{};
+      if(args===null)return;
+      await browserControl(task,action,args);
+    });
+  }
+  function renderBrowserControls(card,task){
+    if(!["browser_session","desktop_session"].includes(task.provider))return;
+    const desktop=task.provider==="desktop_session";
+    const manual=["paused","manual"].includes(task.status)&&!task.stop_requested;
+    if(task.has_frame){
+      const frame=document.createElement("img");
+      frame.className="dot-browser-frame";
+      frame.src=base+"/tasks/"+encodeURIComponent(task.id)+"/frame?v="+encodeURIComponent(task.updated)+"&r="+Date.now();
+      frame.alt=desktop?"独立云桌面画面":"隔离浏览器画面";
+      frame.loading="lazy";
+      if(manual){
+        frame.title="点击画面可发送一次点击操作";
+        frame.addEventListener("click",event=>{
+          if(!frame.complete||!frame.naturalWidth)return;
+          const rect=frame.getBoundingClientRect();
+          const x=Math.max(0,Math.min(799,Math.floor((event.clientX-rect.left)*800/rect.width)));
+          const y=Math.max(0,Math.min(449,Math.floor((event.clientY-rect.top)*450/rect.height)));
+          browserControl(task,"click",{x,y}).catch(showError);
+        });
+      }
+      card.append(frame);
+      if(manual){const hint=document.createElement("small");hint.textContent="任务已暂停/等待接管；点击画面可操作。";card.append(hint);}
+    }else{
+      const note=document.createElement("p");note.textContent="隔离"+(desktop?"云桌面":"浏览器")+"正在初始化，画面准备好后会显示在这里。";card.append(note);
+    }
+    if(!manual)return;
+    const controls=document.createElement("div");controls.className="dot-browser-controls";
+    if(!desktop){
+      controls.append(browserActionButton(task,"打开网页","navigate",async()=>{
+        const url=prompt("输入管理员策略允许的 HTTPS 地址");
+        return url?{url}:null;
+      }));
+      controls.append(browserActionButton(task,"输入文字","type_text",async()=>{
+        const text=prompt("输入到当前焦点");
+        return text?{text}:null;
+      }));
+      controls.append(browserActionButton(task,"按键","press_key",async()=>{
+        const key=prompt("输入按键，例如 Tab、Enter、Escape","Tab");
+        return key?{key}:null;
+      }));
+      controls.append(browserActionButton(task,"允许一次登录提交","login-grant",async()=>{
+        if(!confirm("仅允许当前页面域名的一次 POST 请求，60 秒内有效。仅在信任的网站用于登录。"))return null;
+        return {expected_updated:task.updated,confirm:true};
+      }));
+      controls.lastChild?.addEventListener("click",()=>{});
+    }else{
+      controls.append(browserActionButton(task,"输入文字","type_text",async()=>{
+        const text=prompt("输入到当前焦点");return text?{text}:null;
+      }));
+      controls.append(browserActionButton(task,"按键","press_key",async()=>{
+        const key=prompt("输入按键，例如 Tab、Enter、Escape","Tab");return key?{key}:null;
+      }));
+      controls.append(browserActionButton(task,"向上滚动","scroll",()=>({dy:-400})));
+      controls.append(browserActionButton(task,"向下滚动","scroll",()=>({dy:400})));
+      controls.append(browserActionButton(task,"启动 / 恢复桌面","start",()=>({})));
+      controls.append(browserActionButton(task,"打开文本编辑器","open_app",()=>({app:"editor"})));
+      controls.append(browserActionButton(task,"打开文件管理器","open_app",()=>({app:"files"})));
+      controls.append(browserActionButton(task,"保存工作区","save_workspace",async()=>{
+        return confirm("保存当前工作区文件到加密检查点？")?{}:null;
+      }));
+      controls.append(browserActionButton(task,"保存并关闭桌面","save_close",async()=>{
+        return confirm("加密保存当前工作区和受控配置后关闭桌面？")?{}:null;
+      }));
+      controls.append(browserActionButton(task,"关闭桌面","close",async()=>{
+        return confirm("未保存的临时文件可能丢失，确认关闭？")?{}:null;
+      }));
+    }
+    controls.append(browserActionButton(task,"刷新画面","observe",()=>({})));
+    card.append(controls);
+    if(!desktop&&["paused","interrupted"].includes(task.status)){
+      card.append(browserActionButton(task,"恢复浏览器检查点","restore",async()=>{
+        return confirm("重新打开任务最近一次加密保存的安全 HTTPS 页面，不重放此前点击、输入或登录提交。继续？")?{}:null;
+      }));
+    }
+  }
   function renderActivity(){
     const root=$("dotPanelContent");root.replaceChildren();
     const active=state.tasks.filter(t=>["queued","pending_approval","scheduled","paused","running","manual"].includes(t.status));
@@ -109,6 +204,7 @@
       const title=document.createElement("strong");title.textContent=statusLabel(task)+" · "+(task.phase==="tool"?"工具执行":"任务处理");card.append(title);
       const goal=document.createElement("p");goal.textContent=task.goal||"";card.append(goal);
       if(task.error){const error=document.createElement("p");error.textContent=task.error;card.append(error);}
+      renderBrowserControls(card,task);
       const steps=Array.isArray(task.tool_steps)?task.tool_steps:[];
       for(const step of steps.slice(-6)){const line=document.createElement("div");line.className="dot-activity-step";line.textContent=(step.name||step.provider||"步骤")+" · "+(step.status||"已记录");card.append(line);}
       const time=document.createElement("small");time.textContent=when(task.updated);card.append(time);
