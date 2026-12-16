@@ -149,6 +149,16 @@ allowlisted apps, and the active app; restoration reopens only those apps and
 reapplies bounded window geometry/focus. It does not replay arbitrary commands,
 shell history, unsaved documents, live process memory, or unapproved programs.
 
+The Dot workspace Files tab reads only the authenticated task checkpoint. Its
+index exposes relative paths, entry types and sizes, never host paths or file
+contents. Downloads require the same authenticated owner and task, accept only
+an exact validated workspace path, and return regular files as
+`application/octet-stream` with content sniffing disabled. The API enforces
+the same 24 MiB workspace budget and does not expose directory or symlink
+entries as downloadable files. Saving and closing a desktop is still an
+explicit manual action; autosave remains separately governed by its operator
+lease and can be revoked.
+
 Each task keeps the latest encrypted checkpoint and one previous
 authenticated generation. A new generation is written through an fsynced
 temporary file and atomic rename; the prior valid generation is atomically
