@@ -373,7 +373,7 @@ def clear_snapshot(directory: str | Path, owner: str, task: str) -> int:
     """Delete only this task's private snapshot generations and exact temp names."""
     target, backup = snapshot_paths(directory, owner, task)
     _private_directory(target.parent)
-    pattern = re.compile(r"^\\." + re.escape(target.name) + r"\\.[0-9a-f]{32}\\.tmp$")
+    pattern = re.compile("^" + re.escape("." + target.name + ".") + r"[0-9a-f]{32}\\.tmp$")
     candidates = []
     for path in (target, backup):
         try:
