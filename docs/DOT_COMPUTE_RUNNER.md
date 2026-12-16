@@ -147,10 +147,11 @@ With rootfs mode enabled, the desktop HOME/workspace is stored below
 `/home/dot/workspace` in the task container's writable layer. Docker commit
 captures the complete writable rootfs layer (system and user-space changes)
 while excluding mounted tmpfs paths. The runner exports the committed image
-with `docker save`, encrypts it in authenticated chunks, binds it to the exact
-owner/task/base-image digest, and keeps the latest and previous authenticated
-generations. Restore verifies the complete archive before piping it to
-`docker load`; corrupt snapshots never fall back silently to the base image.
+with `docker save` and encrypts it in authenticated chunks. The encrypted
+rootfs is bound to the exact owner/task/base-image digest, and the runner keeps
+the latest and previous authenticated generations. Restore verifies the
+complete archive before piping it to `docker load`; corrupt snapshots never
+fall back silently to the base image.
 The base image must carry `chat2api.dot.rootfs-ready=1`.
 
 SSH/GPG directories, keyrings, KWallet, XDG config, runtime/cache and shell
