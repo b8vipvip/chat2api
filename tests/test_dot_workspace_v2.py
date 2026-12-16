@@ -115,3 +115,57 @@ def test_dot_proactive_runs_share_a_persistent_conversation(tmp_path):
 
     store.user_settings("owner", DotUserSettings(proactive_enabled=False))
     assert not any(item["id"] == rule["id"] for item in store.due_proactive_rules())
+
+
+def test_dot_workspace_api_scopes_conversations_and_settings(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import app.dot_v1 as module
+
+    async def identity(request):
+        owner = request.headers.get("x-test-owner")
+        if not owner:
+            from fastapi import HTTPException
+            raise HTTPException(401)
+        return {"user_id": owner, "is_guest": False}, SimpleNamespace(key_id=owner)
+
+    monkeypatch.setattr(module, "resolve_web_chat_principal", identity)
+    monkeypatch.setattr(module, "web_chat_model_decision", lambda *args: {"allowed": True})
+    app = FastAPI()
+    app.state.settings = SimpleNamespace(data_dir=tmp_path)
+    module.install_dot_v1(app)
+    client = TestClient(app)
+    a = {"x-test-owner": "owner-a", "X-Chat2API-User-ID": "owner-a", "Origin": "http://testserver"}
+    b = {"x-test-owner": "owner-b", "X-Chat2API-User-ID": "owner-b", "Origin": "http://testserver"}
+    base = "/api/user/chat/dot"
+
+    settings = {
+        "default_model": "default",
+        "default_provider": "",
+        "use_memory": True,
+        "multi_agent": False,
+        "dynamic_agents": False,
+        "proactive_enabled": True,
+    }
+    assert client.put(base + "/settings", headers=a, json=settings).status_code == 200
+    assert client.get(base + "/settings", headers=a).json()["use_memory"] is True
+    assert client.get(base + "/settings", headers=b).json()["use_memory"] is False
+
+    created = client.post(base + "/conversations", headers=a, json={"title": "测试对话"})
+    assert created.status_code == 200
+    conversation_id = created.json()["data"]["id"]
+    body = {
+        "goal": "检查一个问题",
+        "model": "default",
+        "idempotency_key": str(uuid.uuid4()),
+        "conversation_id": conversation_id,
+    }
+    task = client.post(base + "/tasks", headers=a, json=body)
+    assert task.status_code == 200
+    assert task.json()["data"]["conversation_id"] == conversation_id
+    assert client.get(base + "/conversations/" + conversation_id, headers=a).json()["data"][0]["goal"] == "检查一个问题"
+    assert client.get(base + "/conversations/" + conversation_id, headers=b).status_code == 404
+    assert client.get(base + "/conversations", headers=b).json()["data"] == []
