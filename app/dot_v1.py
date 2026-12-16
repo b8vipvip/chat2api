@@ -4638,6 +4638,10 @@ def install_dot_v1(app: FastAPI):
     async def dot_create(body: DotGoal, request: Request):
         owner, principal = await identity(request, True)
         check_dot_model(request.app, principal, body.model)
+        if body.desktop_vision:
+            user_settings=await asyncio.to_thread(store.user_settings,owner)
+            if body.provider!="desktop_session" or not user_settings.get("desktop_vision"):
+                raise HTTPException(403,"独立云桌面视觉输入未在 DOT 配置中授权",headers=PRIVATE)
         connection_binding = selection_binding(app, owner, body.provider) if body.provider else ""
         if body.provider and not connection_binding:
             raise HTTPException(409, "Selected tool is disabled or not authorized", headers=PRIVATE)
