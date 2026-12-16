@@ -213,3 +213,6 @@ def test_dot_workspace_never_advertises_unpersisted_desktop_workspace_exports():
     assert "保存并关闭桌面" not in source
     assert 'const manual=task.status==="paused"&&!task.stop_requested;' in source
     assert "正在执行当前人工操作，请等待完成后再继续接管。" in source
+    assert "const keepBottom=root.scrollHeight-root.scrollTop-root.clientHeight<80;" in source
+    assert 'window.addEventListener("pageshow"' in source
+    assert 'document.addEventListener("visibilitychange"' in source
