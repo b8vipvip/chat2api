@@ -168,12 +168,14 @@
     await refreshCurrent();
   }
   async function pauseAll(){
-    const ids=state.tasks.filter(t=>["running","queued"].includes(t.status)).map(t=>t.id);
+    const snapshot=await api(base);
+    const ids=(snapshot.tasks||[]).filter(t=>["running","queued"].includes(t.status)).map(t=>t.id);
     for(const id of ids)await api(base+"/tasks/"+encodeURIComponent(id)+"/control/pause","POST",{});
     await refreshCurrent();
   }
   async function resumeAll(){
-    const ids=state.tasks.filter(t=>["paused","scheduled"].includes(t.status)).map(t=>t.id);
+    const snapshot=await api(base);
+    const ids=(snapshot.tasks||[]).filter(t=>["paused","scheduled"].includes(t.status)).map(t=>t.id);
     for(const id of ids)await api(base+"/tasks/"+encodeURIComponent(id)+"/control/resume","POST",{});
     await refreshCurrent();
   }
