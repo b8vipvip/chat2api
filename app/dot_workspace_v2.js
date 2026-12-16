@@ -27,6 +27,19 @@
       button.addEventListener("click",()=>selectConversation(item.id));list.append(button);
     }
   }
+  function markdown(value){
+    const blocks=[];
+    let source=String(value??"").replace(/```([a-z0-9_-]*)\\s*\\n([\\s\\S]*?)```/gi,(_match,language,code)=>{
+      const index=blocks.push('<pre class="dot-code"><code>'+esc(code)+'</code></pre>')-1;
+      return "\\u0000"+index+"\\u0000";
+    });
+    let html=esc(source)
+      .replace(/`([^`\\n]+)`/g,"<code>$1</code>")
+      .replace(/\\*\\*(.+?)\\*\\*/g,"<strong>$1</strong>")
+      .replace(/\\n/g,"<br>");
+    html=html.replace(/\\u0000(\\d+)\\u0000/g,(_match,index)=>blocks[Number(index)]||"");
+    return html;
+  }
   function statusLabel(task){return statuses[task.status]||task.status||"未知状态";}
   function taskStatusText(task){
     if(task.status==="running")return "小D正在执行任务 · "+(task.phase==="tool"?"调用工具":"分析与规划");
@@ -49,7 +62,7 @@
       const avatar=document.createElement("div");avatar.className="dot-message-avatar";avatar.textContent="✳";
       const content=document.createElement("div");content.className="dot-message-content";
       const text=document.createElement("div");
-      if(task.status==="completed")text.textContent=task.result||"任务已完成。";
+      if(task.status==="completed")text.innerHTML=markdown(task.result||"任务已完成。");
       else if(task.status==="failed")text.textContent=task.error||"任务执行失败。";
       else if(task.status==="interrupted")text.textContent=task.error||"任务中断，可以重新安排。";
       else if(task.status==="cancelled")text.textContent="任务已取消。";
