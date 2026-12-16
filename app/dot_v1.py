@@ -2958,6 +2958,8 @@ class DotStore:
             db.execute("DELETE FROM dot_tasks WHERE owner=? AND id=?", (owner, task_id))
             if row["conversation_id"] and not db.execute(
                     "SELECT 1 FROM dot_tasks WHERE owner=? AND conversation_id=? LIMIT 1",
+                    (owner,row["conversation_id"])).fetchone() and not db.execute(
+                    "SELECT 1 FROM dot_proactive_rules WHERE owner=? AND conversation_id=? LIMIT 1",
                     (owner,row["conversation_id"])).fetchone():
                 db.execute("DELETE FROM dot_conversations WHERE owner=? AND id=?",
                            (owner,row["conversation_id"]))
