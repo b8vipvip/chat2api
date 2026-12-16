@@ -133,3 +133,44 @@ def test_generation_backend_admission_error_identifies_failed_probe_names() -> N
     source = read("app/generation_backend_routing_patch.py")
     assert "Failed probes:" in source
     assert "curl=" in source
+
+
+def test_planned_worker_upgrade_queues_before_stale_proxy_health_gate() -> None:
+    from types import SimpleNamespace
+
+    now = int(routing.time.time())
+    client = SimpleNamespace(metadata={
+        "worker_maintenance": {
+            "active": True,
+            "reason": "worker-upgrade",
+            "phase": "warmup",
+            "expires_at_epoch": now + 60,
+        }
+    })
+    registry = SimpleNamespace(clients={"ext_worker": client})
+    assert routing._planned_worker_upgrade_active(registry, "ext_worker") is True
+
+    # The stale health gate must apply again as soon as the bounded maintenance
+    # marker expires or belongs to a different maintenance reason.
+    client.metadata = {
+        "worker_maintenance": {
+            "active": True,
+            "reason": "worker-upgrade",
+            "phase": "warmup",
+            "expires_at_epoch": now - 1,
+        }
+    }
+    assert routing._planned_worker_upgrade_active(registry, "ext_worker") is False
+
+    client.metadata = {
+        "worker_maintenance": {
+            "active": True,
+            "reason": "manual-maintenance",
+            "phase": "warmup",
+            "expires_at_epoch": now + 60,
+        }
+    }
+    assert routing._planned_worker_upgrade_active(registry, "ext_worker") is False
+
+    source = read("app/generation_backend_routing_patch.py")
+    assert "if _planned_worker_upgrade_active(registry, client_id):" in source
