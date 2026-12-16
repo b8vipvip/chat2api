@@ -1149,7 +1149,10 @@ class DotStore:
         limit=max(1,min(int(limit),25))
         with self.tx() as db:
             return [dict(row) for row in db.execute("""SELECT owner,id,provider FROM dot_proactive_rules
-                WHERE enabled=1 AND next_run<=? ORDER BY next_run LIMIT ?""",(time.time(),limit))]
+                WHERE enabled=1 AND next_run<=?
+                  AND COALESCE((SELECT proactive_enabled FROM dot_user_settings
+                      WHERE owner=dot_proactive_rules.owner),1)=1
+                ORDER BY next_run LIMIT ?""",(time.time(),limit))]
 
     def materialize_proactive_rule(self, owner, rule_id, current_binding=""):
         now=time.time()
