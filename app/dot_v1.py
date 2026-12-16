@@ -85,6 +85,7 @@ class DotUserSettings(BaseModel):
     use_memory: bool = False
     multi_agent: bool = False
     dynamic_agents: bool = False
+    desktop_vision: bool = False
     proactive_enabled: bool = True
 
 
@@ -444,7 +445,11 @@ class DotStore:
                 owner TEXT PRIMARY KEY, default_model TEXT NOT NULL DEFAULT '',
                 default_provider TEXT NOT NULL DEFAULT '', use_memory INTEGER NOT NULL DEFAULT 0,
                 multi_agent INTEGER NOT NULL DEFAULT 0, dynamic_agents INTEGER NOT NULL DEFAULT 0,
+                desktop_vision INTEGER NOT NULL DEFAULT 0,
                 proactive_enabled INTEGER NOT NULL DEFAULT 1, updated REAL NOT NULL)""")
+            user_settings_columns={row[1] for row in db.execute("PRAGMA table_info(dot_user_settings)")}
+            if "desktop_vision" not in user_settings_columns:
+                db.execute("ALTER TABLE dot_user_settings ADD COLUMN desktop_vision INTEGER NOT NULL DEFAULT 0")
             db.execute("""CREATE TABLE IF NOT EXISTS dot_daily_usage (
                 owner TEXT NOT NULL, day TEXT NOT NULL, tool_calls INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(owner,day))""")
@@ -767,7 +772,7 @@ class DotStore:
 
     def user_settings(self, owner, settings=None):
         defaults={"default_model":"","default_provider":"","use_memory":False,
-                  "multi_agent":False,"dynamic_agents":False,"proactive_enabled":True}
+                  "multi_agent":False,"dynamic_agents":False,"desktop_vision":False,"proactive_enabled":True}
         with self.tx() as db:
             if settings is not None:
                 values=settings.model_dump() if hasattr(settings,"model_dump") else dict(settings)
@@ -776,21 +781,23 @@ class DotStore:
                     raise ValueError("动态 Agent 需要多 Agent 和只读插件默认工具")
                 now=time.time()
                 db.execute("""INSERT INTO dot_user_settings(owner,default_model,default_provider,
-                    use_memory,multi_agent,dynamic_agents,proactive_enabled,updated)
-                    VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(owner) DO UPDATE SET
+                    use_memory,multi_agent,dynamic_agents,desktop_vision,proactive_enabled,updated)
+                    VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(owner) DO UPDATE SET
                     default_model=excluded.default_model,default_provider=excluded.default_provider,
                     use_memory=excluded.use_memory,multi_agent=excluded.multi_agent,
-                    dynamic_agents=excluded.dynamic_agents,proactive_enabled=excluded.proactive_enabled,
-                    updated=excluded.updated""",
+                    dynamic_agents=excluded.dynamic_agents,desktop_vision=excluded.desktop_vision,
+                    proactive_enabled=excluded.proactive_enabled,updated=excluded.updated""",
                     (owner,str(values.get("default_model") or ""),str(values.get("default_provider") or ""),
                      int(bool(values.get("use_memory"))),int(bool(values.get("multi_agent"))),
-                     int(bool(values.get("dynamic_agents"))),int(bool(values.get("proactive_enabled",True))),now))
+                     int(bool(values.get("dynamic_agents"))),int(bool(values.get("desktop_vision"))),
+                     int(bool(values.get("proactive_enabled",True))),now))
             row=db.execute("SELECT * FROM dot_user_settings WHERE owner=?",(owner,)).fetchone()
             if not row:
                 return defaults
             return {"default_model":row["default_model"],"default_provider":row["default_provider"],
                     "use_memory":bool(row["use_memory"]),"multi_agent":bool(row["multi_agent"]),
                     "dynamic_agents":bool(row["dynamic_agents"]),
+                    "desktop_vision":bool(row["desktop_vision"]),
                     "proactive_enabled":bool(row["proactive_enabled"])}
 
     def create_conversation(self, owner, title="新对话"):
@@ -3986,6 +3993,8 @@ def install_dot_v1(app: FastAPI):
             raise HTTPException(409,"默认工具尚未启用或授权已失效",headers=PRIVATE)
         if body.dynamic_agents and (not body.multi_agent or not read_agent_providers(body.default_provider)):
             raise HTTPException(422,"动态 Agent 需要多 Agent 和只读插件默认工具",headers=PRIVATE)
+        if body.desktop_vision and body.default_provider!="desktop_session":
+            raise HTTPException(422,"桌面视觉输入只能与独立云桌面默认环境一起启用",headers=PRIVATE)
         return JSONResponse(await asyncio.to_thread(store.user_settings,owner,body),headers=PRIVATE)
 
     @app.post("/api/user/chat/dot/devices/pairing")
