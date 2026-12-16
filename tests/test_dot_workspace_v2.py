@@ -139,6 +139,7 @@ def test_dot_workspace_api_scopes_conversations_and_settings(tmp_path, monkeypat
 
     monkeypatch.setattr(module, "resolve_web_chat_principal", identity)
     monkeypatch.setattr(module, "web_chat_model_decision", lambda *args: {"allowed": True})
+    monkeypatch.setattr(module, "selection_binding", lambda app, owner, provider: "test-binding" if provider else "")
     app = FastAPI()
     app.state.settings = SimpleNamespace(data_dir=tmp_path)
     module.install_dot_v1(app)
@@ -174,3 +175,25 @@ def test_dot_workspace_api_scopes_conversations_and_settings(tmp_path, monkeypat
     assert client.get(base + "/conversations/" + conversation_id, headers=a).json()["data"][0]["goal"] == "检查一个问题"
     assert client.get(base + "/conversations/" + conversation_id, headers=b).status_code == 404
     assert client.get(base + "/conversations", headers=b).json()["data"] == []
+
+    desktop_settings = {
+        "default_model": "default",
+        "default_provider": "desktop_session",
+        "use_memory": False,
+        "multi_agent": False,
+        "dynamic_agents": False,
+        "desktop_vision": True,
+        "proactive_enabled": True,
+    }
+    assert client.put(base + "/settings", headers=a, json=desktop_settings).status_code == 200
+    desktop_body = {
+        "goal": "检查桌面画面",
+        "model": "default",
+        "provider": "desktop_session",
+        "desktop_vision": True,
+        "idempotency_key": str(uuid.uuid4()),
+        "conversation_id": conversation_id,
+    }
+    desktop_task = client.post(base + "/tasks", headers=a, json=desktop_body)
+    assert desktop_task.status_code == 200
+    assert desktop_task.json()["data"]["desktop_vision"] is True
