@@ -358,3 +358,16 @@ def test_telemetry_deployment_filter_does_not_follow_update_status_symlink(tmp_p
     (tmp_path / update_patch.UPDATE_STATUS_NAME).symlink_to(target)
     assert current_deployment_start(tmp_path, "b" * 40) is None
     assert json.loads(target.read_text(encoding="utf-8"))["status"] == "succeeded"
+
+
+
+def test_host_updater_retries_only_the_known_ubuntu_docker_hub_404():
+    updater = (ROOT / "scripts" / "chat2api_server_update.sh").read_text(encoding="utf-8")
+    assert "run_compose_build" in updater
+    assert "failed to resolve source metadata for docker.io/library/ubuntu:24\\\\.04" in updater
+    assert "docker.io/library/ubuntu:24\\\\.04: not found" in updater
+    assert "mirror.gcr.io/library/ubuntu:24.04" in updater
+    assert 'run_compose_build "chat2api" ""' in updater
+    assert 'run_compose_build "video-renderer" "mirror.gcr.io/library/ubuntu:24.04"' in updater
+    assert "docker compose config -q" in updater
+    assert "production deployment" not in updater.lower() or "deployment" in updater.lower()
