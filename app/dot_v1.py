@@ -421,6 +421,18 @@ class DotStore:
                 next_run REAL NOT NULL, last_triggered REAL NOT NULL DEFAULT 0,
                 last_task_id TEXT NOT NULL DEFAULT '', last_error TEXT NOT NULL DEFAULT '',
                 created REAL NOT NULL, updated REAL NOT NULL, PRIMARY KEY(owner,id))""")
+            proactive_columns={row[1] for row in db.execute("PRAGMA table_info(dot_proactive_rules)")}
+            if "conversation_id" not in proactive_columns:
+                db.execute("ALTER TABLE dot_proactive_rules ADD COLUMN conversation_id TEXT NOT NULL DEFAULT ''")
+            for rule in db.execute("""SELECT owner,id,goal,created,updated FROM dot_proactive_rules
+                WHERE conversation_id='' OR conversation_id IS NULL""").fetchall():
+                conversation_id=str(uuid.uuid5(uuid.NAMESPACE_URL,
+                    "chat2api-dot-proactive:"+str(rule["owner"])+":"+str(rule["id"])))
+                db.execute("""INSERT OR IGNORE INTO dot_conversations(owner,id,title,created,updated)
+                    VALUES(?,?,?,?,?)""",(rule["owner"],conversation_id,
+                    ("主动监测："+str(rule["goal"] or ""))[:80],rule["created"],rule["updated"]))
+                db.execute("UPDATE dot_proactive_rules SET conversation_id=? WHERE owner=? AND id=?",
+                           (conversation_id,rule["owner"],rule["id"]))
             db.execute("CREATE INDEX IF NOT EXISTS dot_proactive_due ON dot_proactive_rules(enabled,next_run)")
             db.execute("""CREATE TABLE IF NOT EXISTS dot_user_policy (
                 owner TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1,
@@ -1105,12 +1117,15 @@ class DotStore:
             if count>=20:
                 raise ValueError("Proactive rule limit reached")
             rule_id=str(uuid.uuid4())
+            conversation_id=str(uuid.uuid4())
+            db.execute("""INSERT INTO dot_conversations(owner,id,title,created,updated)
+                VALUES(?,?,?,?,?)""",(owner,conversation_id,("主动监测："+body.goal)[:80],now,now))
             db.execute("""INSERT INTO dot_proactive_rules(owner,id,goal,model,provider,binding,
-                interval_seconds,auto_execute,use_memory,enabled,next_run,created,updated)
-                VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?)""",
+                interval_seconds,auto_execute,use_memory,enabled,next_run,created,updated,conversation_id)
+                VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?)""",
                 (owner,rule_id,body.goal,body.model,body.provider,connection_binding,
                  body.interval_seconds,int(body.auto_execute),int(body.use_memory),
-                 now+body.interval_seconds,now,now))
+                 now+body.interval_seconds,now,now,conversation_id))
             return dict(db.execute("SELECT * FROM dot_proactive_rules WHERE owner=? AND id=?",
                                    (owner,rule_id)).fetchone())
 
@@ -1182,15 +1197,30 @@ class DotStore:
                 return defer("Task history limit reached")
             task_id=str(uuid.uuid4())
             profile=db.execute("SELECT instructions FROM dot_profiles WHERE owner=?",(owner,)).fetchone()
+            conversation_id=rule["conversation_id"]
+            history_rows=db.execute("""SELECT goal,result,status FROM dot_tasks
+                WHERE owner=? AND conversation_id=? ORDER BY created DESC,id DESC LIMIT 12""",
+                (owner,conversation_id)).fetchall()
+            history=[]
+            for prior in reversed(history_rows):
+                history.append({"role":"user","content":str(prior["goal"] or "")[:2000]})
+                if prior["status"]=="completed" and prior["result"]:
+                    history.append({"role":"assistant","content":str(prior["result"])[:3000]})
+            while history and sum(len(item["content"]) for item in history)>10000:
+                history.pop(0)
+            conversation_context=json.dumps(history,ensure_ascii=False)
             status="scheduled" if rule["auto_execute"] else "queued"
             run_at=now if rule["auto_execute"] else 0
             self._admit_task(db,owner,task_id,now)
             db.execute("""INSERT INTO dot_tasks(owner,id,goal,model,instructions,status,created,updated,
-                provider,binding,run_at,use_memory,approval_status,multi_agent,agent_state,origin,proactive_rule_id)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                provider,binding,run_at,use_memory,approval_status,multi_agent,agent_state,origin,proactive_rule_id,
+                conversation_id,conversation_context)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (owner,task_id,rule["goal"],rule["model"],profile[0] if profile else "",status,now,now,
                  rule["provider"],rule["binding"],run_at,rule["use_memory"],"not_required",0,"disabled",
-                 "proactive",rule_id))
+                 "proactive",rule_id,conversation_id,conversation_context))
+            db.execute("UPDATE dot_conversations SET updated=? WHERE owner=? AND id=?",
+                       (now,owner,conversation_id))
             db.execute("""UPDATE dot_proactive_rules SET next_run=?,last_triggered=?,last_task_id=?,
                 last_error='',updated=? WHERE owner=? AND id=?""",
                 (next_run,now,task_id,now,owner,rule_id))
