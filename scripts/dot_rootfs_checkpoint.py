@@ -373,7 +373,7 @@ def clear_snapshot(directory: str | Path, owner: str, task: str) -> int:
     """Delete only this task's private snapshot generations and exact temp names."""
     target, backup = snapshot_paths(directory, owner, task)
     _private_directory(target.parent)
-    pattern = re.compile("^" + re.escape("." + target.name + ".") + r"[0-9a-f]{32}\\.tmp$")
+    temp_prefix = "." + target.name + "."
     candidates = []
     for path in (target, backup):
         try:
@@ -386,7 +386,8 @@ def clear_snapshot(directory: str | Path, owner: str, task: str) -> int:
             raise SnapshotError("Unsafe rootfs snapshot file")
         candidates.append(path)
     for name in os.listdir(target.parent):
-        if not pattern.fullmatch(name):
+        if (not name.startswith(temp_prefix) or not name.endswith(".tmp")
+                or not re.fullmatch(r"[0-9a-f]{32}", name[len(temp_prefix):-4])):
             continue
         path = target.parent / name
         info = os.lstat(path)
