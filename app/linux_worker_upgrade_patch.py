@@ -9,11 +9,11 @@ from fastapi.responses import Response
 from . import linux_worker_patch as worker_control
 from .admin_auth import SESSION_COOKIE
 from .linux_workers import iso, utcnow
-from .runtime_contract import CHROME_BRIDGE_BUNDLE_VERSION, SERVER_RUNTIME_VERSION
+from .runtime_contract import CHROME_BRIDGE_BUNDLE_VERSION, LINUX_WORKER_DEVICE_CONTROLLER_VERSION, SERVER_RUNTIME_VERSION
 
 
 PATCH_VERSION = "0.22.33"
-TARGET_AGENT_VERSION = "0.3.10"
+TARGET_AGENT_VERSION = LINUX_WORKER_DEVICE_CONTROLLER_VERSION
 ASSET_PATH = "/assets/chat2api-linux-worker-upgrade-v44.js"
 BOOTSTRAP_PATH = "/bootstrap/linux-worker.sh"
 TERMINAL_STATES = frozenset({"succeeded", "failed", "unsupported"})

@@ -8,6 +8,8 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from .request_task_control_v1 import persist_broker_failure_status
+
 
 DISPATCH_ACK_TIMEOUT_SECONDS = 45.0
 SUBMIT_ACK_TIMEOUT_SECONDS = 120.0
@@ -208,17 +210,27 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
         if not accepted:
             return
         await _best_effort_cancel(state)
-        if telemetry is not None and callable(getattr(telemetry, "get", None)) and telemetry.get(state.request_id):
+        if telemetry is not None and callable(getattr(telemetry, "upsert", None)):
             try:
-                await telemetry.upsert(
-                    {
-                        "request_id": state.request_id,
-                        "status": "stalled",
-                        "error": message,
-                        "timings": state.timings(),
-                        "diagnostics": dict(state.diagnostics),
-                    }
-                )
+                row = telemetry.get(state.request_id) if callable(getattr(telemetry, "get", None)) else None
+                if not row:
+                    persisted_reader = getattr(telemetry, "get_many_persisted", None)
+                    if callable(persisted_reader):
+                        persisted_rows = persisted_reader({state.request_id})
+                        row = persisted_rows.get(state.request_id) if isinstance(persisted_rows, dict) else None
+                if not row:
+                    archived_reader = getattr(telemetry, "get_archived", None)
+                    row = archived_reader(state.request_id) if callable(archived_reader) else None
+                if row and str(row.get("status") or "").lower() == "running":
+                    await telemetry.upsert(
+                        {
+                            "request_id": state.request_id,
+                            "status": "stalled",
+                            "error": message,
+                            "timings": state.timings(),
+                            "diagnostics": dict(state.diagnostics),
+                        }
+                    )
             except Exception:
                 logger.exception(
                     "Watchdog could not persist stalled request request_id=%s client=%s",
@@ -607,6 +619,30 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
                     tasks.append(task)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        if state is not None and stage == "terminal":
+            telemetry = getattr(app.state, "telemetry", None)
+            if telemetry is not None:
+                try:
+                    reconciled_status = await persist_broker_failure_status(
+                        telemetry, str(request_id), state,
+                        source="request_stall_release",
+                    )
+                    if reconciled_status:
+                        logger.warning(
+                            "Broker release reconciled missing request status request_id=%s status=%s terminal_event=%s",
+                            request_id, reconciled_status, getattr(state, "terminal_event_type", None),
+                            extra={
+                                "request_id": request_id,
+                                "status": reconciled_status,
+                                "terminal_event_type": getattr(state, "terminal_event_type", None),
+                            },
+                        )
+                except Exception:
+                    logger.exception(
+                        "Failed to reconcile request status during Broker release request_id=%s",
+                        request_id,
+                        extra={"request_id": request_id},
+                    )
         await base_release(request_id)
         if state is not None:
             snapshot = broker.capacity_snapshot(client_id) if callable(getattr(broker, "capacity_snapshot", None)) else {}

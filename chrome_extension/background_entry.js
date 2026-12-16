@@ -14,6 +14,7 @@ importScripts(
   "background_hardening.js",
   "background_socket_singleflight_v21.js",
   "browser_tabs.js",
+  "background_composer_window_coordinator_v1.js",
   "background_window_open_stagger_v85.js",
   "background_worker_disabled_window_guard_v86.js",
   "background_rate_limit_guard_v52.js",

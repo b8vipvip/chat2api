@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from app.linux_worker_upgrade_patch import TARGET_AGENT_VERSION
 from app.worker_limits_clipboard_v121_patch import (
     _load_window_limits,
     _normalize_limit,
@@ -48,7 +49,10 @@ def test_window_limit_guard_remains_compatibility_admission_layer_for_persistent
     assert "worker_window_limit_exhausted" in guard
     assert "worker-window-limit-admission" in guard
 
-    assert "chrome.windows.create" in pool
+    assert "chat2apiCreateWindowStaggered" in pool
+    assert "chrome.windows.create" not in pool
+    assert "trackComposerReady: true" in pool
+    assert "beforeCreate: async () =>" in pool
     assert "chrome.windows.remove" in pool
     assert "persistent-prewarmed-window-count-v153" in pool
     assert 'standby_excludes_routed_windows: true' in pool
@@ -108,7 +112,7 @@ def test_remote_login_unicode_clipboard_is_ticket_scoped_and_bidirectional() -> 
     assert '"down", "move", "up"' in helper
     assert "xclip" not in helper
     assert 'import linux_worker_remote_clipboard_v45 as remote_clipboard' in agent
-    assert 'AGENT_VERSION = "0.3.8"' in agent
+    assert f'AGENT_VERSION = "{TARGET_AGENT_VERSION}"' in agent
     assert "scripts/linux_worker_remote_clipboard_v45.py" in dockerfile
 
     assert 'LOGIN_TICKET_HEADER = "x-chat2api-login-ticket"' in server

@@ -207,3 +207,26 @@ assert.ok(traces.some(item=>item.stage==="post-click-settling"
   && item.details.submission_retry_suppressed===true));
 assert.equal(traces.filter(item=>item.stage==="confirmed").length,0);
 console.log("v6 post-click settling confirms late evidence or fails without another submit");
+
+// A large text request can receive its first request-bound ACK after the
+// old late window. No additional click, rewrite or synthetic Enter is safe.
+for (const [timeout, expected, accepted] of [[120,45000,true],[12,12000,false]]) {
+  const prompt = "a".repeat(34000);
+  editor.textContent=text=prompt;
+  const current={...active,prompt,promptNormalized:prompt,submitStartedAt:0,
+    requestId:"req_late_large_"+timeout,options:{timeout_seconds:timeout},submissionConfirmed:false};
+  const checks=[];
+  ctx.waitAfterSend=async(request,prefix,budget)=>{
+    checks.push([prefix,budget]);
+    return prefix==="late" && budget>=30000 ? {reason:"late-request-scoped-sse-accepted"} : null;
+  };
+  const count=clickCount;
+  if(accepted)await ctx.globalThis.submit(current);
+  else {
+    await assert.rejects(ctx.globalThis.submit(current),/duplicate send was suppressed/);
+    assert.equal(current.composerFailureCode,"composer_send_unconfirmed");
+  }
+  assert.equal(clickCount,count+1);
+  assert.equal(current.submissionConfirmed,accepted);
+  assert.deepEqual(checks,[["click",6000],["late",expected]]);
+}

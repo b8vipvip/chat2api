@@ -23,12 +23,15 @@ def test_formal_release_v022302_versions_and_worker_entry_are_aligned() -> None:
     manifest = json.loads(read("chrome_extension/manifest.json"))
     entry = read("chrome_extension/background_entry.js")
 
-    assert SERVER_RUNTIME_VERSION == "0.22.374"
-    assert CHROME_BRIDGE_VERSION == "0.22.374"
-    assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.374"
+    assert SERVER_RUNTIME_VERSION == "0.22.382"
+    assert CHROME_BRIDGE_VERSION == "0.22.382"
+    assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.382"
     assert manifest["version"] == CHROME_BRIDGE_BUNDLE_VERSION
     assert '"background_route_close_terminal_v91.js"' in entry
     assert '"conversation_routing.js"' in entry
+    assert '"background_composer_window_coordinator_v1.js"' in entry
+    assert '"background_window_open_stagger_v85.js"' in entry
+    assert entry.index('"background_composer_window_coordinator_v1.js"') < entry.index('"background_window_open_stagger_v85.js"') < entry.index('"conversation_routing.js"')
     assert '"conversation_dispatch.js"' in entry
     assert '"background_window_observer_v90.js"' in entry
     assert entry.index('"background_route_close_terminal_v91.js"') < entry.index('"conversation_routing.js"')
@@ -56,13 +59,14 @@ def test_v022302_runtime_contract_advertises_only_active_authorities() -> None:
     features = payload["features"]
     bridge = payload["chrome_bridge"]
 
-    assert bridge["bundle_version"] == "0.22.374"
+    assert bridge["bundle_version"] == "0.22.382"
     assert bridge["route_window_authority_revision"] == 30
     assert bridge["window_observer_revision"] == 90
     assert bridge["route_close_terminal_revision"] == 91
     assert features["capacity_scheduler_v58"] is True
     assert features["server_side_same_api_fifo_v58"] is False
     assert features["worker_single_route_authority_v30"] is True
+    assert features["worker_profile_composer_window_lock_v1"] is True
     assert features["unexpected_route_close_terminal_v91"] is True
     assert features["window_observer_v90"] is True
     assert features["linux_worker_device_console_v122"] is False
@@ -108,7 +112,7 @@ def test_v022302_bundle_markers_contracts_and_preflight_match_manifest() -> None
         "chrome_extension/content_runtime_contract_v71.js",
         "chrome_extension/background_runtime_preflight_v48.js",
     ):
-        assert "0.22.374" in read(path), path
+        assert "0.22.382" in read(path), path
         assert "0.8.29" not in read(path), path
 
 

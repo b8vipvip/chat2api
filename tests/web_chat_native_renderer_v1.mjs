@@ -1996,6 +1996,12 @@ assert.deepEqual(externalDialogCalls.map(call=>[
 ]),[["nc_61_1","set_pressed",false,61]]);
 assert.equal(document.activeElement,renderedDialogTrigger,
   "Escape closes through the verified trigger and restores focus");
+assert.equal(renderedDialogTrigger.getAttribute("aria-expanded"),"false");
+assert.equal(renderedDialogOverlay.hidden,false,"snapshot refresh may still be pending");
+await renderedDialogOverlay.dispatchEvent({type:"click",target:renderedDialogOverlay});
+await renderedPortalDialog.dispatchEvent({type:"keydown",key:"Escape",preventDefault(){},stopPropagation(){}});
+assert.equal(externalDialogCalls.length,1,
+  "dismissal must not toggle a just-closed dialog open again before snapshot replacement");
 const closedExternalDialog={...structuredClone(externalDialogSnapshot),revision:62,
   root:{tag:"div",children:[
     {...structuredClone(externalDialogSnapshot.root.children[0]),interaction_id:"nc_62_1",
@@ -2370,4 +2376,49 @@ console.log("native-renderer-bounded-dialog-text-input-passed");
     "a fresh dialog still focuses its first control");
   outsideAction.remove();
   focusHost.remove();
+}
+
+// Painted editor wrappers and viewport buttons belong to the source page.
+// Replaying their fills behind a card paints its 12px/16px outer margins.
+{
+  const shell=(...children)=>({tag:"div",style:{display:"flex",backgroundColor:"#eeeeee",padding:"12px"},children});
+  const scroll={tag:"button",interaction_id:"nc_1_1",control:{kind:"action",label:"Scroll to bottom",disabled:false}};
+  const pre={tag:"pre",children:[{tag:"code",text:".demo { display: grid; }"}]};
+  const editor=shell(shell(shell(),shell({tag:"span",text:"CSS"}),shell(scroll)),shell(shell(shell(pre))));
+  const host=new FakeElement("div");
+  const root={tag:"div",children:[{tag:"p",text:"Before"},editor,{tag:"p",text:"After"}]};
+  assert(renderer.renderNativeSnapshot(host,{version:1,revision:1,finality:"verified-final",assets:[],files:[],root}));
+  assert.equal(findAll(host,n=>n.style?.backgroundColor==="#eeeeee").length,0);
+  assert.equal(findAll(host,n=>n.className==="native-code-block").length,1);
+  assert.equal(findAll(host,n=>n.className==="native-code-language")[0].textContent,"CSS");
+  assert.equal(exactText(findTag(host,"pre")),".demo { display: grid; }");
+  assert.equal(findAll(host,n=>n.textContent==="Scroll to bottom").length>0,false);
+  assert.equal(renderer.codeCardFilter(root)(editor),true);
+  const widget=shell({tag:"p",text:"CSS examples"},pre,
+    {...scroll,control:{...scroll.control,label:"Run"}});
+  assert.equal(renderer.codeCardFilter(widget)(widget),false);
+  const mixed=new FakeElement("div");
+  assert(renderer.renderNativeSnapshot(mixed,{version:1,revision:1,finality:"verified-final",
+    assets:[],files:[],root:widget}));
+  assert.ok(exactText(mixed).includes("CSS examples") && findAll(mixed,n=>n.textContent==="Run").length===1);
+}
+
+// Nested native actions participate in the dialog's ordinary DOM tab order.
+{
+  const nested=structuredClone(externalDialogSnapshot);
+  const controls=nested.root.children[1].children;
+  nested.root.children[1].children=[{tag:"div",children:[controls[0]]},controls[1]];
+  const host=new FakeElement("host");
+  document.body.appendChild(host);
+  assert.equal(interactiveRenderer.renderNativeSnapshot(host,nested,[],async()=>({ok:true})),true);
+  const overlay=findAll(document.body,node=>node.className==="native-dialog-portal-overlay").at(-1);
+  const dialog=overlay.childNodes[0];
+  const actions=findAll(dialog,node=>node.className==="native-action-control");
+  assert.equal(document.activeElement===actions[0],true,"focus must start at nested first action in DOM order");
+  actions[1].focus();
+  await dialog.dispatchEvent({type:"keydown",key:"Tab",shiftKey:false,preventDefault(){},stopPropagation(){}});
+  assert.equal(document.activeElement===actions[0],true,"Tab from DOM-last must wrap to nested first action");
+  await dialog.dispatchEvent({type:"keydown",key:"Tab",shiftKey:true,preventDefault(){},stopPropagation(){}});
+  assert.equal(document.activeElement===actions[1],true,"Shift+Tab from DOM-first must wrap to DOM-last");
+  host.remove();
 }

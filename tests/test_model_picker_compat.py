@@ -112,9 +112,14 @@ def test_image_router_reuses_bound_tab_confirms_v2_and_does_not_focus_window() -
 
 def test_browser_fallback_creates_one_inactive_window_tab() -> None:
     source = (EXTENSION / "browser_tabs.js").read_text(encoding="utf-8")
-    assert "chrome.windows.create" in source
+    assert "chat2apiCreateWindowStaggered" in source
+    assert "chrome.windows.create" not in source
     assert 'focused: false' in source
     assert 'automationWindowStrategy: "single-tab-window"' in source
+    assert "trackComposerReady: true" in source
+    assert "composerOpenBarrier(router)" in source
+    assert "beforeCreate: async () =>" in source
+    assert "four composer-empty samples" in source
     assert "chrome.tabs.create" not in source
 
 

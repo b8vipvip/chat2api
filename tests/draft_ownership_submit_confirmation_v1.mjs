@@ -78,6 +78,42 @@ assert.ok(source.includes("stale_draft_retained_for_recovery"));
 assert.ok(source.includes("request-ended-after-confirmed-submit"));
 assert.ok(source.includes("cleanup_after_confirmed_submit"));
 
+const preflightStart = source.indexOf("  async function standbyDraftPreflight(");
+const preflightEnd = source.indexOf("  function publishIdleDraftState(", preflightStart);
+assert.ok(preflightStart >= 0 && preflightEnd > preflightStart);
+const preflightContext = {
+  state:{humanComposerInteractionAt:0},
+  poolDraftStatus:()=>({
+    active_request:false, mutation_pending:false, composer_present:true,
+    composer_empty:false, standby_ready:false,
+  }),
+  composerText:()=>"stale automation prompt",
+  composer:()=>({}), clearIdlePoolResidue:async()=>null,
+  matchingRecord:async()=>({automation_owned:true,status:"terminal"}),
+  clearIfStillOwned:async()=>({cleared:false,reason:"ui-mutation-lease-unavailable"}),
+  delay:async()=>{},
+};
+const preflight = vm.runInNewContext(
+  source.slice(preflightStart,preflightEnd)+"\nstandbyDraftPreflight",
+  preflightContext,
+);
+const terminalDraft = await preflight(true);
+assert.equal(terminalDraft.safe_to_quarantine,true,
+  "only a terminal automation-owned draft may be quarantined");
+assert.equal(terminalDraft.draft_record_status,"terminal");
+assert.equal(terminalDraft.draft_human_touched,false);
+const humanPreflightContext = {
+  ...preflightContext,
+  matchingRecord:async()=>null,
+};
+const humanPreflight = vm.runInNewContext(
+  source.slice(preflightStart,preflightEnd)+"\nstandbyDraftPreflight",
+  humanPreflightContext,
+);
+const humanDraft = await humanPreflight(true);
+assert.equal(humanDraft.safe_to_quarantine,false);
+assert.equal(humanDraft.draft_human_touched,true);
+
 console.log("Worker draft ownership now requires request-scoped submit confirmation before releasing recovery state");
 
 
@@ -137,7 +173,7 @@ assert.ok(source.includes('state.managedSource === "persistent-pool"'));
 assert.ok(source.includes("chrome.storage.onChanged"));
 assert.ok(source.includes("terminalRecoveryObserver"));
 assert.ok(source.includes('updateRecord(record.request_id, "terminal")'));
-assert.ok(source.includes('updateRecord(active.requestId, "submission_attempted_unconfirmed")'));
+assert.ok(source.includes('updateRecord(requestId, "submission_attempted_unconfirmed")'));
 assert.ok(source.includes('if (saved?.status === "submission_attempted_unconfirmed")'));
 assert.ok(source.includes("humanComposerInteractionAt"));
 assert.ok(source.includes('updateRecord(record.request_id, "human_touched")'));
@@ -216,10 +252,43 @@ const leaseEnd = source.indexOf("  function visible(", leaseStart);
 assert.ok(leaseStart >= 0 && leaseEnd > leaseStart, "missing shared UI mutation lease helpers");
 const leaseState = {uiMutationLease: null};
 const leaseV5 = {active: null};
+const profileLeaseState = {lease:null,refCount:0,token:"profile-lock-token",renewCount:0};
+let heartbeatCallback = null;
+const clearedHeartbeats = new Set();
 const leaseContext = {
   state: leaseState,
   v5: leaseV5,
   delay: ms => new Promise(resolve => setTimeout(resolve, ms)),
+  setInterval: callback => { heartbeatCallback = callback; return 1; },
+  clearInterval: id => { clearedHeartbeats.add(id); },
+  chrome: {runtime:{sendMessage:async message => {
+    if (message.type === "chat2api.composer-profile.acquire") {
+      if (!profileLeaseState.lease) {
+        profileLeaseState.lease = {requestId:message.requestId,token:profileLeaseState.token};
+        profileLeaseState.refCount = 1;
+        return {ok:true,token:profileLeaseState.token};
+      }
+      if (profileLeaseState.lease.requestId === message.requestId) {
+        profileLeaseState.refCount += 1;
+        return {ok:true,token:profileLeaseState.token,reentrant:true};
+      }
+      return {ok:false,busy:true,reason:"another_tab_is_writing_composer"};
+    }
+    if (message.type === "chat2api.composer-profile.renew") {
+      const ok = profileLeaseState.lease?.requestId === message.requestId
+        && profileLeaseState.lease?.token === message.token;
+      if (ok) profileLeaseState.renewCount += 1;
+      return ok ? {ok:true} : {ok:false,lost:true};
+    }
+    if (message.type === "chat2api.composer-profile.release") {
+      if (profileLeaseState.lease?.requestId !== message.requestId
+          || profileLeaseState.lease?.token !== message.token) return {ok:false};
+      profileLeaseState.refCount -= 1;
+      if (profileLeaseState.refCount <= 0) profileLeaseState.lease = null;
+      return {ok:true};
+    }
+    return {ok:false,error:"unexpected-message"};
+  }}},
 };
 vm.runInNewContext(
   source.slice(leaseStart, leaseEnd) + String.fromCharCode(10) +
@@ -228,6 +297,13 @@ vm.runInNewContext(
 );
 const {acquireUiMutationLease, cancelUiMutationLease} = leaseContext.leaseProbe;
 const firstLease = await acquireUiMutationLease("req_write", "write-submit", 1000);
+assert.equal(typeof heartbeatCallback, "function",
+  "profile lease starts an independent heartbeat for long native writes/uploads");
+const renewBeforeHeartbeat = profileLeaseState.renewCount;
+heartbeatCallback();
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.ok(profileLeaseState.renewCount > renewBeforeHeartbeat,
+  "the heartbeat renews the Worker-wide lease even without a UI assertion");
 assert.equal(firstLease.assertActive(), true);
 assert.equal(cancelUiMutationLease("other_request"), false);
 let secondLeaseAcquired = false;
@@ -245,19 +321,82 @@ leaseV5.active = {requestId: "req_other_active"};
 assert.throws(() => secondLease.assertActive(), /another active request/);
 leaseV5.active = null;
 secondLease.release();
+assert.ok(clearedHeartbeats.has(1),
+  "releasing the last profile lease stops its renewal heartbeat");
 assert.equal(leaseState.uiMutationLease, null);
+assert.equal(profileLeaseState.lease, null,
+  "the profile-wide lease must release only after the last local/reentrant owner exits");
+const deferredLease = await acquireUiMutationLease("req_deferred", "request-compose-submit", 1000);
+const deferredProfileLease = deferredLease.profileLease;
+deferredLease.release({deferProfileRelease:true});
+assert.equal(profileLeaseState.lease?.requestId, "req_deferred",
+  "request error handling must keep the profile lock while failed-draft cleanup runs");
+await deferredProfileLease.release();
+assert.equal(profileLeaseState.lease, null);
 assert.ok(source.includes("acquireUiMutationLease(record.request_id"));
 assert.ok(source.includes("state.acquireUiMutationLease = acquireUiMutationLease"));
 assert.ok(requestSource.includes("acquireUiMutationLease?.("));
 assert.ok(requestSource.includes("cancelUiMutationLease?.(message.requestId)"));
 assert.ok(requestSource.includes("assertUiMutationLease(active);"));
+assert.ok(requestSource.includes("profile_composer_empty_after_submit"));
+assert.ok(requestSource.includes("markProfileComposerDirty?.("));
+assert.ok(source.includes("confirmed-submit-prompt-restored"));
+assert.ok(source.includes('"chat2api.composer-profile.mark-dirty"'));
+assert.ok(source.includes('"chat2api.composer-profile.mark-clean"'));
+assert.ok(source.includes('await preserveDirty("submission-outcome-unconfirmed")'));
+assert.ok(source.includes("await markProfileComposerClean()"));
+
+const cleanupStart = source.indexOf("  async function cleanupFailedRequest(active) {");
+const cleanupEnd = source.indexOf("  async function startupRecovery() {", cleanupStart);
+assert.ok(cleanupStart >= 0 && cleanupEnd > cleanupStart);
+const dirtyCalls = [];
+const cleanupContext = {
+  composerText: () => "unsent prompt residue",
+  submissionConfirmed: () => false,
+  getRecord: async () => ({request_id:"req_ambiguous",status:"draft_written"}),
+  updateRecord: async () => true,
+  markProfileComposerDirty: async (id,reason) => {dirtyCalls.push({id,reason});return true;},
+};
+const cleanup = vm.runInNewContext(
+  source.slice(cleanupStart,cleanupEnd)+String.fromCharCode(10)+"cleanupFailedRequest",
+  cleanupContext,
+);
+const ambiguous = await cleanup({requestId:"req_ambiguous",prompt:"unsent prompt residue",submitStartedAt:123});
+assert.equal(ambiguous.reason,"submission-outcome-unconfirmed");
+assert.deepEqual(dirtyCalls,[{id:"req_ambiguous",reason:"submission-outcome-unconfirmed"}],
+  "an ambiguous submit with non-empty composer persists a profile-wide dirty marker");
+
+const cleanStart = source.indexOf("  async function markProfileComposerClean() {");
+const cleanEnd = source.indexOf("  function uiMutationLeaseHandle(", cleanStart);
+assert.ok(cleanStart >= 0 && cleanEnd > cleanStart);
+let cleanSamples = ["", "", "rehydrated prompt"];
+const cleanMessages = [];
+const cleanContext = {
+  state:{tabId:11},
+  composerText:()=>cleanSamples.shift() || "",
+  delay:async()=>{},
+  chrome:{runtime:{sendMessage:async message=>{cleanMessages.push(message);return {ok:true};}}},
+};
+const markClean = vm.runInNewContext(
+  source.slice(cleanStart,cleanEnd)+String.fromCharCode(10)+"markProfileComposerClean",
+  cleanContext,
+);
+assert.equal(await markClean(),false,
+  "a prompt restored during the empty sampling window must keep the profile dirty");
+assert.equal(cleanMessages.length,0);
+cleanSamples = ["","","","",""];
+assert.equal(await markClean(),true,
+  "only four stable empty samples may clear the profile-wide dirty marker");
+assert.equal(cleanMessages.length,1);
+assert.equal(cleanMessages[0].type,"chat2api.composer-profile.mark-clean");
+
 const humanStart = source.indexOf("  function noteHumanComposerInteraction(event) {");
 const humanEnd = source.indexOf("  for (const type of", humanStart);
 const humanHandler = source.slice(humanStart, humanEnd);
 assert.ok(humanHandler.includes("const persistOwnership ="));
 assert.ok(humanHandler.includes('updateRecord(record.request_id, "human_touched")'));
 
-console.log("Worker composer write/send/cancel/cleanup now share a request-scoped UI mutation lease");
+console.log("Worker composer write/send/cancel/cleanup now share a tab-local and profile-wide mutation lease");
 
 
 // Pool ownership authorizes only fingerprinted terminal recovery; unknown
@@ -276,8 +415,8 @@ assert.ok(routingSource.includes("markDraftOwnershipTerminal"));
 assert.ok(routingSource.includes('status: "terminal"'));
 
 
-// Window creation may resume only after request-scoped confirmation, not a
-// transport ACK, the first native input chunk, or a temporarily empty editor.
+// Preserve request-scoped submit proof for recovery. It no longer owns
+// the global opening decision.
 const statusStart=source.indexOf("  function poolDraftStatus(");
 const statusEnd=source.indexOf("  async function standbyDraftPreflight(",statusStart);
 const live={requestId:"req_long",submissionConfirmed:false};
@@ -306,30 +445,53 @@ assert.equal(shouldRemoveRecord(failedBeforeSubmit,true,"partial or rehydrated d
 const poolSource=readFileSync("chrome_extension/conversation_persistent_pool_v132.js","utf8");
 const barrierStart=poolSource.indexOf("  async function composerOpenBarrier(");
 const barrierEnd=poolSource.indexOf("  async function ensureRuntimeCurrent(",barrierStart);
-const backgroundPoolState={reservations:new Map(),dirtyStandbyTabs:new Set()};
+const backgroundPoolState={
+  reservations:new Map(),dirtyStandbyTabs:new Set(),uncertainDirtyStandbyTabs:new Set(),
+  replenishableDirtyStandbyTabs:new Set(),protectedDirtyStandbyTabs:new Set(),
+};
 let proof={ok:true,revision:1,safe_to_open:false,submission_confirmed:false,composer_empty:false,mutation_pending:true};
 const checks=[];
+let writing=true;
 let physical=[{id:1,tabs:[{id:101},{id:103}]}];
 const barrierContext={state:backgroundPoolState,chrome:{windows:{getAll:async()=>physical}},
+  routerReady:async()=>null,
+  __CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__:{snapshot:()=>({prompt_write_active:writing})},
   readDraftStatus:async(tab,id)=>{checks.push([tab,id]);return proof;}};
 vm.createContext(barrierContext);
 const barrier=vm.runInContext(poolSource.slice(barrierStart,barrierEnd)+"\ncomposerOpenBarrier",barrierContext);
-const router={routes:{a:{inflight_request_id:"req_long",tab_id:101}},activeRequests:new Map(),terminalSettlements:new Map()};
+const router={loaded:true,routes:{a:{inflight_request_id:"req_long",tab_id:101}},activeRequests:new Map(),terminalSettlements:new Map()};
+assert.equal(await barrier({loaded:false,routes:{},activeRequests:new Map(),terminalSettlements:new Map()}),false,
+  "an unhydrated route snapshot must never authorize a new ChatGPT window");
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"router_not_ready");
 assert.equal(await barrier(router),false);
-assert.deepEqual(checks[0],[101,"req_long"]);
-proof={ok:true,revision:1,safe_to_open:true,submission_confirmed:true,composer_empty:true,mutation_pending:false};
-assert.equal(await barrier(router),true);
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"composer_mutation_in_progress");
+assert.equal(checks.length,0,"opening need not probe every composer");
+writing=false;
+assert.equal(await barrier(router),true,"an active request alone cannot veto opening");
 backgroundPoolState.reservations.set("pending",102);
-assert.equal(await barrier(router),false);
+router.terminalSettlements.set("finished",true);
+assert.equal(await barrier(router),true,"reservation and terminal bookkeeping do not write prompts");
 backgroundPoolState.reservations.clear();
+router.terminalSettlements.clear();
 backgroundPoolState.dirtyStandbyTabs.add(103);
-assert.equal(await barrier(router),false);
+backgroundPoolState.replenishableDirtyStandbyTabs.add(103);
+assert.equal(await barrier(router),true);
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.dirty_standby_tabs,1);
 backgroundPoolState.dirtyStandbyTabs.clear();
+backgroundPoolState.replenishableDirtyStandbyTabs.clear();
 proof=null;
-assert.equal(await barrier(router),false,"missing live submit proof must defer window opening");
+assert.equal(await barrier(router),true,"ordinary creation does not wait for submit proof");
+router.activeRequests.set("req_long",{tab_id:101});
+const restore={allowUnsubmittedRequestId:"req_long",allowTabId:101};
+assert.equal(await barrier(router,restore),false,"reset of the actual route still requires live evidence");
+proof={ok:true,revision:1,composer_present:true,composer_empty:true,mutation_pending:false,
+  submission_confirmed:false,active_request:true,active_request_matches:true};
+assert.equal(await barrier(router,restore),true);
+assert.deepEqual(checks.at(-1),[101,"req_long"]);
+assert.equal(await barrier(router,{...restore,allowTabId:103}),false);
+router.activeRequests.clear();
 
-// Unknown composer evidence must never be advertised as a dirty draft,
-// nor may it promote an unverified window to admission-ready.
+// Unknown and dirty observations revoke only that tab's eligibility.
 const publishStart=source.indexOf("  function publishIdleDraftState(");
 const publishEnd=source.indexOf("  function scheduleTerminalRecovery(",publishStart);
 assert.ok(publishStart>=0 && publishEnd>publishStart);
@@ -362,18 +524,36 @@ const apply=vm.runInNewContext(poolSource.slice(applyStart,applyEnd)+"\napplyIdl
 apply(103,published[0]);
 assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false);
 assert.equal(backgroundPoolState.dirtyStandbyTabs.has(103),false);
-const idleRouter={routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
-assert.equal(await barrier(idleRouter),true,"unknown idle composer cannot deadlock physical bootstrap");
-assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"clear");
+assert.equal(backgroundPoolState.uncertainDirtyStandbyTabs.has(103),true);
+const idleRouter={loaded:true,routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
+assert.equal(await barrier(idleRouter),true,"an unknown idle editor is local to its tab");
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.uncertain_dirty_standby_tabs,1);
 apply(103,published[1]);
-assert.equal(await barrier(idleRouter),false,"real draft still blocks opening");
-assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"confirmed_dirty_standby");
+assert.equal(backgroundPoolState.protectedDirtyStandbyTabs.has(103),true);
+assert.equal(backgroundPoolState.dirtyStandbyTabs.has(103),true);
+assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false,
+  "unverified composer residue must remain excluded from request admission");
+assert.equal(await barrier(idleRouter),true);
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.reason,"clear");
 apply(103,published[0]);
-assert.equal(await barrier(idleRouter),false,"unknown cannot erase a confirmed draft");
+assert.equal(backgroundPoolState.dirtyStandbyTabs.has(103),true,
+  "an unknown observation cannot erase a confirmed dirty-draft classification");
+assert.equal(backgroundPoolState.protectedDirtyStandbyTabs.has(103),true);
+assert.equal(backgroundPoolState.uncertainDirtyStandbyTabs.has(103),true,
+  "unknown state must demote the tab to protected without making it routable");
+assert.equal(await barrier(idleRouter),true);
+assert.equal(backgroundPoolState.composerOpenBarrierDiagnostic.protected_dirty_standby_tabs,1);
 apply(103,published[2]);
 assert.equal(await barrier(idleRouter),true,"verified empty composer releases draft protection");
 assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false,"idle report never promotes admission");
 
+
+// A restored dirty tab must not trigger a blocking sweep of idle composers.
+barrierContext.readVerifiedStandbyDraft=async()=>assert.fail("unexpected idle sweep");
+physical=[{id:1,tabs:[{id:101},{id:103,status:"complete",url:"https://chatgpt.com/"}]}];
+apply(103,published[1]);
+assert.equal(await barrier(idleRouter),true);
+assert.equal(backgroundPoolState.runtimeReadyTabs.has(103),false);
 
 const pruneStart=routingSource.indexOf("  async function pruneMissingRoutes(");
 const pruneEnd=routingSource.indexOf("  state.pruneMissingRoutes=",pruneStart);
@@ -399,6 +579,9 @@ assert.equal(await barrier(router),true,"missing historical route and dirty tab 
 physical=null;
 assert.equal(await barrier(router),false,"failed physical inventory must fail closed");
 
+// Restore a complete inventory for the subsequent draft-only barrier cases.
+physical=[{id:1,tabs:[{id:101},{id:103}]}];
+
 
 // Exercise the actual split standby proof. No page timer is needed for the
 // background-owned settle interval, but both samples must remain valid.
@@ -407,7 +590,7 @@ const draftEnd = source.indexOf("  function publishIdleDraftState(",draftStart);
 assert.ok(draftStart>=0 && draftEnd>draftStart);
 let pageDelayCalls=0;
 const cleanStatus={ok:true,revision:1,composer_present:true,composer_empty:true,standby_ready:true};
-const standbyContext={poolDraftStatus:()=>cleanStatus,composerText:()=>"",
+const standbyContext={state:{humanComposerInteractionAt:0},poolDraftStatus:()=>cleanStatus,composerText:()=>"",
   delay:async()=>{pageDelayCalls++;}};
 vm.runInNewContext(source.slice(draftStart,draftEnd)+"\nthis.probe=standbyDraftPreflight;",standbyContext);
 assert.equal((await standbyContext.probe(true)).standby_ready,true);
@@ -423,21 +606,33 @@ async function sampleProof({first=cleanStatus,second=cleanStatus,navigate=false,
   const calls=[];
   const state={runtimeDocumentEpoch:new Map()};
   const ctx={state,readDraftStatus:async(...args)=>{calls.push(args);return calls.length===1?first:second;},
-    sleep:async(ms)=>{assert.equal(ms,300);if(navigate)state.runtimeDocumentEpoch.set(7,{});if(remove)state.runtimeDocumentEpoch.delete(7);}};
+    sleep:async(ms)=>{assert.equal(ms,150);if(navigate)state.runtimeDocumentEpoch.set(7,{});if(remove)state.runtimeDocumentEpoch.delete(7);}};
   vm.runInNewContext(splitProofSource.slice(proofStart,proofEnd)+"\nthis.probe=readVerifiedStandbyDraft;",ctx);
   return {result:await ctx.probe(7),calls};
 }
 const goodProof=await sampleProof();
 assert.equal(goodProof.result.standby_ready,true);
-assert.equal(goodProof.calls.length,2);
+assert.equal(goodProof.calls.length,4);
 assert.deepEqual(goodProof.calls[0],[7,"",true,true]);
-assert.deepEqual(goodProof.calls[1],[7]);
+assert.ok(goodProof.calls.slice(1).every(args=>JSON.stringify(args)==JSON.stringify([7])));
 assert.equal((await sampleProof({first:null})).calls.length,1);
 assert.equal((await sampleProof({second:{...cleanStatus,standby_ready:false}})).result.standby_ready,false);
 assert.equal((await sampleProof({second:null})).result,null);
 assert.equal((await sampleProof({navigate:true})).result,null);
 assert.equal((await sampleProof({remove:true})).result,null);
-console.log("Background standby composer proof preserves two samples and rejects navigation races");
+const laterCalls=[];
+const later={state:{runtimeDocumentEpoch:new Map(),idleComposerClears:0},sleep:async()=>{},
+  readDraftStatus:async(...args)=>{
+    laterCalls.push(args);
+    if(laterCalls.length===2)return {...cleanStatus,composer_empty:false,standby_ready:false};
+    if(laterCalls.length===3)return {...cleanStatus,draft_cleanup_reason:"idle-pool-residue-cleared"};
+    return cleanStatus;
+  }};
+vm.runInNewContext(splitProofSource.slice(proofStart,proofEnd)+"\nthis.probe=readVerifiedStandbyDraft;",later);
+assert.equal((await later.probe(7)).standby_ready,true);
+assert.equal(later.state.idleComposerClears,1);
+assert.deepEqual(laterCalls.map(args=>args[2]===true),[true,false,true,false,false,false]);
+console.log("Background standby proof restarts four stable samples after late restoration and rejects navigation races");
 
 
 // The complete preflight, not only the split draft sampling, is epoch fenced.
@@ -476,3 +671,32 @@ await epochTerminalCase();
 await epochTerminalCase({reject:true});
 await epochTerminalCase({phase:"draft"});
 await epochTerminalCase({phase:"draft",remove:true});
+
+// A waiting text request can outlive the former one-minute limit while
+// another writer is progressing. Never type if cancelled during acquisition.
+{
+  let elapsed=0, released=0, cancelled=false, reason="another_tab_is_writing_composer";
+  const context={state:{uiMutationLease:null},v5:{active:null},Date:{now:()=>elapsed},
+    delay:async ms=>{elapsed+=ms;},setInterval:()=>1,clearInterval:()=>{},
+    chrome:{runtime:{sendMessage:async message=>{
+      if(message.type.endsWith(".release")){released++;return {ok:true};}
+      if(elapsed<70000)return {ok:false,busy:true,reason};
+      if(message.requestId==="req_cancelled")cancelled=true;
+      return {ok:true,token:"t"};
+    }}}};
+  const acquire=vm.runInNewContext(source.slice(leaseStart,leaseEnd)+"\nacquireUiMutationLease",context);
+  const lease=await acquire("req_queued","request-compose-submit",120000);
+  assert.ok(elapsed>=70000);
+  lease.release();
+  assert.equal(released,1);
+  elapsed=0;
+  await assert.rejects(acquire("req_short","request-compose-submit",3000),{code:"composer_writer_timeout"});
+  assert.equal(elapsed,3000);
+  elapsed=0;
+  await assert.rejects(acquire("req_cancelled","request-compose-submit",120000,()=>cancelled),/cancelled/);
+  assert.equal(released,2);
+  assert.equal(context.state.uiMutationLease,null);
+  elapsed=0;reason="profile_composer_dirty";
+  await assert.rejects(acquire("req_dirty","request-compose-submit",120000),{code:"composer_dirty"});
+  assert.equal(elapsed,60000);
+}

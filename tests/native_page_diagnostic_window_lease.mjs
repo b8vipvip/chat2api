@@ -17,8 +17,14 @@ assert.ok(capture.includes('globalThis[TAB_LEASE_KEY]=diagnosticTabs'),
   "Temporary diagnosis tabs need a global lifetime lease");
 assert.ok(capture.includes("diagnosticTabs.add(tab.id)"));
 assert.ok(capture.includes("diagnosticTabs.delete(tab.id)"));
-assert.ok(capture.includes('chrome.windows.create({'),
-  "Unbound Windows Worker must create an isolated own Chrome window");
+assert.ok(capture.includes("const createWindow=globalThis.chat2apiCreateWindowStaggered"),
+  "Unbound Windows Worker must create its isolated window through the profile coordinator");
+assert.ok(capture.includes("trackComposerReady:true"));
+assert.ok(capture.includes("beforeCreate:async()=>assertComposerOpenAllowed(reason)"),
+  "A diagnostic window cannot bypass the worker-wide composer-empty barrier");
+assert.ok(capture.includes("chat2apiWithComposerWindowPermit"));
+assert.ok(capture.includes("registerPendingWindow(createdTab.id,createdTab.windowId,reason)"),
+  "A diagnostic tab in an existing window must be registered before navigation");
 assert.ok(capture.includes('url:"about:blank"'),
   "Owned diagnosis tab must be protected before ChatGPT navigation");
 assert.ok(capture.indexOf("diagnosticTabs.add(tab.id)") <

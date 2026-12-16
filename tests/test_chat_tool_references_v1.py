@@ -7,7 +7,7 @@ from pathlib import Path
 from app.broker import RequestBroker
 from app.main import web_chat_delivery_text
 from app.chat_tool_references_v1 import (
-    apply_inline_citation_markers, extract_tool_references, normalize_tool_references,
+    apply_inline_citation_markers, extract_tool_references, normalize_tool_references, _canonical_reference_url,
 )
 
 
@@ -633,3 +633,60 @@ def test_source_chip_popover_is_operable_and_dismissible():
         cwd=root, capture_output=True, text=True, timeout=20,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_same_canonical_source_merges_ids_and_preserves_each_inline_range():
+    references = normalize_tool_references([
+        {"id": "turn0search0", "url": "https://example.org/source?utm_source=chatgpt",
+         "title": "Example source", "start_index": 0, "end_index": 5},
+        {"id": "turn0search1", "url": "https://example.org/source?utm_medium=web",
+         "title": "Example source duplicate", "start_index": 6, "end_index": 10},
+    ])
+    assert len(references) == 1
+    assert references[0]["id"] == "turn0search0"
+    assert references[0]["ids"] == ["turn0search0", "turn0search1"]
+    assert references[0]["ranges"] == [
+        {"id": "turn0search0", "start_index": 0, "end_index": 5},
+        {"id": "turn0search1", "start_index": 6, "end_index": 10},
+    ]
+    marked = apply_inline_citation_markers("Alpha Beta", references)
+    assert marked == "Alpha\uE200cite\uE202turn0search0\uE201 Beta\uE200cite\uE202turn0search1\uE201"
+
+
+
+def test_duplicate_canonical_source_prefers_later_real_title_and_keeps_snippet():
+    references = normalize_tool_references([
+        {
+            "id": "turnTitle0",
+            "url": "https://example.org/source?utm_source=chat",
+            "snippet": "Useful source summary",
+        },
+        {
+            "id": "turnTitle1",
+            "url": "https://example.org/source?utm_medium=web",
+            "title": "Human-readable source title",
+        },
+    ])
+    assert len(references) == 1
+    assert references[0]["title"] == "Human-readable source title"
+    assert references[0]["snippet"] == "Useful source summary"
+    assert references[0]["ids"] == ["turnTitle0", "turnTitle1"]
+
+
+def test_reference_url_canonicalization_respects_scheme_default_ports():
+    assert _canonical_reference_url("https://example.org:443/source") == _canonical_reference_url("https://example.org/source")
+    assert _canonical_reference_url("http://example.org:80/source") == _canonical_reference_url("http://example.org/source")
+    assert _canonical_reference_url("http://example.org:443/source") != _canonical_reference_url("http://example.org/source")
+    assert _canonical_reference_url("https://example.org/source") != _canonical_reference_url("http://example.org/source")
+
+    # Public tool references intentionally allow HTTPS only. Canonicalization
+    # still distinguishes schemes internally, while the public normalizer drops HTTP.
+    references = normalize_tool_references([
+        {"id": "turnHttpsDefault", "url": "https://example.org:443/source"},
+        {"id": "turnHttpsNoPort", "url": "https://example.org/source"},
+        {"id": "turnHttp443", "url": "http://example.org:443/source"},
+        {"id": "turnHttpDefault", "url": "http://example.org/source"},
+        {"id": "turnHttp80", "url": "http://example.org:80/source"},
+    ])
+    assert len(references) == 1
+    assert references[0]["ids"] == ["turnHttpsDefault", "turnHttpsNoPort"]

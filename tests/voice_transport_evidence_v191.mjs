@@ -35,12 +35,18 @@ const fakeDocument = {
 };
 const base = {
   Date:fakeDate, Math, Number, String, Boolean,
+  __CHAT2API_DRAFT_OWNERSHIP_V44__:{
+    acquireUiMutationLease:async()=>({assertActive(){},release(){}}),
+    markProfileComposerDirty:async()=>true,
+    markProfileComposerClean:async()=>true,
+  },
   state:{mainSequence:0}, postMain:()=>{},
   settleVoiceWelcome:async()=>false,
   voiceTrigger:()=>({button:{click() {}},label:"Start Voice"}),
   voiceUiReady:()=>({reason:"voice-orb"}),
   waitFor:async fn =>fn(), waitMain:async()=>null,
-  composerInput:()=>input, setText:(_, value)=>{input.value=value;},
+  composerInput:()=>input, composerText:el=>String(el?.value||""),
+  setText:(_, value)=>{input.value=value;},
   sendButton:()=>({click() {submitCount++;}}),
   document:fakeDocument, visible:()=>true,
   textOf:node=>node.innerText,
@@ -76,7 +82,8 @@ assert.ok(stages.some(x=>x.stage==="prompt-submit-attempted"));
 assert.ok(!stages.some(x=>x.stage==="prompt-accepted"));
 
 // A genuinely new matching user message proves the click was accepted.
-context.sendButton = ()=>({click() { submitCount++; turnSeen=true; }});
+input.value="";
+context.sendButton = ()=>({click() { submitCount++; turnSeen=true; input.value=""; }});
 await context.voiceApi.sendTypedPrompt({requestId:"v3",mode:"speech"},"chat2api spoken prompt");
 assert.equal(submitCount,2);
 assert.ok(stages.some(x=>x.stage==="prompt-accepted"));

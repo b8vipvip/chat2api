@@ -90,6 +90,11 @@ def test_extension_does_not_steal_os_window_focus_and_can_create_worker_window()
     assert "chrome.windows.update" not in image
     assert 'audio_window_focus_strategy: "tab-active-only"' in audio
     assert 'image_window_focus_strategy: "tab-active-only"' in image
-    assert "chrome.windows.create" in tabs
+    assert "chat2apiCreateWindowStaggered" in tabs
+    assert "chrome.windows.create" not in tabs
     assert "focused: false" in tabs
     assert 'automationWindowStrategy: "single-tab-window"' in tabs
+    assert "trackComposerReady: true" in tabs
+    assert "composerOpenBarrier(router)" in tabs
+    assert "beforeCreate: async () =>" in tabs
+    assert "four composer-empty samples" in tabs

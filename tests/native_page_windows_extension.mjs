@@ -27,8 +27,10 @@ const scope={
         {id:7,windowId:25,url:"https://chatgpt.com/c/01234567-89ab-cdef-0123-456789abcdef"},
         {id:8,windowId:26,url:"https://chatgpt.com/c/01234567-89ab-cdef-0123-456789abcdef"}
       ],
-      create:async options=>{opens.push(options);if(options.active)activeTabId=101;return {id:101};},
+      create:async options=>{opens.push(options);if(options.active)activeTabId=101;return {id:101,windowId:26,url:"about:blank"};},
       get:async id=>({id,status:"complete",url:"https://chatgpt.com/c/01234567-89ab-cdef-0123-456789abcdef"}),
+      sendMessage:async()=>({ok:true,revision:1,composer_present:true,composer_empty:true,
+        standby_ready:true,active_request:false,mutation_pending:false}),
       remove:async id=>{closed.push(id);if(activeTabId===id)activeTabId=8;},
       update:async(id,options)=>{if(options.url)navigated.push({id,url:options.url});if(options.active){activated.push({id,...options});activeTabId=id;}}
     },
@@ -41,10 +43,33 @@ const scope={
     windows:{update:async(id,options)=>{focused.push({id,...options});},
       create:async options=>{ownedWindows.push(options);return {id:35,tabs:[{id:301,windowId:35,url:"about:blank"}]};}}
   },
+  __CHAT2API_CONVERSATION_ROUTING_V1__:{loaded:true,routes:{},activeRequests:new Map(),terminalSettlements:new Map()},
+  __CHAT2API_PERSISTENT_WINDOW_POOL_V132__:{runtimeReadyTabs:new Map(),composerOpenBarrier:async()=>true},
+  __CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__:{
+    pending:new Set(),
+    async registerPendingWindow(_token,tabId){this.pending.add(tabId);return true;},
+    async markWindowReady(tabId){this.pending.delete(tabId);return true;},
+  },
   TextEncoder,crypto:webcrypto,btoa,
   URL,Date,
   trySendSocket:async event=>{events.push(event);return true;},
   handleServerMessage:async message=>{events.push({type:"old.handler",message});}
+};
+scope.chat2apiWithComposerWindowPermit=async (_reason,task)=>task({
+  registerPendingWindow:async (_tabId,_windowId)=>true,
+});
+scope.chat2apiCreateWindowStaggered=async (options,meta={})=>{
+  if(typeof meta.beforeCreate==="function")await meta.beforeCreate();
+  const created=await scope.chrome.windows.create(options);
+  if(meta.trackComposerReady===true){
+    const tab=Array.isArray(created?.tabs)?created.tabs.find(item=>Number.isInteger(item?.id)):null;
+    if(!tab?.id||!await scope.chat2apiWithComposerWindowPermit(meta.reason||"test",({registerPendingWindow})=>
+      registerPendingWindow(tab.id,created.id,meta.reason))){
+      throw new Error("test diagnostic window could not register pending composer proof");
+    }
+    scope.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__.pending.add(tab.id);
+  }
+  return created;
 };
 runInNewContext(source,scope);
 const diag=scope.__CHAT2API_WINDOWS_NATIVE_PAGE_DIAG_V1__;
@@ -192,6 +217,7 @@ assert.equal(ownedWindows.length,beforeLive,
 assert.ok(events.some(x=>x.type==="native.page.windows.finished"&&
   x.ok===false&&x.error==="worker_busy_visual_diagnosis"&&x.job_id==="a".repeat(32)));
 delete scope.__CHAT2API_CONVERSATION_ROUTING_V1__;
+scope.__CHAT2API_CONVERSATION_ROUTING_V1__={loaded:true,routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
 scope.chrome.tabs.get=originalTabsGet;
 
 // Router-owned tabs remain usable even when the legacy boundTabId is absent.
@@ -204,8 +230,9 @@ assert.ok(events.some(x=>x.type==="native.page.windows.finished"&&x.ok&&x.job_id
 // An idle Worker can still diagnose using a previously runtime-verified pool
 // standby, without borrowing a random ChatGPT tab.
 delete scope.__CHAT2API_CONVERSATION_ROUTING_V1__;
+scope.__CHAT2API_CONVERSATION_ROUTING_V1__={loaded:true,routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
 scope.__CHAT2API_PERSISTENT_WINDOW_POOL_V132__={
-  runtimeReadyTabs:new Map([[8,true]])
+  runtimeReadyTabs:new Map([[8,true]]),composerOpenBarrier:async()=>true
 };
 await diag.execute({job_id:"f".repeat(32),
   conversation_url:"https://chatgpt.com/c/01234567-89ab-cdef-0123-456789abcdef"});
@@ -214,7 +241,8 @@ assert.ok(events.some(x=>x.type==="native.page.windows.finished"&&x.ok&&x.job_id
 // Foreground is explicitly opt-in. It must use an already owned Worker
 // window, reveal the diagnostic tab, and restore the previous active tab.
 scope.chrome.storage.local.get=async()=>({boundTabId:8});
-delete scope.__CHAT2API_PERSISTENT_WINDOW_POOL_V132__;
+scope.__CHAT2API_PERSISTENT_WINDOW_POOL_V132__={runtimeReadyTabs:new Map(),composerOpenBarrier:async()=>true};
+scope.__CHAT2API_CONVERSATION_ROUTING_V1__={loaded:true,routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
 const beforeVisible=events.length;
 await diag.execute({job_id:"1".repeat(32),
   conversation_url:"https://chatgpt.com/c/01234567-89ab-cdef-0123-456789abcdef",
@@ -247,6 +275,7 @@ assert.equal(scope.__CHAT2API_NATIVE_PAGE_DIAG_TAB_IDS_V1__.size,0);
 // A request that starts during capture must win over the diagnostic's
 // original foreground tab restoration.
 delete scope.__CHAT2API_CONVERSATION_ROUTING_V1__;
+scope.__CHAT2API_CONVERSATION_ROUTING_V1__={loaded:true,routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
 const oldExecute=scope.chrome.scripting.executeScript;
 scope.chrome.scripting.executeScript=async (...args)=>{
   scope.__CHAT2API_CONVERSATION_ROUTING_V1__={
@@ -280,6 +309,7 @@ assert.ok((await diag.getToolStatus()).ready);
 assert.equal((await diag.getToolStatus()).version,"1.0.0");
 assert.equal(localStorage.chat2apiWindowsNativePageToolV1?.sha256,toolDigest);
 delete scope.__CHAT2API_CONVERSATION_ROUTING_V1__;
+scope.__CHAT2API_CONVERSATION_ROUTING_V1__={loaded:true,routes:{},activeRequests:new Map(),terminalSettlements:new Map()};
 scope.chrome.scripting.executeScript=async()=>{throw Error("Bundled capture not expected after hot install");};
 await diag.execute({job_id:"6".repeat(32),
   conversation_url:"https://chatgpt.com/c/01234567-89ab-cdef-0123-456789abcdef"});

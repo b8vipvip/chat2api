@@ -17,7 +17,7 @@ def test_bootstrap_installs_v44_agent_and_fixed_online_upgrade_helper():
     assert "${WORKER_DIR}/scripts/linux_worker_device_controller.py" in patched
     assert 'install -o root -g root -m 755 "$WORKER_DIR/scripts/linux_worker_upgrade.sh" /usr/local/sbin/chat2api-worker-upgrade' in patched
     assert "/usr/local/sbin/chat2api-worker-upgrade" in patched
-    assert 'echo "Worker Agent: 0.3.10 (支持后台一键更新 / 实时进度)"' in patched
+    assert 'echo "Worker Agent: 0.3.12 (支持后台一键更新 / 实时进度)"' in patched
 
 
 def test_online_upgrade_helper_and_agent_shim_have_valid_syntax():
@@ -40,7 +40,7 @@ def test_online_upgrade_control_plane_is_worker_authenticated_and_progress_survi
     helper = (ROOT / "scripts" / "linux_worker_upgrade.sh").read_text(encoding="utf-8")
     entry = (ROOT / "app" / "entry.py").read_text(encoding="utf-8")
     runtime = (ROOT / "app" / "runtime_contract.py").read_text(encoding="utf-8")
-    for token in ('@app.post("/api/workers/{worker_id}/upgrade-progress")','store.authenticate(worker_id, token)','@app.post("/api/admin/linux-workers/{worker_id}/upgrade")','"upgrade_worker"','needs_bootstrap_once','TARGET_AGENT_VERSION = "0.3.10"'):
+    for token in ('@app.post("/api/workers/{worker_id}/upgrade-progress")','store.authenticate(worker_id, token)','@app.post("/api/admin/linux-workers/{worker_id}/upgrade")','"upgrade_worker"','needs_bootstrap_once','TARGET_AGENT_VERSION = LINUX_WORKER_DEVICE_CONTROLLER_VERSION'):
         assert token in source
     assert 'systemd-run --quiet --collect --no-block' in helper
     assert 'X-Worker-Token' in helper
@@ -55,3 +55,27 @@ def test_online_upgrade_control_plane_is_worker_authenticated_and_progress_survi
     assert '"linux_worker_sudoers_guard": True' in runtime
     assert '"linux_worker_autoreload_self_heal": True' in runtime
     assert '"linux_worker_disable_authority": True' in runtime
+
+
+def test_installed_device_controller_version_matches_server_upgrade_target_and_enrollment():
+    from app.runtime_contract import LINUX_WORKER_DEVICE_CONTROLLER_VERSION
+    from app.linux_worker_upgrade_patch import TARGET_AGENT_VERSION
+
+    controller = (ROOT / "scripts" / "linux_worker_device_controller.py").read_text(encoding="utf-8")
+    bootstrap = (ROOT / "scripts" / "bootstrap_linux_worker.sh").read_text(encoding="utf-8")
+    device_authority = (ROOT / "app" / "linux_worker_device_authority_v124_patch.py").read_text(encoding="utf-8")
+    assert TARGET_AGENT_VERSION == LINUX_WORKER_DEVICE_CONTROLLER_VERSION == "0.3.12"
+    assert f'AGENT_VERSION = "{TARGET_AGENT_VERSION}"' in controller
+    assert f'agent_version:"{TARGET_AGENT_VERSION}"' in bootstrap
+    assert "LINUX_WORKER_DEVICE_CONTROLLER_VERSION" in device_authority
+
+
+def test_server_authorized_default_fallback_survives_v13_worker_send_wrapping():
+    from app.v13_patch import _server_routing_model
+
+    target = {"model": "gpt-5.6-sol"}
+    options = {"model": "gpt-5.6-sol", "_chat2api_server_routing_model": "default"}
+    assert _server_routing_model(target, options) == "default"
+    assert "_chat2api_server_routing_model" not in options
+    assert _server_routing_model(target, {"model": "gpt-5.6-sol"}) == "gpt-5.6-sol"
+    assert _server_routing_model(target, {"_chat2api_server_routing_model": "gpt-5.5"}) == "gpt-5.5"

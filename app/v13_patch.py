@@ -27,6 +27,16 @@ _target_context: contextvars.ContextVar[dict[str, Any] | None] = contextvars.Con
     "chat2api_v13_target", default=None
 )
 
+def _server_routing_model(target: dict[str, Any], options: dict[str, Any]) -> str:
+    """Honor a server-authorized model fallback carried with the exact dispatch."""
+    override = str(options.pop("_chat2api_server_routing_model", "") or "").strip().lower()
+    if override == "default":
+        return "default"
+    normalized = normalize_concrete_model_id(override)
+    if normalized:
+        return normalized
+    return str(target.get("model") or "default").strip().lower() or "default"
+
 
 REASONING_ALIASES: dict[str, tuple[str, str]] = {
     "极速": ("instant", "low"),
@@ -225,12 +235,13 @@ def install_v13_patch(app: FastAPI) -> FastAPI:
             target = _target_context.get()
             if target and payload.get("type") == "chat.request":
                 options = dict(payload.get("options") or {})
-                options["model"] = target["model"]
+                routing_model = _server_routing_model(target, options)
+                options["model"] = routing_model
                 # This route intent comes from the same model-library capability
                 # authority used by the server scheduler; the browser must not
                 # infer it from a retired hardcoded Mini model ID.
                 free_route = getattr(registry, "is_free_default_route", None)
-                options["free_default_route"] = bool(free_route(client_id, target["model"])) if callable(free_route) else False
+                options["free_default_route"] = bool(free_route(client_id, routing_model)) if callable(free_route) else False
                 if target.get("reasoning_level"):
                     options["reasoning_level"] = target["reasoning_level"]
                     options["reasoning_effort"] = target["reasoning_effort"]

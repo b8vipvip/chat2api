@@ -24,6 +24,10 @@ async function routeScenario({stale = false, strict = true} = {}) {
       get: async id => ({id,windowId:id===101?100:200,url:"https://chatgpt.com/c/abc",status:"complete"}),
       update: async (id) => ({id,windowId:100,url:"https://chatgpt.com/c/abc",status:"complete"}),
       query: async ()=>[],
+      sendMessage: async (id,message) => ({
+        ok:true,revision:1,composer_present:true,composer_empty:true,
+        standby_ready:true,active_request:false,mutation_pending:false,
+      }),
       onUpdated:{addListener(fn){callbacks.updated=fn}},
       onRemoved:{addListener(fn){callbacks.tabRemoved=fn}},
     },
@@ -41,8 +45,28 @@ async function routeScenario({stale = false, strict = true} = {}) {
   const boundedTimer = (callback,delay) => delay > 1000 ? 0 : setTimeout(callback,delay);
   const ctx={chrome,URL,setTimeout:boundedTimer,clearTimeout,Date,Math,Number,Promise,console,
     ensureContent:async()=>true,trySendSocket:async event=>{diagnostics.push(event)},
-    sendExtensionStatus:async()=>true,resolveTargetTab:async()=>({id:101,windowId:100,url:"https://chatgpt.com/"})};
+    sendExtensionStatus:async()=>true,resolveTargetTab:async()=>({id:101,windowId:100,url:"https://chatgpt.com/"}),
+    __CHAT2API_PERSISTENT_WINDOW_POOL_V132__:{composerOpenBarrier:async()=>true},
+    __CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__:{
+      pending:new Set(),
+      async registerPendingWindow(token,tabId,windowId){this.pending.add(tabId);return true;},
+      async markWindowReady(tabId){this.pending.delete(tabId);return true;},
+    }};
   ctx.globalThis=ctx;
+  ctx.chat2apiCreateWindowStaggered=async (options,meta={})=>{
+    if(typeof meta.beforeCreate==="function") await meta.beforeCreate();
+    const created=await chrome.windows.create(options);
+    if(meta.trackComposerReady===true){
+      const tab=Array.isArray(created?.tabs)?created.tabs.find(item=>Number.isInteger(item?.id)):null;
+      if(!tab?.id || !await ctx.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__.registerPendingWindow("test",tab.id,created.id,meta.reason)){
+        throw new Error("test routed window could not register pending composer proof");
+      }
+    }
+    return created;
+  };
+  ctx.chat2apiWithComposerWindowPermit=async (reason,task)=>task({
+    registerPendingWindow:async()=>true,
+  });
   vm.createContext(ctx);
   vm.runInContext(routeSource,ctx);
   await wait(20);

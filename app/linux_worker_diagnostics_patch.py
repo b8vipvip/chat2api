@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import zipfile
+import time
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
@@ -11,7 +12,7 @@ from fastapi.responses import Response
 from .admin_auth import SESSION_COOKIE
 
 
-PATCH_VERSION = "0.22.23"
+PATCH_VERSION = "0.22.24"
 STABLE_TABLE_ASSET = "/assets/chat2api-linux-worker-stable-table-v22-19.js"
 BOOTSTRAP_PATH = "/bootstrap/linux-worker.sh"
 MAX_DIAGNOSTICS_BYTES = 50 * 1024 * 1024
@@ -121,6 +122,169 @@ def _patch_stable_table(text: str) -> str:
     return text
 
 
+def _safe_window_manager_diagnostics(value: object) -> dict | None:
+    """Keep close-causality evidence in diagnostics without exporting screenshots or route keys."""
+    if not isinstance(value, dict):
+        return None
+
+    integer_fields = {
+        "window_no", "window_id", "tab_id", "sequence", "at_ms",
+        "opened_at_ms", "lease_until_ms", "ready_at_ms", "last_seen_at_ms",
+        "closed_at_ms", "close_after_ms",
+    }
+    string_limits = {
+        "type": 32,
+        "status": 32,
+        "source": 80,
+        "request_id": 160,
+        "last_terminal_request_id": 160,
+        "last_rotation_reason": 160,
+        "close_reason": 200,
+        "opened_at": 48,
+        "closed_at": 48,
+    }
+
+    def safe_rows(rows: object, limit: int) -> list[dict]:
+        if not isinstance(rows, list):
+            return []
+        result: list[dict] = []
+        for row in rows[:limit]:
+            if not isinstance(row, dict):
+                continue
+            clean: dict = {}
+            for field in integer_fields:
+                raw = row.get(field)
+                if isinstance(raw, bool) or raw is None:
+                    continue
+                try:
+                    clean[field] = int(raw)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+            for field, max_length in string_limits.items():
+                raw = row.get(field)
+                if isinstance(raw, str) and raw:
+                    clean[field] = raw[:max_length]
+            if clean:
+                result.append(clean)
+        return result
+
+    def safe_int(field: str) -> int | None:
+        raw = value.get(field)
+        if isinstance(raw, bool) or raw is None:
+            return None
+        try:
+            return int(raw)
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    def safe_text(field: str, limit: int = 100) -> str | None:
+        raw = value.get(field)
+        return raw[:limit] if isinstance(raw, str) and raw else None
+
+    result = {
+        "revision": safe_int("revision") or 0,
+        "policy": safe_text("policy"),
+        "logical_route_authority": safe_text("logical_route_authority"),
+        "window_decision_authority": safe_text("window_decision_authority"),
+        "persistent_window_pool": value.get("persistent_window_pool") is True,
+        "persistent_window_pool_revision": safe_int("persistent_window_pool_revision"),
+        "persistent_window_target": safe_int("persistent_window_target"),
+        "standby_semantics_revision": safe_int("standby_semantics_revision"),
+        "standby_excludes_routed_windows": value.get("standby_excludes_routed_windows") is True,
+        "prewarmed_windows": value.get("prewarmed_windows") is True,
+        "speculative_windows": value.get("speculative_windows") is True,
+        "standby_count": safe_int("standby_count") or 0,
+        "leased_count": safe_int("leased_count") or 0,
+        "in_use_count": safe_int("in_use_count") or 0,
+        "active": safe_rows(value.get("active"), 32),
+        "closed": safe_rows(value.get("closed"), 80),
+        "events": safe_rows(value.get("events"), 120),
+        "updated_at_ms": safe_int("updated_at_ms"),
+    }
+    return {key: item for key, item in result.items() if item is not None}
+
+
+def _safe_live_proxy_probe(value: object) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    allowed = {"network_access", "chatgpt_home", "conversation_route", "sentinel_route"}
+    probes: list[dict] = []
+    raw_probes = value.get("probes")
+    if isinstance(raw_probes, list):
+        for item in raw_probes[:8]:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "")[:80]
+            if name not in allowed:
+                continue
+            try:
+                curl_exit = max(0, min(255, int(item.get("curl_exit") or 0)))
+            except (TypeError, ValueError):
+                curl_exit = 255
+            probes.append({
+                "name": name,
+                "ok": item.get("ok") is True,
+                "http_status": str(item.get("http_status") or "000")[:8],
+                "curl_exit": curl_exit,
+                "connect_s": str(item.get("connect_s") or "")[:24],
+                "tls_s": str(item.get("tls_s") or "")[:24],
+                "total_s": str(item.get("total_s") or "")[:24],
+            })
+    return {
+        "ok": value.get("ok") is True,
+        "generation_backend_ready": value.get("generation_backend_ready") is True,
+        "http_status": str(value.get("http_status") or "000")[:8],
+        "error": str(value.get("error") or "")[:120] or None,
+        "failed_probes": [item["name"] for item in probes if item["ok"] is not True],
+        "probes": probes,
+    }
+
+
+def _safe_generation_backend_health(value: object) -> dict | None:
+    if not isinstance(value, dict) or not isinstance(value.get("ready"), bool):
+        return None
+    try:
+        checked = max(0, int(value.get("checked_at_epoch") or 0))
+    except (TypeError, ValueError):
+        checked = 0
+    try:
+        age = max(0, int(value.get("age_seconds") or 0))
+    except (TypeError, ValueError):
+        age = 0
+    allowed = {"network_access", "chatgpt_home", "conversation_route", "sentinel_route"}
+    probes: list[dict] = []
+    raw_probes = value.get("probes")
+    if isinstance(raw_probes, list):
+        for item in raw_probes[:8]:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "")[:80]
+            if name not in allowed:
+                continue
+            try:
+                curl_exit = max(0, min(255, int(item.get("curl_exit") or 0)))
+            except (TypeError, ValueError):
+                curl_exit = 255
+            probes.append({
+                "name": name,
+                "ok": item.get("ok") is True,
+                "http_status": str(item.get("http_status") or "000")[:8],
+                "curl_exit": curl_exit,
+                "connect_s": str(item.get("connect_s") or "")[:24],
+                "tls_s": str(item.get("tls_s") or "")[:24],
+                "total_s": str(item.get("total_s") or "")[:24],
+            })
+    return {
+        "ready": value.get("ready") is True,
+        "checked_at_epoch": checked,
+        "age_seconds": age,
+        "fresh": value.get("fresh") is True,
+        "source": str(value.get("source") or "")[:120],
+        "failed_probes": [item["name"] for item in probes if item["ok"] is not True],
+        "probes": probes,
+    }
+
+
 def _safe_extension_metadata(metadata: dict) -> dict:
     prefixes = (
         "extension_control_",
@@ -141,11 +305,18 @@ def _safe_extension_metadata(metadata: dict) -> dict:
         "extension_id",
         "worker_id",
     }
-    return {
+    safe = {
         str(key): value
         for key, value in metadata.items()
         if str(key) in exact or str(key).startswith(prefixes)
     }
+    # The observer already records window creation/removal causes and request IDs.
+    # Preserve that bounded event history in diagnostics, but never export route
+    # keys or screenshot_data_url values from the raw observer records.
+    window_manager = _safe_window_manager_diagnostics(metadata.get("window_manager_v90"))
+    if window_manager is not None:
+        safe["window_manager_v90"] = window_manager
+    return safe
 
 
 def _server_runtime_for_worker(app: FastAPI, worker_id: str, client_id: str) -> str:
@@ -263,6 +434,38 @@ def install_linux_worker_diagnostics_patch(app: FastAPI) -> FastAPI:
             text_log = raw.decode("utf-8", errors="replace")
             registry_item = app.state.registry.clients.get(client_id) if client_id else None
             registry_metadata = dict(getattr(registry_item, "metadata", {}) or {}) if registry_item else {}
+            worker_metadata = worker.get("metadata") if isinstance(worker.get("metadata"), dict) else {}
+            worker_generation_health = _safe_generation_backend_health(
+                worker_metadata.get("generation_backend_health")
+            )
+            live_proxy_probe: dict | None = None
+            try:
+                # Reuse the existing Agent test_proxy command. This is an
+                # on-demand diagnostic only; it does not alter health admission
+                # state or restart Xray/Chrome.
+                probe_command = await app.state.send_linux_worker_command(
+                    worker_id, "test_proxy", {}, wait=True, timeout=40
+                )
+                probe_result = probe_command.get("result") if isinstance(probe_command, dict) else None
+                live_proxy_probe = _safe_live_proxy_probe(probe_result)
+                if live_proxy_probe is None:
+                    probe_error_text = (
+                        str(probe_result.get("error") or "")
+                        if isinstance(probe_result, dict) else ""
+                    )
+                    live_proxy_probe = {
+                        "ok": False,
+                        "error": probe_error_text[:120] or "proxy_probe_result_unavailable",
+                        "probes": [],
+                        "failed_probes": [],
+                    }
+            except Exception as probe_error:
+                live_proxy_probe = {
+                    "ok": False,
+                    "error": str(probe_error)[:120] or "proxy_probe_command_failed",
+                    "probes": [],
+                    "failed_probes": [],
+                }
             extension_state = {
                 "worker_id": worker_id,
                 "client_id": client_id or None,
@@ -270,6 +473,8 @@ def install_linux_worker_diagnostics_patch(app: FastAPI) -> FastAPI:
                 "connection_enabled": bool(getattr(registry_item, "connection_enabled", False)) if registry_item else False,
                 "version": getattr(registry_item, "version", None) if registry_item else None,
                 "metadata": _safe_extension_metadata(registry_metadata),
+                "worker_generation_backend_health": worker_generation_health,
+                "worker_generation_backend_live_probe": live_proxy_probe,
             }
             server_runtime = _server_runtime_for_worker(app, worker_id, client_id)
             pairing_evidence = _pairing_evidence(
@@ -288,6 +493,15 @@ def install_linux_worker_diagnostics_patch(app: FastAPI) -> FastAPI:
                     archive.writestr(filename, "\n".join(lines) + ("\n" if lines else "No matching entries in the bounded diagnostic window.\n"))
                 archive.writestr("pairing.log", pairing_evidence)
                 archive.writestr("server-extension-state.json", json.dumps(extension_state, ensure_ascii=False, indent=2, default=str))
+                archive.writestr(
+                    "worker-generation-proxy-probe.json",
+                    json.dumps({
+                        "captured_at_epoch": int(time.time()),
+                        "source": "on-demand Linux Worker test_proxy command",
+                        "cached_health": worker_generation_health,
+                        "live_probe": live_proxy_probe,
+                    }, ensure_ascii=False, indent=2, default=str),
+                )
                 archive.writestr("server-runtime.log", server_runtime)
                 archive.writestr("diagnostics-full.log", raw)
             payload = output.getvalue()

@@ -108,7 +108,7 @@ def test_images_v3_reacquires_composer_and_requires_confirmed_submission() -> No
     source = (ROOT / "chrome_extension" / "content_image_v3.js").read_text(encoding="utf-8")
     assert '"chat2api.image.request.v3"' in source
     assert "prompt_write_attempts" in source
-    assert "submitAndConfirm(active, prompt)" in source
+    assert "submitAndConfirm(active, prompt, mutationLease)" in source
     assert "promptEchoedOutsideComposer" in source
     assert "baseline.get(img) !== src" in source
     assert 'submission_confirmed: true' in source

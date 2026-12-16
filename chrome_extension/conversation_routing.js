@@ -35,9 +35,57 @@
   globalThis[KEY] = state;
 
   const sleepLocal = ms => new Promise(resolve => setTimeout(resolve, ms));
-  const createManagedWindow = (options, reason) => typeof globalThis.chat2apiCreateWindowStaggered === "function"
-    ? globalThis.chat2apiCreateWindowStaggered(options, { reason })
-    : chrome.windows.create(options);
+  async function assertComposerOpenAllowed(reason) {
+    const pool = globalThis.__CHAT2API_PERSISTENT_WINDOW_POOL_V132__;
+    if (typeof pool?.composerOpenBarrier !== "function") {
+      throw new Error("Persistent-pool composer safety barrier is unavailable");
+    }
+    if (!await pool.composerOpenBarrier(state)) {
+      const error = new Error(`Routed ChatGPT window operation deferred: composer state is not safe (${String(reason || "unknown")})`);
+      error.code = "worker_composer_submit_pending";
+      throw error;
+    }
+    return true;
+  }
+  const createManagedWindow = (options, reason) => {
+    if (typeof globalThis.chat2apiCreateWindowStaggered !== "function") {
+      throw new Error("Worker-wide composer/window coordinator is unavailable");
+    }
+    return globalThis.chat2apiCreateWindowStaggered(options, {
+      reason,
+      trackComposerReady: true,
+      beforeCreate: async () => assertComposerOpenAllowed(reason),
+    });
+  };
+
+  async function verifyNewComposerEmpty(tabId, timeoutMs = 30000) {
+    const coordinator = globalThis.__CHAT2API_COMPOSER_WINDOW_COORDINATOR_V1__;
+    if (typeof coordinator?.markWindowReady !== "function") {
+      throw new Error("Worker-wide composer/window coordinator is unavailable during route readiness");
+    }
+    const deadline = Date.now() + Math.max(1000, Number(timeoutMs) || 30000);
+    let stableSamples = 0;
+    while (Date.now() < deadline) {
+      const status = await chrome.tabs.sendMessage(tabId, {
+        type: "chat2api.draft.pool-status",
+        recover: true,
+        backgroundSettle: true,
+      }).catch(() => null);
+      const ready = status?.ok === true && status.revision === 1
+        && status.composer_present === true && status.composer_empty === true
+        && status.standby_ready === true && status.active_request !== true
+        && status.mutation_pending !== true;
+      stableSamples = ready ? stableSamples + 1 : 0;
+      if (stableSamples >= 4) {
+        await coordinator.markWindowReady(tabId);
+        return true;
+      }
+      await sleepLocal(150);
+    }
+    const error = new Error("New routed ChatGPT page did not pass four composer-empty samples");
+    error.code = "worker_window_composer_not_empty";
+    throw error;
+  }
 
   function isChatGpt(value = "") {
     try {
@@ -200,9 +248,21 @@
   }
 
   async function navigateFresh(route, reason) {
-    if (!Number.isInteger(route?.tab_id)) throw new Error("Cannot rotate conversation without a routed tab");
-    await chrome.tabs.update(route.tab_id, { url: NEW_CHAT_URL, active: true });
-    const ready = await waitForChatReady(route.tab_id);
+    if (!Number.isInteger(route?.tab_id) || !Number.isInteger(route?.window_id)) {
+      throw new Error("Cannot rotate conversation without a routed tab/window");
+    }
+    const withPermit = globalThis.chat2apiWithComposerWindowPermit;
+    if (typeof withPermit !== "function") throw new Error("Worker-wide composer/window coordinator is unavailable");
+    const ready = await withPermit("routed-window-navigation", async ({ registerPendingWindow }) => {
+      await assertComposerOpenAllowed("routed-window-navigation");
+      await chrome.tabs.update(route.tab_id, { url: NEW_CHAT_URL, active: true });
+      if (!await registerPendingWindow(route.tab_id, route.window_id, "routed-window-navigation")) {
+        throw new Error("Routed navigation could not register its composer-empty verification lease");
+      }
+      const loaded = await waitForChatReady(route.tab_id);
+      await verifyNewComposerEmpty(route.tab_id);
+      return loaded;
+    });
     route.conversation_id = null;
     route.conversation_url = null;
     route.generation = Number(route.generation || 1) + 1;
@@ -239,6 +299,9 @@
     let ready;
     try {
       ready = await waitForChatReady(tab.id);
+      // Keep the profile composer lock blocked until this new document has
+      // loaded and the shared ChatGPT composer is verified empty twice.
+      await verifyNewComposerEmpty(tab.id);
     } catch (error) {
       // Creation and its failure cleanup are one atomic router-owned operation.
       try { await chrome.windows.remove(created.id); } catch (_) {}
@@ -365,6 +428,9 @@
     route.window_id = tab.windowId;
     route.last_active_at = Date.now();
     route.inflight_request_id = requestId;
+    route.last_terminal_request_id = null;
+    route.last_rotation_reason = null;
+    route.close_reason = null;
     state.activeRequests.set(requestId, {
       key,
       kind: requestKind(message),
@@ -447,6 +513,9 @@
       if (requestId) state.activeRequests.delete(requestId);
       resetClosedRoute(route, reason || "terminal-failure");
       route.last_active_at = Date.now();
+      route.last_terminal_request_id = requestId || null;
+      route.last_rotation_reason = String(reason || "terminal-failure").slice(0, 120);
+      route.close_reason = "route-retired:" + route.last_rotation_reason;
       await persist();
       if (Number.isInteger(windowId)) {
         // If a newer request already took this physical window, only the
@@ -484,7 +553,9 @@
     if (route.inflight_request_id !== String(requestId)) return false;
     route.inflight_request_id = null;
     route.live_session = false;
-    route.last_rotation_reason = String(reason || "request-terminal-failure").slice(0, 90);
+    route.last_terminal_request_id = String(requestId);
+    route.last_rotation_reason = String(reason || "request-terminal-failure").slice(0, 120);
+    route.close_reason = "request-terminal-failure:" + route.last_rotation_reason;
     route.last_active_at = Date.now();
     state.activeRequests.delete(String(requestId));
     await persist();
@@ -554,7 +625,9 @@
     // A second stop/control from an old client must never close a replacement.
     route.inflight_request_id = null;
     route.live_session = false;
-    route.last_rotation_reason = String(reason || "voice-live-stopped").slice(0,90);
+    route.last_terminal_request_id = String(requestId);
+    route.last_rotation_reason = String(reason || "voice-live-stopped").slice(0, 120);
+    route.close_reason = "live-session-terminal:" + route.last_rotation_reason;
     route.last_active_at = Date.now();
     state.activeRequests.delete(String(requestId));
     await persist();
@@ -600,6 +673,9 @@
       route.attachment_count = Number(route.attachment_count || 0) + Number(active.attachments || 0);
     }
     if (route.inflight_request_id === requestId) route.inflight_request_id = null;
+    route.last_terminal_request_id = requestId;
+    route.last_rotation_reason = "request-completed";
+    route.close_reason = "request-completed-idle-close";
     route.last_active_at = Date.now();
     state.activeRequests.delete(requestId);
     await persist();
@@ -745,6 +821,13 @@
     if (state.retiringWindows.has(windowId)) return false;
     state.retiringWindows.add(windowId);
     try {
+      route.close_reason = route.close_reason || (
+        route.last_rotation_reason
+          ? "idle-close-after:" + String(route.last_rotation_reason).slice(0, 120)
+          : "idle-route-close"
+      );
+      const observer = globalThis.__CHAT2API_WINDOW_OBSERVER_V90__;
+      if (typeof observer?.report === "function") await observer.report(true).catch(() => {});
       await chrome.windows.remove(windowId);
       // Recheck exact identity after asynchronous removal.
       if (state.routes[key] === route && route.window_id === windowId && !route.inflight_request_id) {

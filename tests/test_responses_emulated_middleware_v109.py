@@ -329,6 +329,7 @@ def test_responses_dispatch_retries_unavailable_external_model_through_enabled_d
         "reason": "model_not_available",
         "requested_model": "gpt-6-luna",
         "routing_model": "default",
+        "fallback_source": "worker_page_default",
         "served_model_verified": False,
     }
     assert state.diagnostics["model_route_fallback"]["routing_model"] == "default"

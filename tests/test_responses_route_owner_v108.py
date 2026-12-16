@@ -157,3 +157,19 @@ with TestClient(app) as client:
         timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+
+def test_responses_default_fallback_is_forwarded_as_server_authorized_worker_route() -> None:
+    from app.responses_v108_patch import _worker_dispatch_options
+    from app.v13_patch import _server_routing_model
+
+    options = _worker_dispatch_options("gpt-5.6-sol", "default", 300, [])
+    assert options["model"] == "default"
+    assert options["_chat2api_server_routing_model"] == "default"
+    # v13 runs under the original request context; the trusted marker must win.
+    assert _server_routing_model({"model": "gpt-5.6-sol"}, dict(options)) == "default"
+
+    unchanged = _worker_dispatch_options("gpt-5.6-sol", "gpt-5.6-sol", 300, [])
+    assert unchanged["model"] == "gpt-5.6-sol"
+    assert "_chat2api_server_routing_model" not in unchanged

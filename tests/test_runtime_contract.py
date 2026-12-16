@@ -12,6 +12,7 @@ from app.runtime_contract import (
     ADMIN_EXTENSION_COLUMNS_ASSET,
     ADMIN_VERSION_ASSET,
     CHROME_BRIDGE_BUNDLE_VERSION,
+    LINUX_WORKER_DEVICE_CONTROLLER_VERSION,
     RELEASE_VERSION,
     CHROME_BRIDGE_VERSION,
     PACKAGE_VERSION,
@@ -26,6 +27,26 @@ from app.runtime_contract import (
 ROOT = Path(__file__).resolve().parents[1]
 
 
+
+def test_server_worker_auto_sync_logs_actual_and_target_versions():
+    sync = (ROOT / "app" / "server_worker_sync_patch.py").read_text(encoding="utf-8")
+    assert "Worker auto-sync scheduling upgrade worker_id=%s reason=%s" in sync
+    assert "actual_agent_version=%s target_agent_version=%s" in sync
+    assert "actual_bridge_version=%s target_bridge_version=%s" in sync
+
+
+def test_linux_worker_controller_version_is_shared_by_upgrade_and_device_admission():
+    from app.linux_worker_upgrade_patch import TARGET_AGENT_VERSION
+
+    controller = (ROOT / "scripts" / "linux_worker_device_controller.py").read_text(encoding="utf-8")
+    bootstrap = (ROOT / "scripts" / "bootstrap_linux_worker.sh").read_text(encoding="utf-8")
+    authority = (ROOT / "app" / "linux_worker_device_authority_v124_patch.py").read_text(encoding="utf-8")
+    assert LINUX_WORKER_DEVICE_CONTROLLER_VERSION == TARGET_AGENT_VERSION == "0.3.12"
+    assert f'AGENT_VERSION = "{TARGET_AGENT_VERSION}"' in controller
+    assert f'agent_version:"{TARGET_AGENT_VERSION}"' in bootstrap
+    assert "LINUX_WORKER_DEVICE_CONTROLLER_VERSION" in authority
+
+
 def test_python_package_versions_are_aligned():
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert package.__version__ == PACKAGE_VERSION == pyproject["project"]["version"]
@@ -34,7 +55,7 @@ def test_python_package_versions_are_aligned():
 def test_chrome_bridge_contract_matches_manifest_bundle():
     manifest = json.loads((ROOT / "chrome_extension" / "manifest.json").read_text(encoding="utf-8"))
     assert RELEASE_VERSION == SERVER_RUNTIME_VERSION == CHROME_BRIDGE_VERSION == CHROME_BRIDGE_BUNDLE_VERSION
-    assert RELEASE_VERSION == "0.22.374"
+    assert RELEASE_VERSION == "0.22.382"
     assert manifest["version"] == RELEASE_VERSION
 
 
@@ -55,12 +76,12 @@ def test_v324_worker_bundle_markers_and_preflight_share_the_release_contract():
     contract = (ROOT / "chrome_extension" / "content_runtime_contract_v48.js").read_text(encoding="utf-8")
     contract_v71 = (ROOT / "chrome_extension" / "content_runtime_contract_v71.js").read_text(encoding="utf-8")
     preflight = (ROOT / "chrome_extension" / "background_runtime_preflight_v48.js").read_text(encoding="utf-8")
-    assert manifest["version"] == SERVER_RUNTIME_VERSION == CHROME_BRIDGE_BUNDLE_VERSION == "0.22.374"
-    assert 'bundle: "0.22.374"' in marker
-    assert 'bundle: "0.22.374"' in marker_v71
-    assert 'REQUIRED_BUNDLE = "0.22.374"' in contract
-    assert 'REQUIRED_BUNDLE = "0.22.374"' in contract_v71
-    assert 'REQUIRED_BUNDLE = "0.22.374"' in preflight
+    assert manifest["version"] == SERVER_RUNTIME_VERSION == CHROME_BRIDGE_BUNDLE_VERSION == "0.22.382"
+    assert 'bundle: "0.22.382"' in marker
+    assert 'bundle: "0.22.382"' in marker_v71
+    assert 'REQUIRED_BUNDLE = "0.22.382"' in contract
+    assert 'REQUIRED_BUNDLE = "0.22.382"' in contract_v71
+    assert 'REQUIRED_BUNDLE = "0.22.382"' in preflight
     assert "webchat-github-planner-write-policy-v1" in RUNTIME_FEATURE_REVISION
     assert "webchat-github-planner-immediate-abort-retry-v1" in RUNTIME_FEATURE_REVISION
     assert "webchat-github-write-chain-stop-v1" in RUNTIME_FEATURE_REVISION
@@ -128,7 +149,7 @@ def test_native_content_compatibility_hotfix_features_are_advertised():
 
 def test_v0_22_311_request_recovery_and_request_history_features_are_advertised():
     from app.runtime_contract import RUNTIME_FEATURE_REVISION
-    assert SERVER_RUNTIME_VERSION == RELEASE_VERSION == "0.22.374"
+    assert SERVER_RUNTIME_VERSION == RELEASE_VERSION == "0.22.382"
     assert "webchat-github-mutation-outcome-fence-v1" in RUNTIME_FEATURE_REVISION
     assert "github-commit-object-readback-v1" in RUNTIME_FEATURE_REVISION
     assert "mode1-citation-source-popover-interaction-v1" in RUNTIME_FEATURE_REVISION
@@ -169,7 +190,7 @@ def test_realtime_protocol_contract_matches_live_bridge():
 def test_v148_release_contract_keeps_broker_terminal_authority():
     from pathlib import Path
     from app.runtime_contract import RELEASE_VERSION, CHROME_BRIDGE_BUNDLE_VERSION
-    assert RELEASE_VERSION == "0.22.374"
+    assert RELEASE_VERSION == "0.22.382"
     assert CHROME_BRIDGE_BUNDLE_VERSION == RELEASE_VERSION
     root = Path(__file__).resolve().parents[1]
     watchdog = (root / "app/request_stall_patch.py").read_text(encoding="utf-8")
@@ -275,7 +296,7 @@ def test_runtime_contract_is_final_admin_version_owner():
     client = TestClient(runtime)
     html = client.get("/admin").text
     assert f'<script src="{ADMIN_VERSION_ASSET}"></script>' in html
-    assert f'<script src="{ADMIN_EXTENSION_COLUMNS_ASSET}?v=0.22.374"></script>' in html
+    assert f'<script src="{ADMIN_EXTENSION_COLUMNS_ASSET}?v=0.22.382"></script>' in html
     assert html.index('/assets/historical.js') < html.index(ADMIN_VERSION_ASSET) < html.index(ADMIN_EXTENSION_COLUMNS_ASSET)
 
     developers_html = client.get("/developers").text
@@ -564,7 +585,11 @@ def test_v262_windows_diagnostic_is_not_a_request_terminal_owner():
     assert '"native.page.windows.chunk"' in collector
     assert '"native.page.windows.finished"' in collector
     assert 'const VERSION="windows-dom-1.1.2"' in collector
-    assert 'chrome.windows.create({' in collector
+    assert 'const createWindow=globalThis.chat2apiCreateWindowStaggered' in collector
+    assert 'trackComposerReady:true' in collector
+    assert 'beforeCreate:async()=>assertComposerOpenAllowed(reason)' in collector
+    assert 'chrome.tabs.create({url:"about:blank",active:showTab,windowId})' in collector
+    assert 'chrome.windows.create(' not in collector
     assert 'url:"about:blank"' in collector
     assert 'diagnosticTabs.add(tab.id)' in collector
     assert 'await chrome.tabs.update(tab.id,{url:job.conversation_url})' in collector
@@ -941,7 +966,7 @@ def test_windows_platform_os_normalization_is_advertised():
 
 
 def test_v0_22_311_release_contract_preserves_live_video_features():
-    assert SERVER_RUNTIME_VERSION == RELEASE_VERSION == "0.22.374"
+    assert SERVER_RUNTIME_VERSION == RELEASE_VERSION == "0.22.382"
     assert "web-chat-shared-api-key-v1" in RUNTIME_FEATURE_REVISION
     assert "webchat-live-video-track-v1" in RUNTIME_FEATURE_REVISION
     assert "live-video-frame-budget-v1" in RUNTIME_FEATURE_REVISION
@@ -981,7 +1006,7 @@ def test_worker_ui_mutation_lease_is_advertised():
 
 def test_worker_resource_diagnostic_stop_export_contract_is_advertised():
     payload = version_contract_payload(FastAPI(version=SERVER_RUNTIME_VERSION))
-    assert SERVER_RUNTIME_VERSION == RELEASE_VERSION == "0.22.374"
+    assert SERVER_RUNTIME_VERSION == RELEASE_VERSION == "0.22.382"
     assert payload["features"]["worker_resource_diagnostic_v1"] is True
     assert payload["features"]["worker_resource_diagnostic_stop_v1"] is True
     assert "worker-resource-diagnostic-stop-export-v1" in payload["server"]["feature_revision"]

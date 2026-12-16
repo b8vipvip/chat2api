@@ -1,12 +1,48 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from types import SimpleNamespace
 
 import pytest
 
 from app.broker import RequestBroker
 from app import request_stall_patch
+
+
+class FakeTelemetry:
+    def __init__(self) -> None:
+        self.rows: dict[str, dict] = {}
+
+    def get(self, request_id: str):
+        row = self.rows.get(str(request_id))
+        return dict(row) if row is not None else None
+
+    async def upsert(
+        self, item: dict, *, merge_diagnostics: bool = False,
+        reconcile_running: bool = False, create_only: bool = False,
+        protected_request_ids: set[str] | None = None,
+    ):
+        request_id = str(item.get("request_id") or "")
+        existing = self.rows.get(request_id)
+        if reconcile_running and str((existing or {}).get("status") or "").lower() != "running":
+            return {}
+        if protected_request_ids is not None and request_id in protected_request_ids:
+            return dict(existing or {})
+        if create_only and existing is not None:
+            return dict(existing)
+        row = dict(existing or {})
+        diagnostics = item.get("diagnostics")
+        for key, value in item.items():
+            if key == "diagnostics" and isinstance(value, dict):
+                if merge_diagnostics:
+                    row[key] = {**(row.get(key) if isinstance(row.get(key), dict) else {}), **value}
+                else:
+                    row[key] = dict(value)
+            else:
+                row[key] = value
+        self.rows[request_id] = row
+        return dict(row)
 
 
 class FakeRegistry:
@@ -58,7 +94,8 @@ def make_app():
     broker.release = release_concurrent
     broker.capacity_snapshot = capacity_snapshot
     registry = FakeRegistry()
-    app = SimpleNamespace(state=SimpleNamespace(broker=broker, registry=registry))
+    telemetry = FakeTelemetry()
+    app = SimpleNamespace(state=SimpleNamespace(broker=broker, registry=registry, telemetry=telemetry))
     request_stall_patch.install_request_stall_patch(app)
     return app, broker, registry
 
@@ -384,5 +421,45 @@ def test_watchdog_terminal_uses_final_broker_publisher_and_release(monkeypatch):
         assert accepted == [state.request_id]
         assert released.count(state.request_id) == 1
         assert state.request_id not in broker.requests
+
+    asyncio.run(scenario())
+
+
+def test_broker_release_reconciles_worker_error_when_telemetry_is_still_running():
+    async def scenario() -> None:
+        app, broker, _registry = make_app()
+        request_id = "req_release_missing_error_status"
+        await app.state.telemetry.upsert({"request_id": request_id, "status": "running"})
+        state = await broker.create(request_id, "ext_release_error")
+        await broker.publish(
+            request_id,
+            {"type": "chat.error", "request_id": request_id, "error": "upstream failed"},
+        )
+        with pytest.raises(RuntimeError):
+            await state.final_future
+        await broker.release(request_id)
+
+        saved = app.state.telemetry.get(request_id)
+        assert saved is not None and saved["status"] == "error"
+        assert saved["diagnostics"]["broker_failure_status_reconciled"] is True
+        assert saved["diagnostics"]["broker_failure_status_source"] == "request_stall_release"
+
+    asyncio.run(scenario())
+
+
+def test_broker_release_marks_unreported_expired_request_as_timeout():
+    async def scenario() -> None:
+        app, broker, _registry = make_app()
+        request_id = "req_release_missing_timeout_status"
+        await app.state.telemetry.upsert({"request_id": request_id, "status": "running"})
+        state = await broker.create(request_id, "ext_release_timeout")
+        state.created_mono = time.monotonic() - 2.0
+        state.diagnostics["request_timeout_seconds"] = 1.0
+        state.completed_mono = time.monotonic()
+        await broker.release(request_id)
+
+        saved = app.state.telemetry.get(request_id)
+        assert saved is not None and saved["status"] == "timeout"
+        assert saved["diagnostics"]["broker_failure_status_reconciled"] is True
 
     asyncio.run(scenario())
