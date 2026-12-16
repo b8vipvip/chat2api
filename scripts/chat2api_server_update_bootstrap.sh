@@ -204,8 +204,8 @@ if ! git -C "$APP_DIR" show "${TARGET_COMMIT}:scripts/chat2api_server_update.sh"
   exit 69
 fi
 chmod 0700 "$TEMP_SCRIPT"
-if ! grep -Fq "mirror.gcr.io/library/ubuntu:24.04" "$TEMP_SCRIPT"; then
-  fail_request "目标更新脚本不包含 Ubuntu 24.04 镜像回退；拒绝运行未修复的更新助手"
+if ! grep -Fq "public.ecr.aws/docker/library/ubuntu:24.04" "$TEMP_SCRIPT"; then
+  fail_request "目标更新脚本不包含受信任的 Ubuntu 24.04 镜像回退；拒绝运行未修复的更新助手"
   exit 69
 fi
 TARGET_VERSION="$(git -C "$APP_DIR" show "${TARGET_COMMIT}:app/runtime_contract.py" |
