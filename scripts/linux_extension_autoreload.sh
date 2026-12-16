@@ -8,10 +8,12 @@ EXTENSION_DIR="${EXTENSION_DIR:-${REPO_DIR}/chrome_extension}"
 CHROME_UNIT="${CHROME_UNIT:-chat2api-chrome.service}"
 STATE_DIR="${STATE_DIR:-/var/lib/chat2api-worker}"
 SERVER_URL="${CHAT2API_SERVER_URL:-}"
+# Production Chrome Bridge updates are owned by the server Worker-sync
+# coordinator, which drains active requests before replacing the Worker bundle.
+# An independent one-minute central pull could restart Chrome before that drain.
+# Keep the legacy central pull available only as an explicit opt-in.
 if [[ -n "${CHAT2API_EXTENSION_CENTRAL_SYNC+x}" ]]; then
   CENTRAL_SYNC_ENABLED="${CHAT2API_EXTENSION_CENTRAL_SYNC}"
-elif [[ "${REPO_DIR}" == "/opt/chat2api-worker" && -n "${SERVER_URL}" ]]; then
-  CENTRAL_SYNC_ENABLED=1
 else
   CENTRAL_SYNC_ENABLED=0
 fi
