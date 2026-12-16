@@ -368,11 +368,11 @@ def test_host_updater_retries_only_the_known_ubuntu_docker_hub_404():
     assert "run_compose_build" in updater
     assert "failed to resolve source metadata for docker.io/library/ubuntu:24\\.04" in updater
     assert "docker.io/library/ubuntu:24\\.04: not found" in updater
-    assert "mirror.gcr.io/library/ubuntu:24.04" in updater
-    assert 'run_compose_build "" "mirror.gcr.io/library/ubuntu:24.04"' in updater
+    assert "public.ecr.aws/docker/library/ubuntu:24.04" in updater
+    assert 'run_compose_build "" "public.ecr.aws/docker/library/ubuntu:24.04"' in updater
     assert "full Compose build" in updater
     smoke = (ROOT / ".github" / "workflows" / "production-image-smoke.yml").read_text(encoding="utf-8")
-    assert "docker manifest inspect mirror.gcr.io/library/ubuntu:24.04" in smoke
+    assert "docker manifest inspect public.ecr.aws/docker/library/ubuntu:24.04" in smoke
     assert "docker compose config -q" in updater
 
 
@@ -454,8 +454,8 @@ exit 0
         assert result.returncode == 0, result.stderr
         assert len(recorded) == 3
         assert "--no-cache" in recorded[2]
-        assert "VIDEO_RENDERER_BASE_IMAGE=mirror.gcr.io/library/ubuntu:24.04" in recorded[2]
+        assert "VIDEO_RENDERER_BASE_IMAGE=public.ecr.aws/docker/library/ubuntu:24.04" in recorded[2]
     else:
         assert result.returncode == 17
         assert len(recorded) == 2
-        assert "mirror.gcr.io" not in "\n".join(recorded)
+        assert "public.ecr.aws" not in "\n".join(recorded)
