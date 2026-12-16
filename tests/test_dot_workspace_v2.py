@@ -83,6 +83,10 @@ def test_dot_user_settings_are_server_persisted_and_validated(tmp_path):
     assert DotStore(tmp_path).user_settings("owner") == saved
     with pytest.raises(ValueError, match="动态 Agent"):
         store.user_settings("other", DotUserSettings(dynamic_agents=True))
+    desktop = store.user_settings("desktop-owner", DotUserSettings(
+        default_provider="desktop_session", desktop_vision=True
+    ))
+    assert desktop["desktop_vision"] is True
 
 
 def test_dot_legacy_tasks_are_migrated_to_individual_conversations(tmp_path):
