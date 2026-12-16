@@ -354,12 +354,12 @@ build_new_image() {
 
   # Some hosts have a Docker Hub mirror which incorrectly answers 404 for the
   # official Ubuntu 24.04 tag. Retry only this known resolver failure, using
-  # Google's Docker Hub mirror for the isolated renderer base image. Rebuild
+  # Canonical's Amazon ECR Public mirror for the isolated renderer base image. Rebuild
   # the full Compose project so failures in any additional local service remain
   # fatal; the extra build arg is consumed only by Dockerfile.video-renderer.
   if grep -Eq 'failed to resolve source metadata for docker.io/library/ubuntu:24\.04|docker.io/library/ubuntu:24\.04: not found' "$build_log"; then
-    log "Docker Hub mirror did not resolve ubuntu:24.04; retrying the full Compose build with mirror.gcr.io for the renderer"
-    if run_compose_build "" "mirror.gcr.io/library/ubuntu:24.04"; then
+    log "Docker Hub mirror did not resolve ubuntu:24.04; retrying the full Compose build with Amazon ECR Public for the renderer"
+    if run_compose_build "" "public.ecr.aws/docker/library/ubuntu:24.04"; then
       rm -f -- "$build_log"
       log "Full Compose image build succeeded after the isolated video-renderer base-image mirror fallback"
       return 0
