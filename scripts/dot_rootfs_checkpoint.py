@@ -354,13 +354,37 @@ def restore_snapshot(
                     if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
                             after.st_size, after.st_mtime_ns, after.st_ctime_ns):
                         raise SnapshotError("Rootfs snapshot changed during verification")
-                    source.seek(0)
-                    decrypt_stream(source, destination, key, owner, task, base_image,
-                                   max_bytes=max_bytes)
-                    final = os.fstat(fd)
-                    if (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (
-                            final.st_size, final.st_mtime_ns, final.st_ctime_ns):
-                        raise SnapshotError("Rootfs snapshot changed during restoration")
+                    # Decrypt the second pass into an anonymous memory-backed file.
+                    # Only after a second complete authentication and stable-source check
+                    # do we emit bytes to the Docker import pipe.
+                    memfd_create = getattr(os, "memfd_create", None)
+                    if memfd_create is None:
+                        raise SnapshotError("Anonymous memory-backed restore staging is required")
+                    staging_fd = memfd_create(
+                        "dot-rootfs-restore",
+                        getattr(os, "MFD_CLOEXEC", 0) | getattr(os, "MFD_ALLOW_SEALING", 0),
+                    )
+                    try:
+                        with os.fdopen(staging_fd, "wb", closefd=False) as staging:
+                            source.seek(0)
+                            decrypt_stream(source, staging, key, owner, task, base_image,
+                                           max_bytes=max_bytes)
+                            staging.flush()
+                        final = os.fstat(fd)
+                        if (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (
+                                final.st_size, final.st_mtime_ns, final.st_ctime_ns):
+                            raise SnapshotError("Rootfs snapshot changed during restoration")
+                        seals = (fcntl.F_SEAL_SEAL | fcntl.F_SEAL_SHRINK
+                                 | fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE)
+                        fcntl.fcntl(staging_fd, fcntl.F_ADD_SEALS, seals)
+                        os.lseek(staging_fd, 0, os.SEEK_SET)
+                        while True:
+                            block = os.read(staging_fd, 1024 * 1024)
+                            if not block:
+                                break
+                            _write_all(destination, block)
+                    finally:
+                        os.close(staging_fd)
                     return {**header, "recovered_from_backup": path == backup}
             finally:
                 os.close(fd)
