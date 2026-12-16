@@ -189,3 +189,31 @@ def test_unsafe_lock_rejects_storage_transaction(tmp_path):
     with pytest.raises(OSError):
         rootfs.write_snapshot(directory, io.BytesIO(b"archive"), KEY, OWNER, TASK, BASE)
     assert sentinel.read_bytes() == b"unchanged"
+
+
+def test_restore_does_not_emit_unverified_bytes_if_snapshot_changes_between_passes(tmp_path, monkeypatch):
+    directory = private_dir(tmp_path / "rootfs")
+    target, _ = rootfs.snapshot_paths(directory, OWNER, TASK)
+    rootfs.write_snapshot(directory, io.BytesIO(b"authenticated rootfs payload"), KEY, OWNER, TASK, BASE)
+    original = rootfs.decrypt_stream
+    calls = 0
+
+    def mutate_after_preflight(source, destination, key, owner, task, base_image, **kwargs):
+        nonlocal calls
+        calls += 1
+        result = original(source, destination, key, owner, task, base_image, **kwargs)
+        if calls == 1:
+            with target.open("r+b") as stream:
+                stream.seek(-1, os.SEEK_END)
+                byte = stream.read(1)
+                stream.seek(-1, os.SEEK_END)
+                stream.write(bytes([byte[0] ^ 1]))
+                stream.flush()
+                os.fsync(stream.fileno())
+        return result
+
+    monkeypatch.setattr(rootfs, "decrypt_stream", mutate_after_preflight)
+    output = io.BytesIO()
+    with pytest.raises(rootfs.SnapshotCorrupt):
+        rootfs.restore_snapshot(directory, output, KEY, OWNER, TASK, BASE)
+    assert output.getvalue() == b""
