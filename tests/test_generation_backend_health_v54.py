@@ -66,6 +66,7 @@ def test_agent_v44_uses_generation_probe_and_reports_watchdog_state() -> None:
         '"generation_backend_health"',
         'payload["proxy_status"] = "error"',
         '"generation_backend_connectivity_test_failed"',
+        "timeout=40",
     ):
         assert token in source
 
