@@ -1,0 +1,210 @@
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const base = "/api/user/chat/dot";
+  const state = { owner:"", conversations:[], selected:"", tasks:[], settings:{}, profile:{name:"小D",instructions:""}, models:[], panel:"activity", busy:false, timer:null };
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+  const when = (v) => v ? new Date(Number(v)*1000).toLocaleString("zh-CN",{hour12:false}) : "";
+  const statuses = {queued:"排队中",pending_approval:"等待审批",scheduled:"等待执行",paused:"已暂停",manual:"等待人工接管",running:"执行中",completed:"已完成",failed:"执行失败",interrupted:"已中断",cancelled:"已取消"};
+  async function api(path, method="GET", body) {
+    const headers={"Accept":"application/json"};
+    if(method!=="GET") headers["X-Chat2API-User-ID"]=state.owner;
+    if(body!==undefined) headers["Content-Type"]="application/json";
+    const response=await fetch(path,{method,headers,credentials:"same-origin",cache:"no-store",...(body===undefined?{}:{body:JSON.stringify(body)})});
+    let payload={}; try{payload=await response.json();}catch{}
+    if(response.status===401){location.href="/chat";throw new Error("登录状态已失效，请重新登录。");}
+    if(!response.ok) throw new Error(payload.detail||payload.error?.message||("请求失败："+response.status));
+    return payload;
+  }
+  function setStatus(text){$("dotStatus").textContent=text;}
+  function selectedConversation(){return state.conversations.find(x=>x.id===state.selected)||null;}
+  function renderConversationList(){
+    const list=$("dotConversationList"); list.replaceChildren();
+    if(!state.conversations.length){const empty=document.createElement("div");empty.className="dot-conversation-empty";empty.textContent="还没有对话";list.append(empty);return;}
+    for(const item of state.conversations){
+      const button=document.createElement("button");button.type="button";button.className="dot-conversation-item"+(item.id===state.selected?" is-active":"");
+      button.textContent=item.title||item.last_goal||"新对话";button.title=item.title||item.last_goal||"新对话";
+      button.addEventListener("click",()=>selectConversation(item.id));list.append(button);
+    }
+  }
+  function statusLabel(task){return statuses[task.status]||task.status||"未知状态";}
+  function taskStatusText(task){
+    if(task.status==="running")return "小D正在执行任务 · "+(task.phase==="tool"?"调用工具":"分析与规划");
+    if(task.status==="pending_approval")return "等待管理员审批后继续执行";
+    if(task.status==="queued")return "已保存到服务端任务队列";
+    if(task.status==="paused")return "任务已暂停，可以继续执行";
+    if(task.status==="scheduled")return "任务已安排，等待调度";
+    if(task.status==="manual")return "等待人工接管";
+    return statusLabel(task);
+  }
+  function renderMessages(){
+    const root=$("dotMessages");root.replaceChildren();
+    $("dotWelcome").classList.toggle("hidden",state.tasks.length>0);
+    if(!state.tasks.length){root.append($("dotWelcome"));return;}
+    for(const task of state.tasks){
+      const user=document.createElement("article");user.className="dot-message user";
+      const userContent=document.createElement("div");userContent.className="dot-message-content";userContent.textContent=task.goal||"";
+      user.append(userContent);root.append(user);
+      const assistant=document.createElement("article");assistant.className="dot-message assistant";
+      const avatar=document.createElement("div");avatar.className="dot-message-avatar";avatar.textContent="✳";
+      const content=document.createElement("div");content.className="dot-message-content";
+      const text=document.createElement("div");
+      if(task.status==="completed")text.textContent=task.result||"任务已完成。";
+      else if(task.status==="failed")text.textContent=task.error||"任务执行失败。";
+      else if(task.status==="interrupted")text.textContent=task.error||"任务中断，可以重新安排。";
+      else if(task.status==="cancelled")text.textContent="任务已取消。";
+      else text.textContent=taskStatusText(task);
+      content.append(text);
+      const meta=document.createElement("div");meta.className="dot-message-meta";
+      const pill=document.createElement("span");pill.className="dot-message-status";
+      if(["queued","running","pending_approval","scheduled","manual"].includes(task.status)){const pulse=document.createElement("i");pulse.className="dot-pulse";pill.append(pulse);}
+      pill.append(document.createTextNode(statusLabel(task)));meta.append(pill);
+      if(task.updated) {const time=document.createElement("span");time.textContent=when(task.updated);meta.append(time);}
+      content.append(meta);
+      if(["running","queued","paused","scheduled","pending_approval","manual"].includes(task.status)){
+        const actions=document.createElement("div");actions.className="dot-task-actions";
+        if(task.status==="paused"||task.status==="scheduled")actions.append(actionButton("继续",()=>controlTask(task.id,"resume")));
+        if(task.status==="running"||task.status==="queued")actions.append(actionButton("暂停",()=>controlTask(task.id,"pause")));
+        if(task.status!=="pending_approval")actions.append(actionButton("停止",()=>controlTask(task.id,"stop")));
+        content.append(actions);
+      }
+      assistant.append(avatar,content);root.append(assistant);
+    }
+    root.scrollTop=root.scrollHeight;
+  }
+  function actionButton(label,fn){const b=document.createElement("button");b.type="button";b.textContent=label;b.addEventListener("click",()=>fn().catch(showError));return b;}
+  function renderActivity(){
+    const root=$("dotPanelContent");root.replaceChildren();
+    const active=state.tasks.filter(t=>["queued","pending_approval","scheduled","paused","running","manual"].includes(t.status));
+    if(state.panel==="files"){
+      const note=document.createElement("div");note.className="dot-panel-note";
+      note.textContent="此工作空间尚无独立文件附件。后续生成并保存到任务的文件会集中显示在这里。";
+      root.append(note);return;
+    }
+    if(state.panel==="customize"){
+      const note=document.createElement("div");note.className="dot-panel-note";
+      note.textContent="小D的身份、默认模型、工具权限、长期记忆、主动监测和本地设备统一在服务端账户设置中管理。";
+      root.append(note);
+      const link=document.createElement("a");link.className="dot-panel-link";link.href="/settings#dot";link.textContent="打开 DOT 配置 →";root.append(link);return;
+    }
+    if(!state.tasks.length){const empty=document.createElement("div");empty.className="dot-panel-empty";empty.textContent="任务启动后，这里会显示执行阶段、工具步骤和状态变化。";root.append(empty);return;}
+    const summary=document.createElement("div");summary.className="dot-panel-note";
+    summary.textContent=active.length?active.length+" 个任务仍在执行或等待中。任务进度保存在服务端，离开页面不会取消。":"当前对话中的任务均已进入终态。";
+    root.append(summary);
+    for(const task of [...state.tasks].reverse()){
+      const card=document.createElement("section");card.className="dot-activity-item";
+      const title=document.createElement("strong");title.textContent=statusLabel(task)+" · "+(task.phase==="tool"?"工具执行":"任务处理");card.append(title);
+      const goal=document.createElement("p");goal.textContent=task.goal||"";card.append(goal);
+      if(task.error){const error=document.createElement("p");error.textContent=task.error;card.append(error);}
+      const steps=Array.isArray(task.tool_steps)?task.tool_steps:[];
+      for(const step of steps.slice(-6)){const line=document.createElement("div");line.className="dot-activity-step";line.textContent=(step.name||step.provider||"步骤")+" · "+(step.status||"已记录");card.append(line);}
+      const time=document.createElement("small");time.textContent=when(task.updated);card.append(time);
+      root.append(card);
+    }
+  }
+  function render(){
+    renderConversationList();renderMessages();renderActivity();
+    const active=state.tasks.filter(t=>["queued","pending_approval","scheduled","paused","running","manual"].includes(t.status)).length;
+    setStatus(active?active+" 个任务正在执行或等待中":"随时可以开始新任务");
+    $("dotName").textContent=state.profile.name||"小D";
+  }
+  async function loadConversations(){
+    const payload=await api(base+"/conversations");
+    state.conversations=payload.data||[];
+    if(state.selected&&!state.conversations.some(x=>x.id===state.selected))state.selected="";
+    if(!state.selected&&state.conversations.length)state.selected=state.conversations[0].id;
+    renderConversationList();
+  }
+  async function loadTasks(){
+    if(!state.selected){state.tasks=[];render();return;}
+    const payload=await api(base+"/conversations/"+encodeURIComponent(state.selected));
+    state.tasks=payload.data||[];render();
+  }
+  async function selectConversation(id){
+    state.selected=id;renderConversationList();await loadTasks();
+  }
+  async function createConversation(){
+    const payload=await api(base+"/conversations","POST",{title:"新对话"});
+    const conversation=payload.data;
+    await loadConversations();state.selected=conversation.id;state.tasks=[];render();
+    $("dotPrompt").focus();
+  }
+  async function refresh(){
+    if(state.busy)return;state.busy=true;
+    try{
+      const [snapshot,settings,models]=await Promise.all([
+        api(base),api(base+"/settings"),api("/api/user/chat/models")
+      ]);
+      state.owner=snapshot.user_id;state.settings=settings;state.profile=snapshot.profile||{name:"小D"};
+      state.models=models.data||[];
+      $("dotUserName").textContent=snapshot.user?.display_name||snapshot.user?.email||"当前账户";
+      $("dotUserAvatar").textContent=(snapshot.user?.display_name||snapshot.user?.email||"U").slice(0,1).toUpperCase();
+      await loadConversations();
+      if(state.selected)await loadTasks();else render();
+    }finally{state.busy=false;}
+  }
+  async function refreshCurrent(){
+    if(state.busy||document.hidden)return;
+    state.busy=true;
+    try{await loadConversations();if(state.selected)await loadTasks();}
+    catch(error){setStatus("连接暂时中断 · "+error.message);}
+    finally{state.busy=false;}
+  }
+  async function controlTask(taskId,action){
+    await api(base+"/tasks/"+encodeURIComponent(taskId)+"/control/"+action,"POST",{});
+    await refreshCurrent();
+  }
+  async function pauseAll(){
+    const ids=state.tasks.filter(t=>["running","queued"].includes(t.status)).map(t=>t.id);
+    for(const id of ids)await api(base+"/tasks/"+encodeURIComponent(id)+"/control/pause","POST",{});
+    await refreshCurrent();
+  }
+  async function resumeAll(){
+    const ids=state.tasks.filter(t=>["paused","scheduled"].includes(t.status)).map(t=>t.id);
+    for(const id of ids)await api(base+"/tasks/"+encodeURIComponent(id)+"/control/resume","POST",{});
+    await refreshCurrent();
+  }
+  async function openBrowser(){
+    const conversation=selectedConversation();
+    if(!conversation)await createConversation();
+    if(!confirm("将为当前对话启动一个隔离浏览器任务。浏览器访问仍受服务端网络策略限制，登录和外部提交不会自动授权。继续？"))return;
+    const model=state.settings.default_model||state.models[0]?.id;
+    if(!model)throw new Error("请先在 DOT 配置中选择默认模型。");
+    const body={goal:"启动一个隔离浏览器会话，先检查浏览器是否可用，不要登录账号、提交表单或执行任何外部写入。等待我提供下一步指令。",model,provider:"browser_session",conversation_id:state.selected,idempotency_key:crypto.randomUUID(),use_memory:false,multi_agent:false,dynamic_agents:false};
+    await api(base+"/tasks","POST",body);await refreshCurrent();
+  }
+  async function sendMessage(event){
+    event.preventDefault();const goal=$("dotPrompt").value.trim();if(!goal)return;
+    if(!state.selected)await createConversation();
+    const model=state.settings.default_model||state.models[0]?.id;
+    if(!model){showError(new Error("当前账户没有可用的 Dot 文本模型，请先检查模型权限。"));return;}
+    $("dotSend").disabled=true;
+    const body={goal,model,provider:state.settings.default_provider||"",use_memory:!!state.settings.use_memory,multi_agent:!!state.settings.multi_agent,dynamic_agents:!!state.settings.dynamic_agents,conversation_id:state.selected,idempotency_key:crypto.randomUUID()};
+    try{
+      await api(base+"/tasks","POST",body);$("dotPrompt").value="";resizePrompt();await loadConversations();await loadTasks();
+    }catch(error){showError(error);}
+    finally{$("dotSend").disabled=!$("dotPrompt").value.trim();}
+  }
+  function resizePrompt(){const box=$("dotPrompt");box.style.height="auto";box.style.height=Math.min(box.scrollHeight,190)+"px";}
+  function showError(error){setStatus(error.message||"操作失败");alert(error.message||"操作失败");}
+  function setPanel(name){
+    state.panel=name;
+    document.querySelectorAll(".dot-panel-tabs [data-panel]").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.panel===name)));
+    renderActivity();
+  }
+  $("dotNewConversation").addEventListener("click",()=>createConversation().catch(showError));
+  $("dotComposerForm").addEventListener("submit",sendMessage);
+  $("dotPrompt").addEventListener("input",()=>{$("dotSend").disabled=!$("dotPrompt").value.trim();resizePrompt();});
+  $("dotPrompt").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();$("dotComposerForm").requestSubmit();}});
+  $("dotMenuButton").addEventListener("click",()=>{$("dotMenu").classList.toggle("hidden");$("dotMenuButton").setAttribute("aria-expanded",String(!$("dotMenu").classList.contains("hidden")));});
+  $("dotMenu").addEventListener("click",e=>{const action=e.target.closest("[data-action]")?.dataset.action;if(!action)return;$("dotMenu").classList.add("hidden");const run=action==="pause"?pauseAll:action==="resume"?resumeAll:openBrowser;run().catch(showError);});
+  $("dotActivityToggle").addEventListener("click",()=>{$("dotActivityPanel").classList.toggle("is-open");$("dotActivityToggle").setAttribute("aria-pressed",String($("dotActivityPanel").classList.contains("is-open")));});
+  $("dotPanelClose").addEventListener("click",()=>{$("dotActivityPanel").classList.remove("is-open");$("dotActivityToggle").setAttribute("aria-pressed","false");});
+  $("dotPanelContent").addEventListener("click",e=>{const tab=e.target.closest("[data-panel]");if(tab)setPanel(tab.dataset.panel);});
+  document.querySelectorAll(".dot-panel-tabs [data-panel]").forEach(b=>b.addEventListener("click",()=>setPanel(b.dataset.panel)));
+  document.querySelectorAll("[data-prompt]").forEach(b=>b.addEventListener("click",()=>{$("dotPrompt").value=b.dataset.prompt;resizePrompt();$("dotSend").disabled=false;$("dotPrompt").focus();}));
+  $("dotComposerSettings").addEventListener("click",()=>location.href="/settings#dot");
+  document.addEventListener("click",e=>{if(!e.target.closest("#dotMenu")&&!e.target.closest("#dotMenuButton")){$("dotMenu").classList.add("hidden");$("dotMenuButton").setAttribute("aria-expanded","false");}});
+  refresh().then(()=>{state.timer=setInterval(refreshCurrent,3000);}).catch(showError);
+  window.addEventListener("pagehide",()=>{if(state.timer)clearInterval(state.timer);});
+})();
