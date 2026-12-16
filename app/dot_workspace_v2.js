@@ -301,7 +301,11 @@
   async function loadTasks(){
     if(!state.selected){state.tasks=[];state.files=[];state.fileConfigByTask={};state.filesDirty=false;render();return;}
     const payload=await api(base+"/conversations/"+encodeURIComponent(state.selected));
-    state.tasks=payload.data||[];render();
+    const nextTasks=payload.data||[];
+    const previousDesktop=state.tasks.filter(t=>t.provider==="desktop_session").map(t=>t.id).sort().join(",");
+    const nextDesktop=nextTasks.filter(t=>t.provider==="desktop_session").map(t=>t.id).sort().join(",");
+    if(previousDesktop!==nextDesktop)state.filesDirty=true;
+    state.tasks=nextTasks;render();
     if(state.filesDirty)await loadWorkspaceFiles();
   }
   async function loadWorkspaceFiles(){
