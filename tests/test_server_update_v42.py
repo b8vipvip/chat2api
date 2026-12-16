@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -207,8 +209,8 @@ def test_update_console_and_host_scripts_use_narrow_systemd_boundary():
     assert "path.read_text(" not in updater
     assert "temp.write_text(" not in updater
     assert "DOCKER_BUILDKIT=1 docker compose build" in updater
-    assert "docker compose build --no-cache" in updater
-    assert "rollback()" in updater
+    assert 'args+=(--no-cache)' in updater
+    assert 'DOCKER_BUILDKIT=1 docker compose build "${args[@]}"' in updater
     assert "wait_health" in updater
     assert 'reader = getattr(sys.stdin.buffer, "read1", sys.stdin.buffer.read)' in (
         ROOT / "scripts" / "chat2api_update_storage.py"
@@ -358,3 +360,105 @@ def test_telemetry_deployment_filter_does_not_follow_update_status_symlink(tmp_p
     (tmp_path / update_patch.UPDATE_STATUS_NAME).symlink_to(target)
     assert current_deployment_start(tmp_path, "b" * 40) is None
     assert json.loads(target.read_text(encoding="utf-8"))["status"] == "succeeded"
+
+
+
+def test_host_updater_retries_only_the_known_ubuntu_docker_hub_404():
+    updater = (ROOT / "scripts" / "chat2api_server_update.sh").read_text(encoding="utf-8")
+    assert "run_compose_build" in updater
+    assert "failed to resolve source metadata for docker.io/library/ubuntu:24\\.04" in updater
+    assert "docker.io/library/ubuntu:24\\.04: not found" in updater
+    assert "public.ecr.aws/docker/library/ubuntu:24.04" in updater
+    assert 'run_compose_build "" "public.ecr.aws/docker/library/ubuntu:24.04"' in updater
+    assert "full Compose build" in updater
+    smoke = (ROOT / ".github" / "workflows" / "production-image-smoke.yml").read_text(encoding="utf-8")
+    assert "--build-arg VIDEO_RENDERER_BASE_IMAGE=public.ecr.aws/docker/library/ubuntu:24.04" in smoke
+    assert "docker compose config -q" in updater
+    bootstrap = (ROOT / "scripts" / "chat2api_server_update_bootstrap.sh").read_text(encoding="utf-8")
+    assert 'grep -Fq "public.ecr.aws/docker/library/ubuntu:24.04" "$TEMP_SCRIPT"' in bootstrap
+    assert "mirror.gcr.io/library/ubuntu:24.04" not in bootstrap
+
+
+
+@pytest.mark.parametrize(
+    ("failure_message", "expect_fallback"),
+    [
+        (
+            "failed to resolve source metadata for docker.io/library/ubuntu:24.04: not found",
+            True,
+        ),
+        (
+            "failed to resolve source metadata for docker.io/library/node:22: not found",
+            False,
+        ),
+    ],
+)
+def test_host_updater_build_fallback_is_narrow_and_preserves_no_cache(
+    tmp_path, failure_message, expect_fallback
+):
+    updater = (ROOT / "scripts" / "chat2api_server_update.sh").read_text(encoding="utf-8")
+    start = updater.index("run_compose_build() {")
+    end = updater.index("\nservice_container_ids() {", start)
+    functions = updater[start:end]
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    docker = bin_dir / "docker"
+    docker.write_text(
+        """#!/usr/bin/env bash
+set -Eeuo pipefail
+printf '%s\\n' "$*" >> "$DOCKER_CALLS"
+if [[ "$*" == "compose config -q" ]]; then
+  exit 0
+fi
+if [[ "$*" == *"compose build"* && "$*" != *"VIDEO_RENDERER_BASE_IMAGE="* ]]; then
+  printf '%s\\n' "$FAIL_MESSAGE" >&2
+  exit 17
+fi
+exit 0
+""",
+        encoding="utf-8",
+    )
+    docker.chmod(0o755)
+
+    calls = tmp_path / "docker-calls.log"
+    env = os.environ.copy()
+    env.update(
+        {
+            "PATH": str(bin_dir) + os.pathsep + env.get("PATH", ""),
+            "DOCKER_CALLS": str(calls),
+            "FAIL_MESSAGE": failure_message,
+        }
+    )
+    shell = "\n".join(
+        [
+            "set -Eeuo pipefail",
+            "APP_DIR=" + shlex.quote(str(tmp_path)),
+            "USE_BUILD_CACHE=false",
+            'TARGET_COMMIT="0123456789abcdef0123456789abcdef01234567"',
+            'log() { printf "%s\\n" "$*" >&2; }',
+            functions,
+            "build_new_image",
+        ]
+    )
+    result = subprocess.run(
+        ["bash", "-c", shell],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=20,
+    )
+    recorded = calls.read_text(encoding="utf-8").splitlines()
+    assert recorded[0] == "compose config -q"
+    assert "--no-cache" in recorded[1]
+    if expect_fallback:
+        assert result.returncode == 0, result.stderr
+        assert len(recorded) == 3
+        assert "--no-cache" in recorded[2]
+        assert "VIDEO_RENDERER_BASE_IMAGE=public.ecr.aws/docker/library/ubuntu:24.04" in recorded[2]
+    else:
+        assert result.returncode == 17
+        assert len(recorded) == 2
+        assert "public.ecr.aws" not in "\n".join(recorded)

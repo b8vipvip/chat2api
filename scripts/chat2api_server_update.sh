@@ -318,16 +318,57 @@ normalize_legacy_updater_mode() {
   rm -f "$expected"
 }
 
+run_compose_build() {
+  local service="${1:-}"
+  local renderer_base="${2:-}"
+  local -a args=()
+  if [[ "$USE_BUILD_CACHE" == "false" ]]; then
+    args+=(--no-cache)
+  fi
+  args+=(--build-arg "CHAT2API_BUILD_COMMIT=$TARGET_COMMIT")
+  if [[ -n "$renderer_base" ]]; then
+    args+=(--build-arg "VIDEO_RENDERER_BASE_IMAGE=$renderer_base")
+  fi
+  if [[ -n "$service" ]]; then
+    args+=("$service")
+  fi
+  DOCKER_BUILDKIT=1 docker compose build "${args[@]}"
+}
+
 build_new_image() {
   cd "$APP_DIR"
   docker compose config -q
+  local build_log rc
+  build_log="$(mktemp /tmp/chat2api-update-build.XXXXXX)"
   if [[ "$USE_BUILD_CACHE" == "false" ]]; then
     log "building Docker image without cache by administrator request"
-    DOCKER_BUILDKIT=1 docker compose build --no-cache --build-arg "CHAT2API_BUILD_COMMIT=$TARGET_COMMIT"
   else
     log "building Docker image with existing BuildKit/layer cache"
-    DOCKER_BUILDKIT=1 docker compose build --build-arg "CHAT2API_BUILD_COMMIT=$TARGET_COMMIT"
   fi
+  if run_compose_build "" "" 2>&1 | tee "$build_log"; then
+    rm -f -- "$build_log"
+    return 0
+  else
+    rc=$?
+  fi
+
+  # Some hosts have a Docker Hub mirror which incorrectly answers 404 for the
+  # official Ubuntu 24.04 tag. Retry only this known resolver failure, using
+  # Canonical's Amazon ECR Public mirror for the isolated renderer base image. Rebuild
+  # the full Compose project so failures in any additional local service remain
+  # fatal; the extra build arg is consumed only by Dockerfile.video-renderer.
+  if grep -Eq 'failed to resolve source metadata for docker.io/library/ubuntu:24\.04|docker.io/library/ubuntu:24\.04: not found' "$build_log"; then
+    log "Docker Hub mirror did not resolve ubuntu:24.04; retrying the full Compose build with Amazon ECR Public for the renderer"
+    if run_compose_build "" "public.ecr.aws/docker/library/ubuntu:24.04"; then
+      rm -f -- "$build_log"
+      log "Full Compose image build succeeded after the isolated video-renderer base-image mirror fallback"
+      return 0
+    else
+      rc=$?
+    fi
+  fi
+  rm -f -- "$build_log"
+  return "$rc"
 }
 
 service_container_ids() {

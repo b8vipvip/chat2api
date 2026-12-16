@@ -2,19 +2,8 @@ name: Production image smoke
 
 on:
   workflow_dispatch:
+  # Required status checks must report on every PR; classify controls costly builds.
   pull_request:
-    paths:
-      - .dockerignore
-      - .github/gptauto/smart_update.py
-      - .github/workflows/production-image-smoke.yml
-      - Dockerfile
-      - Dockerfile.video-renderer
-      - app/**
-      - chrome_extension/**
-      - docker-compose.yml
-      - requirements.txt
-      - scripts/**
-      - video_renderer/**
   push:
     branches: [main]
 
@@ -91,9 +80,10 @@ jobs:
             --build-arg CHAT2API_PIP_PRIMARY_INDEX=https://pypi.org/simple \
             --build-arg CHAT2API_PIP_SECONDARY_INDEX=https://pypi.org/simple \
             -t chat2api-production-smoke .
-      - name: Build isolated video renderer image
+      - name: Build isolated video renderer image from Canonical's ECR Public mirror
         run: |
           DOCKER_BUILDKIT=1 docker build --progress=plain \
+            --build-arg VIDEO_RENDERER_BASE_IMAGE=public.ecr.aws/docker/library/ubuntu:24.04 \
             -f Dockerfile.video-renderer \
             -t chat2api-video-renderer-smoke .
       - name: Smoke-test Blender rendering and H.264 encoding

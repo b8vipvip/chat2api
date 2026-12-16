@@ -66,7 +66,11 @@ def test_production_image_smoke_runs_for_every_main_push() -> None:
 
     pull_request = workflow.index("  pull_request:\n")
     assert pull_request < push
-    assert "paths:" in workflow[pull_request:push]
+    pull_request_block = workflow[pull_request:push]
+    # Required status checks must report on every PR. Expensive image builds
+    # are classified and gated inside jobs rather than skipped by path filters.
+    assert "paths:" not in pull_request_block
+    assert "production-smoke-gate:" in workflow
 
 
 def test_validated_release_epoch_is_not_blocked_by_legacy_gate_run() -> None:
