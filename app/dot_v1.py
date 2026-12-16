@@ -3906,6 +3906,8 @@ def install_dot_v1(app: FastAPI):
 
     def clean(row):
         result = {k:v for k,v in row.items() if k not in {"owner","lease_until","binding","steps","pending_call","browser_frame","manual_context","agent_results","agent_work_plan","desktop_autosave_revocation_pending","conversation_context"}}
+        if "desktop_vision" in result:
+            result["desktop_vision"] = bool(result["desktop_vision"])
         if "browser_frame" in row:
             result["has_frame"] = bool(row["browser_frame"])
         if row.get("dynamic_agents"):
