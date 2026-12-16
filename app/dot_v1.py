@@ -49,6 +49,7 @@ from typing import Any, Literal
 logger = logging.getLogger(__name__)
 
 PRIVATE = {"Cache-Control": "private, no-store", "Vary": "Cookie"}
+MAX_DOT_WORKSPACE_FILE_BYTES = 24 * 1024 * 1024
 DOT_FRAME_INTERVAL_SECONDS = 0.1
 DOT_DESKTOP_FRAME_INTERVAL_SECONDS = 1/30
 DOT_FRAME_KEEPALIVE_SECONDS = 1.0
@@ -4254,7 +4255,7 @@ def install_dot_v1(app: FastAPI):
             raw=base64.b64decode(entry["data"],validate=True)
         except (ValueError,TypeError,binascii.Error) as error:
             raise HTTPException(502,"Workspace file unavailable",headers=PRIVATE) from error
-        if len(raw)!=entry["size"] or len(raw)>24*1024*1024:
+        if len(raw)!=entry["size"] or len(raw)>MAX_DOT_WORKSPACE_FILE_BYTES:
             raise HTTPException(502,"Workspace file size validation failed",headers=PRIVATE)
         filename=path.rsplit("/",1)[-1]
         disposition="attachment; filename=\"download\"; filename*=UTF-8''"+quote(filename,safe="")
