@@ -217,6 +217,8 @@ def test_dot_workspace_exposes_only_persisted_file_save_and_download_controls():
     assert "保存并关闭桌面" in source
     assert "state.fileConfigByTask[task.id]===true" in source
     assert "loadWorkspaceFiles" in source
+    assert "for(const task of desktopTasks)" in source
+    assert "Promise.all(desktopTasks.map" not in source
     assert "/files/download?path=" in source
     assert "此工作空间尚无独立文件附件" not in source
     assert '"list_workspace","download_workspace_file"' in runner
