@@ -380,6 +380,12 @@ def _worker_dispatch_options(
         "model": "default",
         "server_requested_model": requested_model,
         "server_default_model": effective_model,
+        "model_authority": {
+            "requested_model": requested_model,
+            "routed_model": effective_model,
+            "transport_model": effective_model,
+            "source": "server-model-management-default",
+        },
         "reasoning_effort": "default",
         "response_protocol": "responses-v108",
         "native_tools": native_tools,
