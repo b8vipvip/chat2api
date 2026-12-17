@@ -259,32 +259,32 @@
     if (!row) return;
     if (phase === "response") {
       const active = activeRequest();
-      if (active?.requestId === row.requestId && detail.event_stream === true) {
+      const activeRequestMatch = active?.requestId === row.requestId;
+      const status = Number(detail.status || 0);
+      if (activeRequestMatch && detail.event_stream === true && status >= 200 && status < 300) {
         active.networkStreamSeen = true;
-        // A successful response to a stream bound to THIS active request is
-        // positive send acceptance, even before a model-authored text delta.
-        // This is never a ChatGPT completion/end-turn signal.
-        const status = Number(detail.status || 0);
-        if (status >= 200 && status < 300) {
-          const previous = String(active.networkStreamResponseId || "");
-          if (previous && previous !== row.streamId) {
-            // A genuinely new same-request SSE stream owns the future
-            // completion. Late error/EOF from an older stream must not
-            // abort this newer active stream's generation after 3 seconds.
-            active.networkStreamEndedWithoutTerminalAt = 0;
-            active.networkUnverifiedStreamId = "";
-            active.networkTerminalTransportErrorAt = 0;
-            active.networkTerminalTransportErrorReason = "";
-            active.networkTerminalTransportDoneAt = 0;
-            active.networkTerminalTransportStreamId = "";
-            active.networkTerminalAt = 0;
-            active.networkTerminalText = "";
-            active.networkTerminalStreamId = "";
-          }
-          active.networkStreamResponseAt = Date.now();
-          active.networkStreamResponseStatus = status;
-          active.networkStreamResponseId = row.streamId;
+        // A successful request-owned SSE response proves acceptance, not completion.
+        const previous = String(active.networkStreamResponseId || "");
+        if (previous && previous !== row.streamId) {
+          active.networkStreamEndedWithoutTerminalAt = 0;
+          active.networkUnverifiedStreamId = "";
+          active.networkTerminalTransportErrorAt = 0;
+          active.networkTerminalTransportErrorReason = "";
+          active.networkTerminalTransportDoneAt = 0;
+          active.networkTerminalTransportStreamId = "";
+          active.networkTerminalAt = 0;
+          active.networkTerminalText = "";
+          active.networkTerminalStreamId = "";
         }
+        active.networkStreamResponseAt = Date.now();
+        active.networkStreamResponseStatus = status;
+        active.networkStreamResponseId = row.streamId;
+      } else if (activeRequestMatch && status >= 400 && status < 500) {
+        // Keep request-scoped upstream rejection separate from successful SSE
+        // acceptance. Do not copy response bodies, which may contain private data.
+        active.networkUpstreamResponseAt = Date.now();
+        active.networkUpstreamResponseStatus = status;
+        active.networkUpstreamResponseId = row.streamId;
       }
       row.responseSeen = true;
       row.status = Number(detail.status || 0) || null;
