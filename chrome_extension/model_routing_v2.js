@@ -239,13 +239,17 @@
   handleServerMessage = async function handleDynamicModelRouting(message) {
     if (message?.type !== "chat.request") return baseHandleServerMessage(message);
     const routingStarted = Date.now();
-    let requestedModel = null;
-    let requestedReasoning = reasoningLevel(message.options || {});
+    let requestedModel = String(
+      message.options?.server_requested_model || message.options?.requested_model ||
+      message.model || message.options?.model || "default"
+    ).trim().slice(0, 128) || "default";
+    // Request execution is always server-default/page-default. The public
+    // model ID is metadata only; the Worker must not inspect or switch the
+    // ChatGPT model picker or reasoning controls for a real generation.
+    let requestedReasoning = "";
     try {
-      const defaultModelRequested = !canonicalModel(message.options?.model || message.model || "default");
-      const freeDefaultCompat = !defaultModelRequested && message.options?.free_default_route === true;
-      requestedModel = defaultModelRequested ? "default" :
-        await resolveRequestedModel(message.options?.model || message.model || "", freeDefaultCompat);
+      const defaultModelRequested = true;
+      const freeDefaultCompat = false;
       const tab = await resolveTargetTab();
       const tabReadyMs = Date.now() - routingStarted;
       await ensureContent(tab.id);
@@ -258,8 +262,7 @@
       const preflightDiagnostics = await preflightRequest(tab.id, message);
       // A Free composer may have no model picker. Do not request an impossible
       // picker selection, and do not record the default as a verified served model.
-      const selected = (defaultModelRequested || freeDefaultCompat) ? { current_model: null } :
-        await selectValidatedModel(tab.id, requestedModel);
+      const selected = { current_model: null, model: null };
       const reasoningDiagnostics = await prepareReasoning(tab.id, requestedReasoning);
       const effectiveReasoning = reasoningDiagnostics.fallback_to_page_default ? null : requestedReasoning;
       const attachmentDiagnostics = await prepareAttachments(tab.id, message.attachments || []);
@@ -287,21 +290,18 @@
         ...preflightDiagnostics,
         ...attachmentDiagnostics,
         model_library_revision: LIBRARY_REVISION,
-        model_library_authority: defaultModelRequested ? "page-default-no-ui" :
-          freeDefaultCompat ? "free-default-compatibility-unverified" : "worker-validated",
+        model_library_authority: "server-default-no-ui",
         logical_requested_model: requestedModel,
-        model_default_no_ui: defaultModelRequested,
-        logical_requested_reasoning: requestedReasoning || null,
-        effective_model: (defaultModelRequested || freeDefaultCompat) ? null : requestedModel,
-        effective_reasoning: effectiveReasoning || null,
+        server_default_model: String(message.options?.server_default_model || "").slice(0, 128) || null,
+        model_default_no_ui: true,
+        logical_requested_reasoning: null,
+        effective_model: null,
+        effective_reasoning: null,
         reasoning_default_unverified: Boolean(reasoningDiagnostics.fallback_to_page_default),
-        model_selection_validated: !defaultModelRequested && !freeDefaultCompat &&
-          preSendModelProof?.confirmed===true,
-        model_selection_proof_stage:preSendModelProof
-          ? "after-reasoning-and-attachments-before-submit" : "default-route-unverified",
-        model_selection_confirmation_method:preSendModelProof?.validation_method || null,
-        model_selection_current: (defaultModelRequested || freeDefaultCompat) ? null :
-          (selected.current_model || selected.model || requestedModel),
+        model_selection_validated: false,
+        model_selection_proof_stage:"server-default-no-picker",
+        model_selection_confirmation_method:null,
+        model_selection_current:null,
         reasoning_selection: reasoningDiagnostics,
         tab_ready_ms: tabReadyMs,
         routing_ms: Date.now() - routingStarted,
@@ -329,12 +329,12 @@
           // server-authoritative transport model.
           model: "chatgpt-web",
           requested_model: requestedModel,
-          effective_model: (defaultModelRequested || freeDefaultCompat) ? null : requestedModel,
-          requested_reasoning: effectiveReasoning || null,
-          effective_reasoning: effectiveReasoning || null,
-          model_prepared: !defaultModelRequested && !freeDefaultCompat,
-          model_selection_strategy: defaultModelRequested ? "page-default-no-ui" :
-            freeDefaultCompat ? "free-default-compatibility-unverified" : "worker-model-library-v145",
+          effective_model: null,
+          requested_reasoning: null,
+          effective_reasoning: null,
+          model_prepared: false,
+          server_default_model: String(message.options?.server_default_model || "").slice(0, 128) || null,
+          model_selection_strategy: "server-default-no-ui",
           chat2api_diagnostics: diagnostics,
         },
       });
@@ -351,8 +351,9 @@
         model_selection_after: Array.isArray(error?.model_after) ? error.model_after.slice(0,15) : [],
         logical_requested_model: requestedModel,
         logical_requested_reasoning: requestedReasoning || null,
-        effective_model: requestedModel === "default" ? null : requestedModel,
-        effective_reasoning: requestedReasoning || null,
+        effective_model: null,
+        effective_reasoning: null,
+        server_default_model: String(message.options?.server_default_model || "").slice(0, 128) || null,
         model_library_revision: LIBRARY_REVISION,
         routing_ms: Date.now() - routingStarted,
       };
