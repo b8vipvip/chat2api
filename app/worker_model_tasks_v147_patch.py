@@ -227,6 +227,24 @@ def install_manual_worker_text_model_tasks_v147_patch(app: FastAPI) -> FastAPI:
             cid: {str(row["id"]): row for row in _validated_model_rows(registry, cid)}
             for cid in candidates
         }
+        management = snapshot()
+        managed_rows = {
+            str(row.get("id") or ""): row
+            for row in management.get("data", [])
+            if isinstance(row, dict) and row.get("enabled") is True
+            and str(row.get("id") or "") not in {"", "default"}
+        }
+        # Public /v1/models is an explicit allowlist: only enabled models in
+        # Model Management (fresh Worker discovery or administrator custom IDs).
+        catalog = {model_id: row for model_id, row in catalog.items() if model_id in managed_rows}
+        for model_id, managed in managed_rows.items():
+            if model_id not in catalog and managed.get("custom") is True:
+                catalog[model_id] = {
+                    "id": model_id, "object": "model", "created": 0,
+                    "owned_by": "chat2api", "label": managed.get("label") or model_id,
+                    "capabilities": ["text"], "clients": [], "validated": False,
+                    "source": "admin-custom-model",
+                }
         for entry in catalog.values():
             entry["capability_evidence"] = project_capabilities(
                 registry, entry, validated_by_worker,
