@@ -310,9 +310,10 @@ def install_worker_text_model_management_v146_patch(app: FastAPI) -> FastAPI:
             available = snapshot()["data"]
             if model in disabled or not any(
                 isinstance(row, dict) and row.get("id") == model and row.get("enabled") is True
+                and row.get("custom") is not True
                 for row in available
             ):
-                raise HTTPException(400, "Default model must be an enabled discovered or custom model")
+                raise HTTPException(400, "Default model must be an enabled Worker-discovered model")
         minimum_model = model
         await record({"event": "admin-set-default-model", "model_id": model})
         return {"default_model": model, "legacy_minimum_model": model, "authority": PATCH_ID}
@@ -323,15 +324,14 @@ def install_worker_text_model_management_v146_patch(app: FastAPI) -> FastAPI:
         if not model or model in TEXT_SPECIAL_IDS or model == "default":
             raise HTTPException(400, "Only valid concrete custom text model IDs may be added")
         label = str(body.label or model).strip()[:140] or model
-        async with lock:
-            if model in custom_models or any(row.get("id") == model for row in snapshot()["data"]):
-                raise HTTPException(409, "Model already exists in discovered or custom model management")
-            custom_models[model] = label
-            try:
-                await record({"event": "admin-add-custom-model", "model_id": model, "label": label})
-            except Exception:
-                custom_models.pop(model, None)
-                raise
+        if model in custom_models or any(row.get("id") == model for row in snapshot()["data"]):
+            raise HTTPException(409, "Model already exists in discovered or custom model management")
+        custom_models[model] = label
+        try:
+            await record({"event": "admin-add-custom-model", "model_id": model, "label": label})
+        except Exception:
+            custom_models.pop(model, None)
+            raise
         return {"model_id": model, "label": label, "custom": True, "authority": PATCH_ID}
 
     @app.delete("/api/admin/text-models/custom/{model_id}", dependencies=guard)
@@ -342,7 +342,11 @@ def install_worker_text_model_management_v146_patch(app: FastAPI) -> FastAPI:
         if minimum_model == model:
             raise HTTPException(409, "Select another default model before deleting the current default")
         label = custom_models.pop(model)
-        await record({"event": "admin-delete-custom-model", "model_id": model, "label": label})
+        try:
+            await record({"event": "admin-delete-custom-model", "model_id": model, "label": label})
+        except Exception:
+            custom_models[model] = label
+            raise
         return {"model_id": model, "deleted": True, "authority": PATCH_ID}
 
     @app.get(ASSET_PATH, include_in_schema=False)
