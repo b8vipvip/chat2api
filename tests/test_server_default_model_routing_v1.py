@@ -59,6 +59,10 @@ class Registry:
                     "capabilities": ["text"], "clients": [client_id],
                     "validated": False, "source": "worker-picker-observed-unverified",
                 })
+        rows.append({
+            "id": "stale-static-model", "object": "model", "created": 0,
+            "owned_by": "chat2api", "capabilities": ["text"], "clients": [],
+        })
         return rows
 
     async def touch(self, client_id, metadata=None, *, websocket=None):
