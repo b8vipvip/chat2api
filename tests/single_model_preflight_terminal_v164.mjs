@@ -73,7 +73,7 @@ const reasoningDiagnostics=eventLog.filter(event=>event.type==="chat.diagnostics
 assert.equal(reasoningDiagnostics.length,1,
   "the reasoning-control diagnostic remains unique even when routing emits visibility diagnostics");
 assert.equal(reasoningDiagnostics[0].diagnostics.model_selection_confirmation_method, null);
-assert.equal(reasoningDiagnostics[0].diagnostics.model_selection_strategy, "server-default-no-ui");
+assert.equal(submitted[0].options.model_selection_strategy, "server-default-no-ui");
 assert.equal(pickerCalls, 0, "real requests never inspect or select the model picker");
 const beforeExtraHigh = eventLog.length;
 await ctx.handleServerMessage({
