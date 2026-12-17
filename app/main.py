@@ -3817,7 +3817,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # opens the ChatGPT model menu for an individual request.
             effective_model = configured
             with model_target_context(
-                configured, needs_multimodal=bool(attachments),
+                "default", needs_multimodal=bool(attachments),
                 web_chat_request=bool(
                     request.url.path == "/api/user/chat/completions"
                     or request.scope.get("chat2api_mode1_web_chat") is True
