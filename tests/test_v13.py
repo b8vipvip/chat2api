@@ -117,7 +117,7 @@ def test_removed_browser_aliases_are_rejected_before_routing(tmp_path: Path) -> 
         assert page_default.status_code == 503
 
 
-def test_chat_completions_sends_canonical_model_and_reasoning_to_extension(tmp_path: Path) -> None:
+def test_chat_completions_dispatches_managed_default_without_reasoning_override(tmp_path: Path) -> None:
     with TestClient(app_v13(tmp_path, managed_default=True)) as client:
         client_id, token = pair_extension(client)
         with client.websocket_connect(f"/ws/extensions/{client_id}?token={token}") as websocket:
@@ -143,8 +143,9 @@ def test_chat_completions_sends_canonical_model_and_reasoning_to_extension(tmp_p
                 assert message["options"]["server_default_model"] == "gpt-6-sol"
                 assert message["options"]["model_authority"]["transport_model"] == "gpt-6-sol-wm"
                 assert message["type"] == "chat.request"
-                assert message["options"]["reasoning_level"] == "high"
-                assert message["options"]["reasoning_effort"] == "high"
+                assert "reasoning_level" not in message["options"]
+                assert "reasoning_effort" not in message["options"]
+                assert "reasoning" not in message["options"]
                 response = future.result(timeout=5)
         assert response.status_code == 200
         assert response.json()["model"] == "gpt-5.5"
@@ -207,7 +208,7 @@ def test_omitted_reasoning_preserves_current_page_strength(tmp_path: Path) -> No
                 assert future.result(timeout=5).status_code == 200
 
 
-def test_responses_nonstream_maps_input_and_reasoning(tmp_path: Path) -> None:
+def test_responses_nonstream_preserves_reasoning_compatibility_without_worker_override(tmp_path: Path) -> None:
     with TestClient(app_v13(tmp_path, managed_default=True)) as client:
         client_id, token = pair_extension(client)
         with client.websocket_connect(f"/ws/extensions/{client_id}?token={token}") as websocket:
@@ -233,7 +234,9 @@ def test_responses_nonstream_maps_input_and_reasoning(tmp_path: Path) -> None:
                 assert message["options"]["server_default_model"] == "gpt-6-sol"
                 assert message["options"]["model_authority"]["transport_model"] == "gpt-6-sol-wm"
                 assert message["type"] == "chat.request"
-                assert message["options"]["reasoning_level"] == "medium"
+                assert "reasoning_level" not in message["options"]
+                assert "reasoning_effort" not in message["options"]
+                assert "reasoning" not in message["options"]
                 response = future.result(timeout=5)
         assert response.status_code == 200
         body = response.json()
@@ -241,6 +244,7 @@ def test_responses_nonstream_maps_input_and_reasoning(tmp_path: Path) -> None:
         assert body["status"] == "completed"
         assert body["output_text"] == "responses-ok"
         assert body["output"][0]["content"][0]["text"] == "responses-ok"
+        # Legacy API compatibility reports the parsed request, not an observed Worker setting.
         assert body["reasoning"]["effort"] == "medium"
 
 
@@ -265,7 +269,9 @@ def test_legacy_completions_nonstream_compatibility(tmp_path: Path) -> None:
                 assert message["options"]["server_requested_model"] == "gpt-5.5"
                 assert message["options"]["server_default_model"] == "gpt-6-sol"
                 assert message["options"]["model_authority"]["transport_model"] == "gpt-6-sol-wm"
-                assert message["options"]["reasoning_level"] == "instant"
+                assert "reasoning_level" not in message["options"]
+                assert "reasoning_effort" not in message["options"]
+                assert "reasoning" not in message["options"]
                 response = future.result(timeout=5)
         assert response.status_code == 200
         body = response.json()
