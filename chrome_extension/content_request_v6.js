@@ -2444,11 +2444,11 @@
     if (status !== 403 || !submitAt || responseAt < submitAt || !streamId) return null;
     active.composerFailureCode = "upstream_http_403";
     active.upstreamHttpFailureEvidence = {
-      status,
-      stream_id: streamId,
-      response_at: responseAt,
-      submit_at: submitAt,
-      request_scoped: true,
+      upstream_http_status: status,
+      upstream_http_stream_id: streamId,
+      upstream_http_response_at: responseAt,
+      upstream_http_submit_at: submitAt,
+      upstream_http_request_scoped: true,
     };
     const error = new Error("ChatGPT upstream rejected this request with HTTP 403");
     error.diagnostics = active.upstreamHttpFailureEvidence;
