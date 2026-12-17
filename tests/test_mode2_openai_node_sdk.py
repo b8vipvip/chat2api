@@ -112,6 +112,7 @@ def test_official_node_sdk_uses_real_mode2_routes_and_worker_dispatch(tmp_path: 
         assert commands[4]["options"]["response_protocol"] == "responses-v108"
         assert commands[5]["options"]["model"] == "default"
         assert commands[5]["options"]["server_default_model"] == "gpt-5.6-sol"
+        assert commands[5]["options"]["model_authority"]["routed_model"] == "gpt-5.6-sol"
         assert app.state.broker.requests == {}
     finally:
         server.should_exit = True
