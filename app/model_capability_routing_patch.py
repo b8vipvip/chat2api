@@ -316,16 +316,20 @@ def install_model_capability_routing_patch(app: FastAPI) -> FastAPI:
     def resolve_unpinned_default() -> str:
         """Resolve a page-default Worker without API-Key affinity."""
         routing_context = getattr(registry, "routing_key_context", None)
-        if routing_context is None or not callable(getattr(routing_context, "set", None)):
-            return base_resolve_client(None)
+        resolver = getattr(registry, "resolve_client", None)
         try:
-            token = routing_context.set(None)
+            token = routing_context.set(None) if callable(getattr(routing_context, "set", None)) else None
         except Exception:
-            return base_resolve_client(None)
+            token = None
         try:
+            # Preserve late-bound resolver instrumentation and test adapters,
+            # while avoiding recursion through our own wrapper.
+            if callable(resolver) and resolver is not resolve_client_with_model_capability:
+                return resolver(None)
             return base_resolve_client(None)
         finally:
-            routing_context.reset(token)
+            if token is not None:
+                routing_context.reset(token)
 
     def resolve_client_with_model_capability(requested: str | None) -> str:
         target = _MODEL_CONTEXT.get() or v13_patch._target_context.get() or {}
@@ -336,7 +340,30 @@ def install_model_capability_routing_patch(app: FastAPI) -> FastAPI:
         if web_chat_request:
             requested = None
         if not _is_dynamic_text_model(model):
-            return resolve_unpinned_default() if web_chat_request else base_resolve_client(requested)
+            if not web_chat_request:
+                return base_resolve_client(requested)
+            # Web Chat has no device affinity. Prefer a physically idle,
+            # ChatGPT-ready Worker instead of letting the random default
+            # resolver select a Worker already leased by another request.
+            broker = getattr(app.state, "broker", None)
+            broker_leases = getattr(broker, "client_requests", {})
+            busy = set(getattr(registry, "busy_clients", set()) or set())
+            if isinstance(broker_leases, dict):
+                busy.update(str(client_id) for client_id in broker_leases)
+            online = list(registry.online_client_ids())
+            ready = [
+                client_id for client_id in online
+                if client_id not in busy and registry.chatgpt_routing_ready(client_id)
+            ]
+            remaining = getattr(registry, "rate_limit_remaining_seconds", None)
+            if callable(remaining):
+                ready = [
+                    client_id for client_id in ready
+                    if max(0.0, float(remaining(client_id) or 0)) <= 0
+                ]
+            if ready:
+                return secrets.choice(ready)
+            return resolve_unpinned_default()
         if requested:
             selected = base_resolve_client(requested)
             if not _compatible(registry, selected, model):
