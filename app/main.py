@@ -4052,6 +4052,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "model": "default",
             "server_requested_model": body.model,
             "server_default_model": effective_model,
+            "model_authority": {
+                "requested_model": body.model,
+                "routed_model": effective_model,
+                "transport_model": effective_model,
+                "source": "server-model-management-default",
+            },
             "reasoning_effort": "default",
             "probe_policy": state.probe_policy,
             "_chat2api_server_routing_model": "default",
