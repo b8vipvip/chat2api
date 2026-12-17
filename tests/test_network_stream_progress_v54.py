@@ -75,3 +75,18 @@ def test_linux_worker_bundle_actually_packages_generation_probe() -> None:
 def test_main_world_v55_keeps_complete_answer_when_citation_candidate_regresses_in_vm() -> None:
     source=read("chrome_extension/network_stream_main_v55.js")
     assert "bestText" in source or "candidate" in source
+
+
+
+def test_request_v6_preserves_request_scoped_upstream_403_instead_of_send_unconfirmed() -> None:
+    network = read("chrome_extension/content_network_stream_recovery_v55.js")
+    request = read("chrome_extension/content_request_v6.js")
+    broker = read("app/broker.py")
+    assert "active.networkUpstreamResponseStatus = status" in network
+    assert "active.networkUpstreamResponseId = row.streamId" in network
+    assert "requestScopedUpstreamHttpFailure(active)" in request
+    assert 'active.composerFailureCode = "upstream_http_403"' in request
+    assert "upstream_http_request_scoped" in request
+    assert '"upstream_http_403"' in broker
+    assert '"upstream_http_status"' in broker
+    assert '"upstream_http_stream_id"' in broker
