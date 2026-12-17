@@ -889,6 +889,22 @@ const interactiveContext = {
 vm.runInNewContext(interactiveRendererSource,interactiveContext);
 const interactiveRenderer=interactiveWindow.Chat2APINativeRendererV1;
 
+// Code-card toolbar actions and the preformatted body must collapse into one
+// native code card rather than rendering an outer shell plus a second inner card.
+const codeCardSnapshot = {
+  version:1,revision:41,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[
+    {tag:"span",text:"SQL"},
+    {tag:"button",interaction_id:"nc_41_1",control:{kind:"action",label:"自动换行",disabled:false}},
+    {tag:"button",control:{kind:"copy",label:"复制代码",text:"SELECT 1;"}},
+    {tag:"pre",children:[{tag:"code",text:"SELECT 1;"}]},
+  ]},
+};
+assert.equal(interactiveRenderer.validateSnapshot(codeCardSnapshot),true);
+const codeCardHost=new FakeElement("host");
+assert.equal(interactiveRenderer.renderNativeSnapshot(codeCardHost,codeCardSnapshot,[],async()=>({ok:true})),true);
+assert.equal(findAll(codeCardHost,node=>String(node.className||"").split(/\s+/).includes("native-code-block")).length,1);
+assert.equal(findAll(codeCardHost,node=>node.tagName==="pre").length,1);
 // Preserve native form semantics: clicking option text inside a label must
 // activate its nested radio input, and fieldset/legend keep the quiz card boundary.
 const quizCard = {
