@@ -400,6 +400,10 @@ def _worker_dispatch_options(
 async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], principal: ApiPrincipal, prompt: str, native_tools: list[str], *, request_id_override: str | None = None, attachments: list[dict[str, object]] | None = None):
     registry = app.state.registry
     broker = app.state.broker
+    # Lightweight registries used by embedded/test apps may not expose the
+    # production busy-client set. Keep the dispatch contract consistent.
+    if not hasattr(registry, "busy_clients"):
+        registry.busy_clients = set()
     requested = str(body.get("client_id") or request.headers.get("x-chat2api-client") or "").strip() or None
     raw_id = str(request_id_override or request.headers.get("x-chat2api-request-id") or "").strip()
     request_id = raw_id if re.fullmatch(r"[A-Za-z0-9_-]{6,120}", raw_id) else "resp_req_" + uuid.uuid4().hex
@@ -440,7 +444,7 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
 
     try:
         with model_target_context(
-            "default",
+            configured,
             needs_multimodal=bool(attachments) or needs_multimodal(body),
             web_chat_request=bool(
                 request.scope.get("chat2api_mode1_web_chat") is True
