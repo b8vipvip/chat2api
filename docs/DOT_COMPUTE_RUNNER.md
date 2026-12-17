@@ -143,7 +143,7 @@ assuming cleanup succeeded.
 
 ## 7. Persistence and recovery boundary
 
-With rootfs mode enabled, the desktop HOME/workspace is stored below
+With rootfs mode enabled, the encrypted rootfs snapshot persists the desktop HOME/workspace below
 `/home/dot/workspace` in the task container's writable layer. Docker commit
 captures the complete writable rootfs layer (system and user-space changes)
 while excluding mounted tmpfs paths. The runner exports the committed image
