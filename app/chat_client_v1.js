@@ -2818,9 +2818,13 @@
 
   function selectedReplyMessages(messages) {
     const groups=replyVariantGroups(messages);
-    return messages.filter(row=>(!groups.has(row.id)||groups.get(row.id).selected.id===row.id)
-      && (row.role!=="assistant" || (!row.pending
-        && !["error","cancelled","stalled"].includes(row.recoveryStatus))));
+    return messages.filter(row=>{
+      const group=groups.get(row.id);
+      if(group&&group.selected.id!==row.id)return false;
+      return row.role!=="assistant" ||
+        ((!row.pending||group?.selected.id===row.id)
+          && !["error","cancelled","stalled"].includes(row.recoveryStatus));
+    });
   }
 
   function retryUserForMessage(conversation,message) {
