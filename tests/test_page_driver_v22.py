@@ -123,28 +123,25 @@ def test_reasoning_controller_attaches_driver_diagnostics_without_replacing_writ
     assert "verification: classified.verification" in source
 
 
-def test_model_router_propagates_v145_model_and_reasoning_diagnostics():
+def test_model_router_uses_server_default_without_picker_or_reasoning_ui():
     source = read(EXT / "model_routing_v2.js")
+    handler = source[source.index("handleServerMessage = async function handleDynamicModelRouting"):]
     for token in (
-        "prepareReasoning",
-        "reasoningDiagnostics",
-        "reasoning_selection",
-        "model_library_revision",
-        "model_library_authority",
-        "model_selection_validated",
-        "model_selection_current",
+        'model_selection_strategy: "server-default-no-ui"',
+        "server_default_model",
+        "model_library_authority: \"server-default-no-ui\"",
         "logical_requested_model",
-        "effective_model",
+        "model_selection_validated: false",
         'type: "chat.diagnostics"',
         "failure.routingDiagnostics = diagnostics;",
         "failure.code = diagnostics.error_code",
-        'error_stage: error?.stage || "worker-model-library-routing"',
     ):
-        assert token in source
-    assert "__CHAT2API_MODEL_SWITCH_V149__" in source
-    assert "authority.safeSelect(tabId, model)" in source
-    assert "Requested model was not discovered on this Worker" in source
-    assert "Worker has no manually discovered text models" in source
+        assert token in handler
+    assert "preflightRequest(tab.id, message)" in handler
+    assert "prepareAttachments(tab.id, message.attachments || [])" in handler
+    assert "selectValidatedModel" not in handler
+    assert "prepareReasoning" not in handler
+    assert "safeConfirmBeforeRequest" not in handler
 
 
 def test_page_driver_vm_contract_executes_and_is_required_by_ci():
