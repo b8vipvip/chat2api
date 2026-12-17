@@ -292,6 +292,8 @@ def install_worker_text_model_management_v146_patch(app: FastAPI) -> FastAPI:
         model = normalize_concrete_model_id(model_id)
         if not model or model in TEXT_SPECIAL_IDS:
             raise HTTPException(400, "Only concrete text models may be managed")
+        if not body.enabled and model == minimum_model:
+            raise HTTPException(409, "Choose another default model before disabling the current default")
         if body.enabled:
             disabled.discard(model)
         else:
