@@ -434,7 +434,7 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
 
     try:
         with model_target_context(
-            configured,
+            "default",
             needs_multimodal=bool(attachments) or needs_multimodal(body),
             web_chat_request=bool(
                 request.scope.get("chat2api_mode1_web_chat") is True
