@@ -238,12 +238,17 @@ def install_manual_worker_text_model_tasks_v147_patch(app: FastAPI) -> FastAPI:
         # Model Management (fresh Worker discovery or administrator custom IDs).
         catalog = {model_id: row for model_id, row in catalog.items() if model_id in managed_rows}
         for model_id, managed in managed_rows.items():
-            if model_id not in catalog and managed.get("custom") is True:
+            if model_id not in catalog and (
+                managed.get("custom") is True
+                or managed.get("observed_by") or managed.get("verified_by")
+            ):
                 catalog[model_id] = {
                     "id": model_id, "object": "model", "created": 0,
                     "owned_by": "chat2api", "label": managed.get("label") or model_id,
-                    "capabilities": ["text"], "clients": [], "validated": False,
-                    "source": "admin-custom-model",
+                    "capabilities": ["text"],
+                    "clients": list(managed.get("observed_by") or managed.get("verified_by") or []),
+                    "validated": bool(managed.get("verified_by")),
+                    "source": "admin-custom-model" if managed.get("custom") is True else "worker-model-management",
                 }
         for entry in catalog.values():
             entry["capability_evidence"] = project_capabilities(
