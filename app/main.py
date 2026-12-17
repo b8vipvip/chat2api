@@ -4082,6 +4082,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         def worker_dispatch_model_context():
             return model_target_context(
                 effective_model, needs_multimodal=bool(attachments),
+                requested_model=body.model, server_default_mapping=True,
                 web_chat_request=bool(
                     request.url.path == "/api/user/chat/completions"
                     or request.scope.get("chat2api_mode1_web_chat") is True

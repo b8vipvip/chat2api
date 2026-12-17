@@ -190,3 +190,77 @@ def test_main_world_fetch_rewrite_uses_server_authority_transport_not_external_a
     assert "model_authority" in router
     assert "await selectValidatedModel(tab.id, requestedModel)" not in router
 
+
+
+def test_final_worker_send_preserves_server_default_authority_across_concurrent_requests(monkeypatch):
+    import asyncio
+    from app import model_observability_v144_patch as observability
+    from app.model_capability_routing_patch import model_target_context
+    from app.v13_patch import _server_routing_model
+
+    sent = {}
+    rows = []
+
+    class Registry:
+        # The historical Free mapping must not override the configured route.
+        def is_free_default_route(self, client_id, model):
+            return True
+
+        async def send(self, client_id, message):
+            await asyncio.sleep(0)
+            sent[message["request_id"]] = message
+
+    async def publish(request_id, event):
+        return True
+
+    async def release(request_id):
+        pass
+
+    async def upsert(row):
+        rows.append(row)
+
+    app = FastAPI()
+    app.state.registry = Registry()
+    app.state.broker = SimpleNamespace(publish=publish, release=release, requests={})
+    app.state.telemetry = SimpleNamespace(upsert=upsert)
+    monkeypatch.setattr(observability, "install_worker_model_library_v145_patch", lambda app: app)
+    monkeypatch.setattr(observability, "_patch_admin_html", lambda: None)
+    observability.install_model_observability_v144_patch(app)
+
+    async def run():
+        async def send_one(request_id, alias, routed):
+            with model_target_context(routed, requested_model=alias, server_default_mapping=True) as target:
+                await asyncio.sleep(0)
+                options = {"model": "default", "_chat2api_server_routing_model": "default"}
+                assert _server_routing_model(target, dict(options)) == "default"
+                await app.state.registry.send("worker", {
+                    "type": "chat.request", "request_id": request_id, "options": options,
+                })
+        await asyncio.gather(
+            send_one("req_a", "vendor-a", "gpt-6-sol"),
+            send_one("req_b", "vendor-b", "gpt-6-luna"),
+        )
+        await asyncio.gather(*app.state.model_observability_v144_projection_tasks.values())
+        for request_id in ("req_a", "req_b"):
+            await app.state.broker.release(request_id)
+        assert not app.state.model_authorities_v144
+
+    asyncio.run(run())
+    for request_id, alias, routed, wire in (
+        ("req_a", "vendor-a", "gpt-6-sol", "gpt-6-sol-wm"),
+        ("req_b", "vendor-b", "gpt-6-luna", "gpt-6-luna-wm"),
+    ):
+        options = sent[request_id]["options"]
+        assert options["model"] == "default"
+        assert options["free_default_route"] is False
+        authority = options["model_authority"]
+        assert authority["requested_model"] == alias
+        assert authority["routed_model"] == routed
+        assert authority["transport_model"] == wire
+        assert authority["strict"] is True
+        assert authority["default_page_route"] is False
+    by_id = {row["request_id"]: row for row in rows}
+    assert by_id["req_a"]["requested_model"] == "vendor-a"
+    assert by_id["req_b"]["requested_model"] == "vendor-b"
+    assert by_id["req_a"]["served_model"] is None
+    assert by_id["req_b"]["served_model"] is None

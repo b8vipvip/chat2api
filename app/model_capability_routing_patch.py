@@ -27,13 +27,18 @@ _MODEL_CONTEXT: ContextVar[dict[str, Any] | None] = ContextVar(
 @contextmanager
 def model_target_context(
     model: str, *, needs_multimodal: bool = False, web_chat_request: bool = False,
+    requested_model: str | None = None, server_default_mapping: bool = False,
 ):
-    """Expose the actual requested model and Web Chat routing policy to dispatch."""
+    """Expose the server-owned routed model and request-scoped routing policy."""
     target = {
         "model": str(model or "").strip().lower(),
         "needs_multimodal": bool(needs_multimodal),
         "web_chat_request": bool(web_chat_request),
     }
+    if requested_model is not None:
+        target["requested_model"] = str(requested_model)
+    if server_default_mapping:
+        target["server_default_mapping"] = True
     local_token = _MODEL_CONTEXT.set(target)
     historical_token = v13_patch._target_context.set(target)
     try:
