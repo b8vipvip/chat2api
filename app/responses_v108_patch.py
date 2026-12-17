@@ -375,16 +375,18 @@ def _worker_dispatch_options(
 ) -> dict[str, Any]:
     """Carry server-authorized model fallback through the v13 Worker send boundary."""
     options: dict[str, Any] = {
-        "auto_switch_text": True,
+        "auto_switch_text": False,
         "timeout_seconds": timeout,
-        "model": effective_model,
+        "model": "default",
+        "server_requested_model": requested_model,
+        "server_default_model": effective_model,
+        "reasoning_effort": "default",
         "response_protocol": "responses-v108",
         "native_tools": native_tools,
+        # Server-owned execution instruction; never accept this marker from
+        # an external caller.
+        "_chat2api_server_routing_model": "default",
     }
-    if effective_model != requested_model:
-        # v13's send wrapper must not restore the original request model from
-        # context after Responses has already selected a compatible page default.
-        options["_chat2api_server_routing_model"] = effective_model
     return options
 
 
@@ -398,32 +400,35 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
     requested_model = str(body.get("model") or "gpt-5.6-sol")
     effective_model = requested_model
     registry.set_routing_key(principal.key_id)
-    from .external_page_default_v1 import select_external_text_worker
+    from .model_capability_routing_patch import model_target_context
+    from .model_catalog import normalize_concrete_model_id
+
+    management_snapshot = getattr(app.state, "worker_text_model_management_v146_snapshot", None)
+    snapshot = management_snapshot() if callable(management_snapshot) else {}
+    configured = normalize_concrete_model_id(
+        snapshot.get("default_model") or snapshot.get("legacy_minimum_model")
+    ) if isinstance(snapshot, dict) else None
+    enabled = any(
+        isinstance(row, dict) and row.get("id") == configured and row.get("enabled") is True
+        and row.get("custom") is not True
+        for row in (snapshot.get("data") or [])
+    ) if configured else False
+    if not configured or not enabled:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "default_model_not_configured",
+                "message": "No enabled discovered Worker model is configured as the server default in Model Management.",
+            },
+        )
 
     async def resolve_worker():
         return registry.resolve_client(requested)
 
     try:
-        client_id, effective_model = await select_external_text_worker(
-            lambda: resolve_worker(),
-            path=str(request.scope.get("path") or "/v1/responses"),
-            model=requested_model,
-            pinned=bool(requested),
-            internal=bool(
-                internal_repair
-                or request.scope.get("chat2api_mode1_web_chat") is True
-                or request.scope.get("chat2api_plugin_execution") is True
-            ),
-            allow_internal_fallback=bool(
-                not internal_repair
-                and (
-                    request.scope.get("chat2api_mode1_web_chat") is True
-                    or request.scope.get("chat2api_plugin_execution") is True
-                )
-            ),
-            snapshot=getattr(app.state, "worker_text_model_management_v146_snapshot", None),
-            needs_multimodal=bool(attachments) or needs_multimodal(body),
-        )
+        with model_target_context(configured, needs_multimodal=bool(attachments) or needs_multimodal(body)):
+            client_id = await resolve_worker()
+        effective_model = configured
     except (KeyError, ConnectionError) as error:
         raise HTTPException(
             status_code=503,
@@ -634,13 +639,14 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
             await asyncio.to_thread(
                 authorize_wallet_dispatch, app, request_id, principal,
             )
-        await app.state.chat_request_service.dispatch(
-            client_id,
-            request_id=request_id,
-            prompt=prompt,
-            attachments=scoped_attachments,
-            options=_worker_dispatch_options(requested_model, effective_model, timeout, native_tools),
-        )
+        with model_target_context(effective_model, needs_multimodal=bool(scoped_attachments) or needs_multimodal(body)):
+            await app.state.chat_request_service.dispatch(
+                client_id,
+                request_id=request_id,
+                prompt=prompt,
+                attachments=scoped_attachments,
+                options=_worker_dispatch_options(requested_model, effective_model, timeout, native_tools),
+            )
     except Exception as error:
         registry.busy_clients.discard(client_id)
         # A failed socket send is terminal for this dispatch attempt. Mark the
