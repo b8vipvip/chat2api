@@ -559,6 +559,7 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
             "native_chunk_complete",
             "network_unverified_page_working",
             "network_unverified_generation_control",
+            "upstream_http_request_scoped",
         )
         for key in boolean_keys:
             if isinstance(raw_diagnostics.get(key), bool):
