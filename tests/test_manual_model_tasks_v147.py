@@ -8,6 +8,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.testclient import TestClient
 
 from app.worker_model_tasks_v147_patch import install_manual_worker_text_model_tasks_v147_patch
+from app.worker_model_library_v145_patch import install_worker_model_library_v145_patch
 
 
 class Registry:
@@ -65,6 +66,7 @@ def setup(tmp_path):
     def overview():
         return {"ok": True}
 
+    install_worker_model_library_v145_patch(app)
     install_manual_worker_text_model_tasks_v147_patch(app)
     return app, registry, TestClient(app)
 
