@@ -2029,6 +2029,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         if cooling <= 0:
                             eligible.append(client_id)
                     busy = set(getattr(broker, "client_requests", {}).keys())
+                    busy.update(getattr(registry, "busy_clients", set()) or set())
                     available = [client_id for client_id in eligible if client_id not in busy]
                     if available:
                         # Web Chat has no sticky Worker route. Prefer any ready
@@ -2045,7 +2046,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     raise
                 except Exception as availability_error:
                     raise ConnectionError("Worker availability could not be determined") from availability_error
-                # Preserve the Registry's precise offline/readiness/rate-limit reason.
+                # Preserve the Registry's precise offline/readiness/rate-limit
+                # reason without resurrecting a stale API-key Worker affinity.
+                routing_context = registry.routing_key_context
+                token = routing_context.set(None)
+                try:
+                    return registry.resolve_client(None)
+                finally:
+                    routing_context.reset(token)
             return registry.resolve_client(requested)
         except KeyError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error

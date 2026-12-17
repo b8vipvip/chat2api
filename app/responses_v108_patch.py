@@ -462,15 +462,14 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
             },
             headers={"Retry-After": "2"},
         ) from error
-    model_route_fallback = None
-    if effective_model != requested_model:
-        model_route_fallback = {
-            "reason": "model_not_available",
-            "requested_model": requested_model,
-            "routing_model": effective_model,
-            "fallback_source": "server_model_management" if effective_model != "default" else "worker_page_default",
-            "served_model_verified": False,
-        }
+    # Alias mapping is the normal routing contract, not an unavailable-model fallback.
+    model_route_mapping = {
+        "reason": "server_default_model_mapping",
+        "requested_model": requested_model,
+        "routing_model": effective_model,
+        "worker_picker_selection": "skipped",
+        "served_model_verified": False,
+    }
     if not internal_repair and app.state.telemetry.get(request_id):
         raise HTTPException(
             status_code=409,
@@ -560,8 +559,7 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
             attempts.append(request_id)
         trace["worker_client_id"] = client_id
         trace["routing_model"] = effective_model
-        if model_route_fallback:
-            trace["model_route_fallback"] = model_route_fallback
+        trace["model_route_mapping"] = model_route_mapping
     timeout = max(5, min(int(body.get("timeout") or app.state.settings.request_timeout_seconds), 3600))
     # A bounded tool-bridge correction is an internal browser attempt, not a
     # second billable Responses HTTP request. Initialize its own complete
@@ -620,7 +618,7 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
                 "timings": state.timings(),
                 "diagnostics": {
                     "responses_v108_dispatch": True,
-                    **({"model_route_fallback": model_route_fallback} if model_route_fallback else {}),
+                    "model_route_mapping": model_route_mapping,
                 },
                 "error": None,
             }, create_only=True)
@@ -651,8 +649,8 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
             release_wallet_admission_hold("request_admission_telemetry_persistence_failed")
             await broker.release(request_id)
             raise
-    if model_route_fallback and isinstance(getattr(state, "diagnostics", None), dict):
-        state.diagnostics["model_route_fallback"] = model_route_fallback
+    if isinstance(getattr(state, "diagnostics", None), dict):
+        state.diagnostics["model_route_mapping"] = model_route_mapping
     registry.busy_clients.add(client_id)
     try:
         # The trusted internal tool-protocol repair is part of the parent

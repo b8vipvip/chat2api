@@ -320,6 +320,15 @@ def test_responses_dispatch_maps_every_external_model_to_the_configured_default(
     assert telemetry_rows[0]["requested_model"] == "gpt-5.6-sol"
     assert "model_route_fallback" not in telemetry_rows[0]["diagnostics"]
     assert "model_route_fallback" not in state.diagnostics
+    expected_mapping = {
+        "reason": "server_default_model_mapping",
+        "requested_model": "gpt-5.6-sol",
+        "routing_model": "gpt-6-luna",
+        "worker_picker_selection": "skipped",
+        "served_model_verified": False,
+    }
+    assert telemetry_rows[0]["diagnostics"]["model_route_mapping"] == expected_mapping
+    assert state.diagnostics["model_route_mapping"] == expected_mapping
 
 
 def test_responses_dispatch_does_not_fallback_for_a_pinned_worker():
