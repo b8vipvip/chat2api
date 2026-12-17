@@ -237,53 +237,20 @@
   handleServerMessage = async function handleDynamicModelRouting(message) {
     if (message?.type !== "chat.request") return baseHandleServerMessage(message);
     const routingStarted = Date.now();
-    let requestedModel = String(
+    const requestedModel = String(
       message.options?.server_requested_model || message.options?.requested_model ||
       message.model || message.options?.model || "default"
     ).trim().slice(0, 128) || "default";
-    // Request execution is always server-default/page-default. The public
-    // model ID is metadata only; the Worker must not inspect or switch the
-    // ChatGPT model picker or reasoning controls for a real generation.
-    let requestedReasoning = "";
     try {
-      const defaultModelRequested = true;
-      const freeDefaultCompat = false;
       const tab = await resolveTargetTab();
       const tabReadyMs = Date.now() - routingStarted;
       await ensureContent(tab.id);
-      if(freeDefaultCompat && !await freeDefaultComposerEligible(tab)) {
-        const error=new Error("Server Free-default route lacks live Free no-picker evidence on the assigned tab");
-        error.code="worker_free_default_evidence_unready";
-        error.stage="worker-free-default-account-verification";
-        throw error;
-      }
+
+      // The server has already mapped every external model alias to its
+      // configured default. Worker execution deliberately performs no model
+      // picker or reasoning-control inspection or mutation.
       const preflightDiagnostics = await preflightRequest(tab.id, message);
-      // A Free composer may have no model picker. Do not request an impossible
-      // picker selection, and do not record the default as a verified served model.
-      const selected = { current_model: null, model: null };
-      const reasoningDiagnostics = await prepareReasoning(tab.id, requestedReasoning);
-      const effectiveReasoning = reasoningDiagnostics.fallback_to_page_default ? null : requestedReasoning;
       const attachmentDiagnostics = await prepareAttachments(tab.id, message.attachments || []);
-      let preSendModelProof=null;
-      if (!defaultModelRequested && !freeDefaultCompat) {
-        const authority=globalThis.__CHAT2API_MODEL_SWITCH_V149__;
-        if (typeof authority?.safeConfirmBeforeRequest!=="function") {
-          const error=new Error("Live model pre-send inspector is unavailable");
-          error.code="model_pre_send_inspector_unavailable";
-          error.stage="verify-model-before-request";
-          throw error;
-        }
-        const inspected=await authority.safeConfirmBeforeRequest(tab.id,requestedModel);
-        if (!inspected?.ok || inspected?.data?.confirmed!==true) {
-          const error=new Error(inspected?.error ||
-            "ChatGPT model changed or became unverified before request submission");
-          error.code=String(inspected?.code||"model_pre_send_selection_changed");
-          error.stage=String(inspected?.stage||"verify-model-before-request");
-          error.model_after=inspected?.after || [];
-          throw error;
-        }
-        preSendModelProof=inspected.data;
-      }
       const diagnostics = {
         ...preflightDiagnostics,
         ...attachmentDiagnostics,
@@ -295,25 +262,20 @@
         logical_requested_reasoning: null,
         effective_model: null,
         effective_reasoning: null,
-        reasoning_default_unverified: Boolean(reasoningDiagnostics.fallback_to_page_default),
+        reasoning_default_unverified: true,
         model_selection_validated: false,
-        model_selection_proof_stage:"server-default-no-picker",
-        model_selection_confirmation_method:null,
-        model_selection_current:null,
-        reasoning_selection: reasoningDiagnostics,
+        model_selection_proof_stage: "server-default-no-picker",
+        model_selection_confirmation_method: null,
+        model_selection_current: null,
         tab_ready_ms: tabReadyMs,
         routing_ms: Date.now() - routingStarted,
         tab_id: tab.id,
       };
-      // A no-selection call must not replace trusted current-model catalog state.
-      if (!defaultModelRequested) await persistPrepared(requestedModel, effectiveReasoning, diagnostics);
       await trySendSocket({ type: "chat.diagnostics", request_id: message.request_id, diagnostics });
       const dispatchOptions = { ...(message.options || {}) };
-      if (reasoningDiagnostics.fallback_to_page_default) {
-        delete dispatchOptions.reasoning_level;
-        delete dispatchOptions.reasoning_effort;
-        delete dispatchOptions.reasoning;
-      }
+      delete dispatchOptions.reasoning_level;
+      delete dispatchOptions.reasoning_effort;
+      delete dispatchOptions.reasoning;
       const response = await chrome.tabs.sendMessage(tab.id, {
         type: "chat2api.request",
         requestId: message.request_id,
@@ -321,10 +283,6 @@
         attachments: message.attachments || [],
         options: {
           ...dispatchOptions,
-          // The browser UI has already been switched and verified above. Keep
-          // legacy content handlers from running their old static model picker;
-          // v144 MAIN-world authority still rewrites the outgoing request to the
-          // server-authoritative transport model.
           model: "chatgpt-web",
           requested_model: requestedModel,
           effective_model: null,
@@ -340,15 +298,10 @@
     } catch (error) {
       const text = String(error?.message || error);
       const diagnostics = {
-        ...(error?.routingDiagnostics || {}),
         error_code: String(error?.code || "chat_routing_failed"),
         error_message: text,
-        error_stage: error?.stage || "worker-model-library-routing",
-        reasoning_verification: error?.verification || null,
-        model_selection_evidence: Array.isArray(error?.model_evidence) ? error.model_evidence.slice(0,15) : [],
-        model_selection_after: Array.isArray(error?.model_after) ? error.model_after.slice(0,15) : [],
+        error_stage: error?.stage || "worker-server-default-routing",
         logical_requested_model: requestedModel,
-        logical_requested_reasoning: requestedReasoning || null,
         effective_model: null,
         effective_reasoning: null,
         server_default_model: String(message.options?.server_default_model || "").slice(0, 128) || null,
@@ -357,9 +310,9 @@
       };
       await chrome.storage.local.set({
         lastRequestedModel: requestedModel,
-        lastRequestedReasoning: requestedReasoning || null,
-        lastEffectiveModel: requestedModel,
-        lastEffectiveReasoning: requestedReasoning || null,
+        lastRequestedReasoning: null,
+        lastEffectiveModel: null,
+        lastEffectiveReasoning: null,
         lastModelSelectionError: text,
         lastModelDiagnostics: diagnostics,
       });
