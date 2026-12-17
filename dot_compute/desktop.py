@@ -864,13 +864,16 @@ def main():
             try:
                 request=json.loads(raw)
                 result=desktop.command(request)
-            except (ValueError,OSError):
+            except (ValueError,OSError) as error:
                 if isinstance(request,dict) and request.get("action")=="save_workspace":
-                    result={"ok":False,"status":422,"workspace_rejected":True}
+                    result={"ok":False,"status":422,"workspace_rejected":True,
+                            "error_type":type(error).__name__}
                 else:
-                    result={"ok":False,"status":502}
-            except Exception:
-                result={"ok":False,"status":502}
+                    result={"ok":False,"status":502,"error_type":type(error).__name__}
+            except Exception as error:
+                # Expose only a bounded exception class over private IPC; never
+                # serialize file paths, workspace content, tokens or raw errors.
+                result={"ok":False,"status":502,"error_type":type(error).__name__}
             print(json.dumps(result,ensure_ascii=True,separators=(",",":")),flush=True)
     finally:
         desktop.close()
