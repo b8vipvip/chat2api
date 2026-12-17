@@ -211,8 +211,9 @@ def install_manual_worker_text_model_tasks_v147_patch(app: FastAPI) -> FastAPI:
                     "label": row["label"], "capabilities": ["text"],
                     "clients": [], "validated": False, "source": "worker-picker-observed-unverified",
                 })
-                if client_id not in entry["clients"]:
-                    entry["clients"].append(client_id)
+                clients = entry.setdefault("clients", [])
+                if client_id not in clients:
+                    clients.append(client_id)
         # v147 may add selectable-but-unverified observed models. Recompute the
         # *same* evidence projection after that existing catalog merge; otherwise
         # the v145-only projection would become stale in the production
