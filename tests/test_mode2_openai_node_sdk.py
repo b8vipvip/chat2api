@@ -39,6 +39,11 @@ def test_official_node_sdk_uses_real_mode2_routes_and_worker_dispatch(tmp_path: 
     app.state.registry.model_catalog = lambda online_only=True: [{
         "id": "gpt-5.6-sol", "object": "model", "created": 0, "owned_by": "chat2api",
     }]
+    app.state.worker_text_model_management_v146_snapshot = lambda: {
+        "default_model": "gpt-5.6-sol",
+        "legacy_minimum_model": "gpt-5.6-sol",
+        "data": [{"id": "gpt-5.6-sol", "enabled": True, "custom": False}],
+    }
     app.state.registry.resolve_client = lambda requested: EXPECTED_WORKER
     commands: list[dict] = []
     image_requests: list[dict] = []
@@ -105,7 +110,8 @@ def test_official_node_sdk_uses_real_mode2_routes_and_worker_dispatch(tmp_path: 
         assert commands[2]["prompt"] == chat_prompt
         assert commands[3]["options"]["response_protocol"] == "responses-v108"
         assert commands[4]["options"]["response_protocol"] == "responses-v108"
-        assert commands[5]["options"]["model"] == "gpt-5.6-sol"
+        assert commands[5]["options"]["model"] == "default"
+        assert commands[5]["options"]["server_default_model"] == "gpt-5.6-sol"
         assert app.state.broker.requests == {}
     finally:
         server.should_exit = True
