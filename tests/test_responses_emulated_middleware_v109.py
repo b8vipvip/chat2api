@@ -228,7 +228,7 @@ def test_responses_dispatch_returns_retryable_worker_unavailable_error():
         raise AssertionError("a missing Worker must not be admitted")
 
 
-def test_responses_dispatch_retries_unavailable_external_model_through_enabled_default(monkeypatch):
+def test_responses_dispatch_maps_every_external_model_to_the_configured_default(monkeypatch):
     from app import model_capability_routing_patch as model_routing
     from app import quota_reservation_runtime_v1 as quota_runtime
     from app.model_capability_routing_patch import model_target_context
@@ -238,9 +238,6 @@ def test_responses_dispatch_retries_unavailable_external_model_through_enabled_d
     telemetry_rows = []
 
     class Registry:
-        def __init__(self):
-            self.busy_clients = set()
-
         def set_routing_key(self, _key):
             return None
 
@@ -248,18 +245,9 @@ def test_responses_dispatch_retries_unavailable_external_model_through_enabled_d
             target = model_routing._MODEL_CONTEXT.get()
             model = target["model"] if isinstance(target, dict) else None
             seen_models.append(model)
-            if model == "gpt-6-luna":
-                raise HTTPException(
-                    status_code=400,
-                    detail={
-                        "code": "model_not_available",
-                        "model": "gpt-6-luna",
-                        "worker_model_admission": [{"catalog_supports_model": False}],
-                    },
-                )
             if model == "default":
                 return "default-worker"
-            raise AssertionError("unexpected model route: " + str(model))
+            raise AssertionError("external alias reached Worker admission: " + str(model))
 
     class Telemetry:
         def get(self, _request_id):
@@ -294,9 +282,10 @@ def test_responses_dispatch_retries_unavailable_external_model_through_enabled_d
         chat_request_service=Service(),
         settings=SimpleNamespace(request_timeout_seconds=300),
         worker_text_model_management_v146_snapshot=lambda: {
-            "data": [{"id": "default", "enabled": True}],
+            "data": [{"id": "gpt-6-luna", "enabled": True, "custom": False}],
             "disabled": [],
-            "legacy_minimum_model": None,
+            "default_model": "gpt-6-luna",
+            "legacy_minimum_model": "gpt-6-luna",
         },
     ))
     async def no_quota(*_args, **_kwargs):
@@ -308,31 +297,29 @@ def test_responses_dispatch_retries_unavailable_external_model_through_enabled_d
         "type": "http",
         "method": "POST",
         "path": "/v1/responses",
-        "headers": [(b"x-chat2api-request-id", b"resp_model_fallback_01")],
+        "headers": [(b"x-chat2api-request-id", b"resp_model_default_01")],
         "query_string": b"",
         "server": ("localhost", 80),
         "scheme": "http",
     })
     principal = SimpleNamespace(key_id="managed-key", kind="managed", name="codex")
 
-    with model_target_context("gpt-6-luna"):
+    with model_target_context("gpt-5.6-sol"):
         state, request_id, client_id, _timeout = asyncio.run(_dispatch(
-            app, request, {"model": "gpt-6-luna", "stream": False},
+            app, request, {"model": "gpt-5.6-sol", "stream": False},
             principal, "explain JavaScript", [],
         ))
 
-    assert seen_models == ["gpt-6-luna", "default"]
-    assert (request_id, client_id) == ("resp_model_fallback_01", "default-worker")
+    assert seen_models == ["default"]
+    assert (request_id, client_id) == ("resp_model_default_01", "default-worker")
     assert dispatched["options"]["model"] == "default"
-    assert telemetry_rows[0]["requested_model"] == "gpt-6-luna"
-    assert telemetry_rows[0]["diagnostics"]["model_route_fallback"] == {
-        "reason": "model_not_available",
-        "requested_model": "gpt-6-luna",
-        "routing_model": "default",
-        "fallback_source": "worker_page_default",
-        "served_model_verified": False,
-    }
-    assert state.diagnostics["model_route_fallback"]["routing_model"] == "default"
+    assert dispatched["options"]["server_requested_model"] == "gpt-5.6-sol"
+    assert dispatched["options"]["server_default_model"] == "gpt-6-luna"
+    assert dispatched["options"]["model_authority"]["routed_model"] == "gpt-6-luna"
+    assert dispatched["options"]["model_authority"]["transport_model"] == "gpt-6-luna-wm"
+    assert telemetry_rows[0]["requested_model"] == "gpt-5.6-sol"
+    assert "model_route_fallback" not in telemetry_rows[0]["diagnostics"]
+    assert "model_route_fallback" not in state.diagnostics
 
 
 def test_responses_dispatch_does_not_fallback_for_a_pinned_worker():
