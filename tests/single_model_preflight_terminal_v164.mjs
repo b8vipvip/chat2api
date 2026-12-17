@@ -8,6 +8,7 @@ const dispatch = fs.readFileSync(new URL("../chrome_extension/conversation_dispa
 const eventLog = [];
 const submitted = [];
 let retireCount = 0;
+let pickerCalls = 0;
 const current = {
   models: [],
   modelObservedChoices: [{id: "gpt-5.6-sol", selectable:true}],
@@ -43,13 +44,8 @@ const ctx = {
   resolveTargetTab: async()=>({id:101,windowId:100}),
   handleServerMessage: async()=>{throw Error("Should not reach old handler")},
   __CHAT2API_MODEL_SWITCH_V149__: {
-    safeSelect: async() => ({ok:true,data:{validated:true,current_model:"gpt-5.6-sol"}}),
-    // The same read-only live-menu owner confirms that the reasoning
-    // fallback did not mutate the selected model before submitting.
-    safeConfirmBeforeRequest: async(_tabId,requested) => ({
-      ok:requested==="gpt-5.6-sol",
-      data:{confirmed:true,validation_method:"pre-send-live-menu-selected-row-v304"},
-    }),
+    safeSelect: async() => {pickerCalls++;throw Error("request path must not inspect model picker");},
+    safeConfirmBeforeRequest: async() => {pickerCalls++;throw Error("request path must not confirm model picker");},
   },
   __CHAT2API_CONVERSATION_ROUTING_V1__:{
     failRequest:async()=>{retireCount++;return true;}
@@ -76,8 +72,9 @@ const reasoningDiagnostics=eventLog.filter(event=>event.type==="chat.diagnostics
   && event.diagnostics?.reasoning_default_unverified===true);
 assert.equal(reasoningDiagnostics.length,1,
   "the reasoning-control diagnostic remains unique even when routing emits visibility diagnostics");
-assert.equal(reasoningDiagnostics[0].diagnostics.model_selection_confirmation_method,
-  "pre-send-live-menu-selected-row-v304");
+assert.equal(reasoningDiagnostics[0].diagnostics.model_selection_confirmation_method, null);
+assert.equal(reasoningDiagnostics[0].diagnostics.model_selection_strategy, "server-default-no-ui");
+assert.equal(pickerCalls, 0, "real requests never inspect or select the model picker");
 const beforeExtraHigh = eventLog.length;
 await ctx.handleServerMessage({
   type:"chat.request", request_id:"req_extra_high_must_not_downgrade",
@@ -86,9 +83,11 @@ await ctx.handleServerMessage({
 });
 const extraHighEvents = eventLog.slice(beforeExtraHigh);
 const extraHighTerminal = extraHighEvents.filter(item => item.type === "chat.error");
-assert.equal(extraHighTerminal.length, 1, "unsupported extra-high has one terminal");
-assert.equal(extraHighTerminal[0].diagnostics.error_code, "reasoning_level_unsupported");
-assert.equal(extraHighTerminal[0].diagnostics.error_stage, "worker-reasoning-control");
-assert.equal(retireCount, 1, "only unsupported extra-high retires its route exactly once");
+assert.equal(extraHighTerminal.length, 0, "reasoning strength is ignored and never blocks a request");
+assert.equal(submitted.length, 2, "both requests execute without picker or reasoning UI");
+assert.equal(submitted[1].options.reasoning_level, undefined);
+assert.equal(submitted[1].options.effective_reasoning, null);
+assert.equal(retireCount, 0, "no request route is retired because a reasoning control is absent");
+assert.equal(pickerCalls, 0);
 
-console.log("Model preparation delegates exactly one typed terminal to dispatch");
+console.log("Real requests skip model picker and reasoning UI and dispatch directly");
