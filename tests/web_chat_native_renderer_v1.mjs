@@ -14,6 +14,15 @@ class FakeElement {
       remove:name=>{this.className=String(this.className||"").split(/\s+/).filter(item=>item&&item!==name).join(" ");},
     };
   }
+  get textContent() {
+    return this.childNodes.map(child=>child?.nodeType===3
+      ? String(child.textContent || "") : String(child?.textContent || "")).join("");
+  }
+  set textContent(value) {
+    this.childNodes=[];
+    const text=String(value);
+    if(text)this.appendChild({nodeType:3,textContent:text});
+  }
   appendChild(node) { if(node && typeof node==="object"){node.remove?.();node.parentElement=this;} this.childNodes.push(node); return node; }
   append(...nodes) { for(const node of nodes)this.appendChild(node); }
   remove() { if(this.parentElement){const parent=this.parentElement;parent.childNodes=parent.childNodes.filter(child=>child!==this);this.parentElement=null;} }
