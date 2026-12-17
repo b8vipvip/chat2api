@@ -44,7 +44,7 @@ def exchange(process, command):
                 raise RuntimeError("unexpected IPC data")
             reply=json.loads(line)
             if reply.get("ok") is not True:
-                raise RuntimeError("desktop smoke operation failed: "+str(command["action"])+": "+str(reply.get("error") or reply.get("message") or reply.get("error_type") or reply.get("data") or "no error detail"))
+                raise RuntimeError("desktop smoke operation failed: "+str(command["action"])+": "+str(reply.get("error") or reply.get("message") or (str(reply.get("error_type") or "")+"@"+str(reply.get("error_stage") or "")) or reply.get("data") or "no error detail"))
             frame=base64.b64decode(reply["frame"],validate=True)
             assert frame.startswith(b"\xff\xd8") and frame.endswith(b"\xff\xd9")
             assert len(frame)<=24000
