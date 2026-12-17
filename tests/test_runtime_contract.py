@@ -718,23 +718,16 @@ def test_v302_code_fallback_cannot_create_a_second_terminal_owner():
 
 
 
-def test_v304_same_model_authority_rechecks_after_reasoning_and_before_dispatch():
-    """The final identity inspector is a read-only guard, never a second picker."""
+def test_server_default_model_routing_skips_picker_and_reasoning_ui():
     root=ROOT/"chrome_extension"
     router=(root/"model_routing_v2.js").read_text(encoding="utf-8")
-    selector=(root/"background_model_switch_v149.js").read_text(encoding="utf-8")
-    assert "safeConfirmBeforeRequest" in selector
-    assert "model_pre_send_selection_changed" in selector
-    assert "confirmBeforeRequest" in selector
-    assert router.index("await selectValidatedModel(tab.id, requestedModel)") < (
-        router.index("await prepareReasoning(tab.id, requestedReasoning)") ) < (
-        router.index("await prepareAttachments(tab.id, message.attachments") ) < (
-        router.index("authority.safeConfirmBeforeRequest(tab.id,requestedModel)") ) < (
-        router.index('type: "chat2api.request"') )
-    assert "model_selection_proof_stage:" in router
-    assert "model_selection_confirmation_method:" in router
-    assert "safeSelect(tabId, model)" in selector
-
+    assert "const defaultModelRequested = true;" in router
+    assert 'model_selection_strategy: "server-default-no-ui"' in router
+    assert "await selectValidatedModel(tab.id, requestedModel)" not in router
+    assert "safeConfirmBeforeRequest" not in router
+    assert "await prepareReasoning(tab.id, requestedReasoning)" in router
+    assert "server_default_model" in router
+    assert "model_authority" in router
 
 
 def test_v305_only_request_v6_owns_code_editor_scope_and_media_terminal():
