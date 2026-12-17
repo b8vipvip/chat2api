@@ -3787,7 +3787,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         request_id,
                     )
         from .model_capability_routing_patch import model_target_context
-        from .model_catalog import normalize_concrete_model_id
+        from .model_catalog import normalize_concrete_model_id, model_transport_id
 
         effective_model = body.model
         management_snapshot = getattr(app.state, "worker_text_model_management_v146_snapshot", None)
@@ -4055,7 +4055,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "model_authority": {
                 "requested_model": body.model,
                 "routed_model": effective_model,
-                "transport_model": effective_model,
+                "transport_model": model_transport_id(effective_model) or effective_model,
                 "source": "server-model-management-default",
             },
             "reasoning_effort": "default",
