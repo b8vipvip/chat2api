@@ -162,6 +162,7 @@
     const evidenceByModel=tasks.capability_evidence||{};
     const mapping=el("modelDefaultMappingV147");
     if(mapping){
+      const current=mapping.value;
       const choices=rows.filter(row=>row.enabled&&row.custom!==true&&row.id!=="default")
         .sort((a,b)=>a.id.localeCompare(b.id));
       const markup='<option value="">请选择已发现模型</option>'+choices.map(row=>
@@ -170,7 +171,8 @@
         mapping.innerHTML=markup;
         mapping.dataset.signature=markup;
       }
-      mapping.value=choices.some(row=>row.id===defaultModel)?defaultModel:"";
+      const selected=current&&choices.some(row=>row.id===current)?current:defaultModel;
+      mapping.value=choices.some(row=>row.id===selected)?selected:"";
     }
     const schedule=tasks.schedule||{};
     const enabled=el("modelScheduleEnabledV147");
