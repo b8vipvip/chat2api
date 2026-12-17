@@ -135,9 +135,9 @@ def test_server_default_must_be_an_enabled_discovered_model_and_is_persisted(tmp
 
     # The configured default cannot be deleted through custom-model management.
     assert client.delete("/api/admin/text-models/custom/vendor-alias", headers=auth).status_code == 200
+    assert client.patch("/api/admin/text-models/gpt-6", headers=auth, json={"enabled": False}).status_code == 409
+    assert client.patch("/api/admin/text-model-minimum", headers=auth, json={"model_id": "gpt-6.2"}).status_code == 200
     assert client.patch("/api/admin/text-models/gpt-6", headers=auth, json={"enabled": False}).status_code == 200
-    blocked = client.patch("/api/admin/text-model-minimum", headers=auth, json={"model_id": "gpt-6"})
-    assert blocked.status_code == 400
 
 
 def test_chat_and_responses_dispatch_server_default_without_worker_picker_or_reasoning(tmp_path):
