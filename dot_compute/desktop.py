@@ -783,6 +783,7 @@ class Desktop:
         if not isinstance(request,dict) or not isinstance(request.get("action"),str):
             raise ValueError("Invalid desktop request")
         action=request["action"]
+        self.last_error_stage=action
         args={k:v for k,v in request.items() if k!="action"}
         expected=args.pop("expected_frame",None)
         if expected is not None:
@@ -805,9 +806,12 @@ class Desktop:
             created=[]
             folders_were_ready=bool(getattr(self,"user_folders_ready",False))
             try:
+                self.last_error_stage="restore_workspace.import"
                 created=self.import_workspace(args["files"])
+                self.last_error_stage="restore_workspace.user_folders"
                 self.ensure_user_folders()
                 if "environment" in args:
+                    self.last_error_stage="restore_workspace.environment"
                     self.import_environment(args["environment"],preserve_existing=True)
             except BaseException as restore_error:
                 cleanup_errors=[]
@@ -867,7 +871,7 @@ def main():
             except (ValueError,OSError) as error:
                 if isinstance(request,dict) and request.get("action")=="save_workspace":
                     result={"ok":False,"status":422,"workspace_rejected":True,
-                            "error_type":type(error).__name__}
+                            "error_type":type(error).__name__,"error_stage":getattr(desktop,"last_error_stage","unknown")}
                 else:
                     result={"ok":False,"status":502,"error_type":type(error).__name__}
             except Exception as error:
