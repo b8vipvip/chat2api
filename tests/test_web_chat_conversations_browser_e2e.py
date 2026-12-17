@@ -1633,3 +1633,34 @@ def test_web_chat_composer_and_account_footer_stay_inside_resized_viewport() -> 
                     assert metrics["historyRowHeight"] >= 38, (width, height, metrics)
         finally:
             browser.close()
+
+
+def test_native_code_toolbar_actions_fit_in_a_narrow_card() -> None:
+    root = Path(__file__).resolve().parents[1]
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True, args=["--no-sandbox"])
+        try:
+            page = browser.new_page()
+            page.set_content('<div id="native-host" style="width:100px"></div>')
+            page.add_style_tag(path=str(root / "app" / "chat_client_v1.css"))
+            page.add_script_tag(path=str(root / "app" / "chat_native_renderer_v1.js"))
+            assert page.evaluate(r"""() => window.Chat2APINativeRendererV1.renderNativeSnapshot(
+              document.querySelector('#native-host'),
+              {version: 1, revision: 7, finality: 'verified-final', assets: [], files: [],
+               root: {tag: 'pre', children: [{tag: 'code', text: 'def f():\n    return 1'}]}})""")
+            card = page.locator(".native-code-block")
+            for width in (100, 360):
+                page.locator("#native-host").evaluate("(el, width) => el.style.width = width + 'px'", width)
+                assert card.evaluate("""node => {
+                  const card = node.getBoundingClientRect();
+                  const buttons = [...node.querySelectorAll('.native-code-actions button')];
+                  return buttons.length === 2 && buttons.every(button => {
+                    const rect = button.getBoundingClientRect();
+                    return rect.width > 0 && rect.left >= card.left && rect.right <= card.right;
+                  });
+                }"""), width
+            page.locator("#native-host").evaluate("el => el.style.width = '100px'")
+            page.get_by_role("button", name="自动换行").click()
+            expect(page.get_by_role("button", name="取消换行")).to_have_attribute("aria-pressed", "true")
+        finally:
+            browser.close()

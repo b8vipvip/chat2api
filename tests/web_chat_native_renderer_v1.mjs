@@ -1440,7 +1440,7 @@ const nativeCodeActions=findAll(nativeCodeToolbar,node=>node.className==="native
 assert.deepEqual(nativeCodeActions.childNodes.map(node=>node.textContent),["自动换行","复制代码"]);
 assert.equal(findTag(nativeCodeCard,"pre").className,"native-code-pre");
 assert.match(stylesheet,/native-code-toolbar\{display:flex;flex-direction:row/);
-assert.match(stylesheet,/native-code-actions\{display:flex;flex:0 0 auto;flex-direction:row/);
+assert.match(stylesheet,/native-code-actions\{display:flex;flex:0 1 auto;flex-direction:row;flex-wrap:wrap;max-width:100%/);
 assert.match(stylesheet,/native-code-pre\.native-code-wrap/);
 
 const extendedLanguageHost=new FakeElement("div");

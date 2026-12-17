@@ -151,6 +151,7 @@ async function send(chunks, close = true, onCancel = () => {}, scenario = {}) {
     replies: conversation.messages.filter(({role}) => role === "assistant").map(({content}) => content),
     locked: body.locked,
     ...(scenario.history ? {completionHistory} : {}),
+    ...(scenario.captureTerminalStatus ? {terminalStatus:conversation.messages.at(-1)?.recoveryStatus} : {}),
     ...(scenario.networkFailure || pluginScenario ? {
       pending:conversation.messages.find(row=>row.role==="assistant")?.pending,
       status:conversation.messages.find(row=>row.role==="assistant")?.recoveryStatus,
@@ -173,6 +174,35 @@ test("send uses only the selected earlier reply in the completion history", asyn
     ["user","earlier question"], ["assistant","selected answer"], ["user",[{type:"text",text:"test question"}]],
   ]);
   assert.deepEqual(result.replies, ["selected answer","unselected retry","new answer"]);
+});
+
+test("a server fallback closes delivery without claiming assistant completion", async () => {
+  const trailer = (requestId, serverGenerated = true) => "data: " + JSON.stringify({
+    choices:[{delta:{},finish_reason:"stop"}],
+    chat2api:{request_id:requestId,fallback:{kind:"worker_failed",server_generated:serverGenerated}}
+  });
+  const run = async frame => send([delta("请求中断，请重试")+"\n\n"+frame+"\n\n"+terminal+"\n\n"],
+    true,()=>{},{captureTerminalStatus:true});
+  const failed = await run(trailer("req_request_test"));
+  assert.equal(failed.terminalStatus,"error");
+  assert.deepEqual(failed.replies,["请求中断，请重试"]);
+  assert.equal((await run(trailer("req_another_test"))).terminalStatus,"completed");
+  assert.equal((await run(trailer("req_request_test",false))).terminalStatus,"completed");
+});
+
+test("failed or unfinished assistant rows are not forwarded in the next model context", async () => {
+  const history = [
+    {id:"prior-user",role:"user",content:"previous question"},
+    {id:"failed",role:"assistant",content:"请重试 · incomplete preview",recoveryStatus:"error"},
+    {id:"stalled",role:"assistant",content:"unfinished work",recoveryStatus:"stalled"},
+    {id:"cancelled",role:"assistant",content:"cancelled work",recoveryStatus:"cancelled"},
+    {id:"complete",role:"assistant",content:"verified answer",recoveryStatus:"completed"},
+  ];
+  const result = await send([delta("new answer")+"\n\n"+terminal+"\n\n"],true,()=>{},{history});
+  assert.deepEqual(result.completionHistory.map(({role,content})=>[role,content]),[
+    ["user","previous question"],["assistant","verified answer"],["user",[{type:"text",text:"test question"}]],
+  ]);
+  assert.ok(result.replies.includes("请重试 · incomplete preview"),"failed replies stay visible in local history");
 });
 
 test("provides a fallback for in-band server errors and preserves delivered content", async () => {

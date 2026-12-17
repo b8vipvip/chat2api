@@ -2818,7 +2818,9 @@
 
   function selectedReplyMessages(messages) {
     const groups=replyVariantGroups(messages);
-    return messages.filter(row=>!groups.has(row.id)||groups.get(row.id).selected.id===row.id);
+    return messages.filter(row=>(!groups.has(row.id)||groups.get(row.id).selected.id===row.id)
+      && (row.role!=="assistant" || (!row.pending
+        && !["error","cancelled","stalled"].includes(row.recoveryStatus))));
   }
 
   function retryUserForMessage(conversation,message) {
@@ -3119,7 +3121,7 @@
         nativeRendered = Boolean(nativeRenderer && typeof nativeRenderer.renderNativeSnapshot === "function" &&
           nativeSnapshot && nativeRenderer.renderNativeSnapshot(
             body,nativeSnapshot,messageReferences,
-            message.requestId
+            message.requestId && message.recoveryStatus !== "error"
               ? interaction => submitNativeInteraction(message.requestId,interaction)
               : null,
             nativePlaybackOptions(conversation,message),
@@ -3130,6 +3132,13 @@
           body.setAttribute("data-chat2api-native-render-request-id",message.requestId);
           body.setAttribute("data-chat2api-native-render-finality",nativeSnapshot.finality);
           body.setAttribute("data-chat2api-native-render-revision",String(nativeSnapshot.revision));
+          if (!message.pending && message.recoveryStatus === "error" &&
+              nativeSnapshot.finality !== "verified-final") {
+            const warning = document.createElement("div");
+            warning.className = "native-delivery-state";
+            warning.textContent = "请求中断 · 上方只有未确认完整的回复预览";
+            body.appendChild(warning);
+          }
         }
         if (!nativeRendered) {
           const renderer = window.Chat2APISafeRenderer;
@@ -7732,6 +7741,13 @@
       throw new StreamResponseError(event.error.message || "服务端返回流式错误");
     }
     const choice = Array.isArray(event?.choices) ? event.choices[0] : null;
+    // The trailing [DONE] closes HTTP delivery even when the Worker failed.
+    // Keep a same-request server fallback out of the successful-answer lane.
+    if (choice?.finish_reason === "stop" &&
+        event?.chat2api?.fallback?.server_generated === true &&
+        assistant.requestId && event.chat2api.request_id === assistant.requestId) {
+      assistant.replayTerminalStatus = "error";
+    }
     const eventCursor = choice?.delta?.chat2api_event_id
       ?? choice?.delta?.chat2api_tool?.chat2api_event_id
       ?? choice?.delta?.chat2api_references?.chat2api_event_id;
@@ -9405,11 +9421,12 @@
         reader.releaseLock();
       }
       if (done) {
-        diagnosticOutcome = "completed";
+        const terminalError = assistant.replayTerminalStatus === "error";
+        diagnosticOutcome = terminalError ? "failed" : "completed";
         assistant.pending = false;
         assistant.finishedAt=new Date().toISOString();
-        assistant.recoveryStatus = "completed";
-        if (!assistant.content.trim() && !assistant.toolEvents?.length) {
+        assistant.recoveryStatus = terminalError ? "error" : "completed";
+        if (!terminalError && !assistant.content.trim() && !assistant.toolEvents?.length) {
           // Native-only answers may finish before their snapshot arrives.
           // Retain the request-bound message so SSE/GET can hydrate its
           // images, controls or generated files instead of losing the turn.
