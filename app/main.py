@@ -3816,7 +3816,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # The Worker receives a server-authored "default" route and never
             # opens the ChatGPT model menu for an individual request.
             effective_model = configured
-            with model_target_context(configured, needs_multimodal=bool(attachments)):
+            with model_target_context(
+                configured, needs_multimodal=bool(attachments),
+                web_chat_request=bool(
+                    request.url.path == "/api/user/chat/completions"
+                    or request.scope.get("chat2api_mode1_web_chat") is True
+                    or request.scope.get("chat2api_plugin_execution") is True
+                ),
+            ):
                 return await resolve()
 
         try:
@@ -4051,7 +4058,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
 
         def worker_dispatch_model_context():
-            return model_target_context(effective_model, needs_multimodal=bool(attachments))
+            return model_target_context(
+                effective_model, needs_multimodal=bool(attachments),
+                web_chat_request=bool(
+                    request.url.path == "/api/user/chat/completions"
+                    or request.scope.get("chat2api_mode1_web_chat") is True
+                    or request.scope.get("chat2api_plugin_execution") is True
+                ),
+            )
 
         try:
             if web_chat_cancel_signal is not None:
