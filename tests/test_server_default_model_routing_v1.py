@@ -150,6 +150,8 @@ def test_chat_and_responses_dispatch_server_default_without_worker_picker_or_rea
     assert '"_chat2api_server_routing_model": "default"' in main
     assert '"model": "default"' in responses
     assert '"_chat2api_server_routing_model": "default"' in responses
+    assert '"model_authority": {' in main
+    assert '"model_authority": {' in responses
     handler = worker[worker.index("handleServerMessage = async function handleDynamicModelRouting"):
                     worker.index("\n  };\n})();", worker.index("handleServerMessage = async function handleDynamicModelRouting"))]
     assert "const defaultModelRequested = true;" in handler
