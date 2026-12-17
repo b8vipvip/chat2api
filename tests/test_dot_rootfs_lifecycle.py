@@ -114,12 +114,15 @@ def test_restore_loads_only_after_authenticated_snapshot_stream(tmp_path, monkey
 
     class FakeProcess:
         def __init__(self):
-            self.stdin = io.BytesIO()
+            class CapturingInput(io.BytesIO):
+                def close(inner_self):
+                    seen["archive"] = inner_self.getvalue()
+                    super().close()
+            self.stdin = CapturingInput()
             self.stdout = io.BytesIO(b"Loaded image")
             self.returncode = None
         def wait(self, timeout=None):
             self.returncode = 0
-            seen["archive"] = self.stdin.getvalue()
             return 0
         def poll(self):
             return self.returncode
