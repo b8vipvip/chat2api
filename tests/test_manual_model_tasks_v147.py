@@ -8,7 +8,6 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.testclient import TestClient
 
 from app.worker_model_tasks_v147_patch import install_manual_worker_text_model_tasks_v147_patch
-from app.worker_model_library_v145_patch import install_worker_model_library_v145_patch
 
 
 class Registry:
@@ -32,13 +31,33 @@ class Registry:
         return client_id == "ext_paid"
 
     def supports_model(self, client_id, model_id):
-        return False
+        item = self.clients.get(client_id)
+        metadata = getattr(item, "metadata", {}) if item else {}
+        if metadata.get("model_validation_state") not in {"discovered", "validated"}:
+            return False
+        return any(
+            isinstance(row, dict) and row.get("id") == model_id and row.get("selectable") is not False
+            for row in metadata.get("model_observed_choices", [])
+        )
 
     def client_models(self, client_id):
         return []
 
     def model_catalog(self, online_only=True):
-        return []
+        rows = []
+        for client_id, item in self.clients.items():
+            if online_only and not self.chatgpt_routing_ready(client_id):
+                continue
+            metadata = getattr(item, "metadata", {})
+            if metadata.get("model_validation_state") not in {"discovered", "validated"}:
+                continue
+            for model in metadata.get("model_observed_choices", []):
+                if isinstance(model, dict) and model.get("selectable") is not False:
+                    rows.append({
+                        "id": model["id"], "validated": False,
+                        "source": "worker-picker-observed-unverified",
+                    })
+        return rows
 
     async def touch(self, client_id, metadata=None, *, websocket=None):
         self.clients[client_id].metadata.update(metadata or {})
@@ -66,7 +85,6 @@ def setup(tmp_path):
     def overview():
         return {"ok": True}
 
-    install_worker_model_library_v145_patch(app)
     install_manual_worker_text_model_tasks_v147_patch(app)
     return app, registry, TestClient(app)
 
