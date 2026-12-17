@@ -21,7 +21,7 @@ class FakeElement {
   set textContent(value) {
     this.childNodes=[];
     const text=String(value);
-    if(text)this.appendChild({nodeType:3,textContent:text});
+    if(text)this.appendChild({nodeType:3,textContent:text,attributes:{},className:"",childNodes:[]});
   }
   appendChild(node) { if(node && typeof node==="object"){node.remove?.();node.parentElement=this;} this.childNodes.push(node); return node; }
   append(...nodes) { for(const node of nodes)this.appendChild(node); }
