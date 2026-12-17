@@ -2436,8 +2436,30 @@
     return error;
   }
 
+  function requestScopedUpstreamHttpFailure(active) {
+    const status = Number(active?.networkUpstreamResponseStatus || 0);
+    const responseAt = Number(active?.networkUpstreamResponseAt || 0);
+    const submitAt = Number(active?.submitStartedAt || 0);
+    const streamId = String(active?.networkUpstreamResponseId || "");
+    if (status !== 403 || !submitAt || responseAt < submitAt || !streamId) return null;
+    active.composerFailureCode = "upstream_http_403";
+    active.upstreamHttpFailureEvidence = {
+      status,
+      stream_id: streamId,
+      response_at: responseAt,
+      submit_at: submitAt,
+      request_scoped: true,
+    };
+    const error = new Error("ChatGPT upstream rejected this request with HTTP 403");
+    error.diagnostics = active.upstreamHttpFailureEvidence;
+    return error;
+  }
+
   async function waitAfterSend(active, reasonPrefix, timeout = 6000) {
     const result = await waitFor(() => {
+      // A request-bound upstream rejection is terminal evidence for this
+      // submission attempt; never relabel it as an unconfirmed Send timeout.
+      if (requestScopedUpstreamHttpFailure(active)) return { upstreamHttpFailure: true };
       // A visible upstream quota rejection is decisive even when the editor
       // clears and no accepted user turn is ever created. The controller, not
       // the quota observer, owns the single chat.error terminal.
@@ -2445,6 +2467,7 @@
       const confirmed = classifySubmissionState(active);
       return confirmed ? { ...confirmed, reason: `${reasonPrefix}-${confirmed.reason}` } : null;
     }, timeout, 100);
+    if (result?.upstreamHttpFailure) throw requestScopedUpstreamHttpFailure(active);
     if (result?.upstreamRateLimited) throw upstreamRateLimitFailure(active);
     return result;
   }
@@ -4320,6 +4343,9 @@
       networkStreamResponseAt: 0,
       networkStreamResponseStatus: 0,
       networkStreamResponseId: "",
+      networkUpstreamResponseAt: 0,
+      networkUpstreamResponseStatus: 0,
+      networkUpstreamResponseId: "",
       networkStreamEndedWithoutTerminalAt: 0,
       networkUnverifiedStreamId: "",
       networkUnverifiedWaitReportedAt: 0,
