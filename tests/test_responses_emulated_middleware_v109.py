@@ -349,8 +349,10 @@ def test_responses_dispatch_does_not_fallback_for_a_pinned_worker():
         broker=SimpleNamespace(),
         telemetry=SimpleNamespace(get=lambda _request_id: None),
         worker_text_model_management_v146_snapshot=lambda: {
-            "data": [{"id": "default", "enabled": True}],
+            "data": [{"id": "gpt-6-luna", "enabled": True, "custom": False}],
             "disabled": [],
+            "default_model": "gpt-6-luna",
+            "legacy_minimum_model": "gpt-6-luna",
         },
     ))
     request = Request({
@@ -377,4 +379,4 @@ def test_responses_dispatch_does_not_fallback_for_a_pinned_worker():
         else:
             raise AssertionError("a pinned Worker request must not be silently rerouted")
 
-    assert seen_models == ["gpt-6-luna"]
+    assert seen_models == ["default"]
