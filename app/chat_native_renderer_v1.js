@@ -1860,7 +1860,7 @@
     if(node.tag==="pre")return children.some(part=>part.interactive)?null:{pre:node};
     if(node.tag==="button" && (node.control?.kind==="copy" ||
        (node.control?.kind==="action" &&
-        /^(?:scroll to (?:the )?(?:bottom|top)|滚动到(?:底部|顶部)|回到顶部)$/i.test(String(node.control.label || "").trim()))))
+        /^(?:scroll to (?:the )?(?:bottom|top)|滚动到(?:底部|顶部)|回到顶部|enable word wrap|disable word wrap|自动换行|取消换行)$/i.test(String(node.control.label || "").trim()))))
       return {toolbar:true};
     if(!plainWrapper && !(node.tag==="p" && !node.control && !node.interaction_id))return null;
     let label=(node.text || "").trim(), pre=null, toolbar=false;
