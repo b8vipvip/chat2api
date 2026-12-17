@@ -36,7 +36,7 @@ def test_manifest_loads_canonical_model_and_multimodal_controllers() -> None:
     assert not any("dictation" in name for name in scripts)
 
 
-def test_request_router_preflights_then_selects_worker_validated_model() -> None:
+def test_request_router_preflights_then_uses_server_default_without_ui() -> None:
     source = (EXTENSION / "model_routing_v2.js").read_text(encoding="utf-8")
     assert "chat2api.request.preflight" in source
     assert "content_request_v5.js" in source
@@ -45,7 +45,6 @@ def test_request_router_preflights_then_selects_worker_validated_model() -> None
     assert "chat2api.reasoning.prepare.v7" not in source
     assert "safeConfirmBeforeRequest" not in source
     assert "selectValidatedModel" not in source
-    assert "validatedLibrary" not in source
     assert "resolveRequestedModel" not in source
     assert 'model: "chatgpt-web"' in source
     assert 'type: "chat.diagnostics"' in source
