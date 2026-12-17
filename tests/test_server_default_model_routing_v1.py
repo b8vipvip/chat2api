@@ -166,11 +166,10 @@ def test_chat_and_responses_dispatch_server_default_without_worker_picker_or_rea
     assert '"model_authority": {' in responses
     handler = worker[worker.index("handleServerMessage = async function handleDynamicModelRouting"):
                     worker.index("\n  };\n})();", worker.index("handleServerMessage = async function handleDynamicModelRouting"))]
-    assert "const defaultModelRequested = true;" in handler
-    assert 'let requestedReasoning = "";' in handler
-    assert "selectValidatedModel(tab.id" not in handler
+    assert "selectValidatedModel" not in handler
     assert "safeConfirmBeforeRequest" not in handler
-    assert "prepareReasoning(tab.id" in handler  # Empty reasoning returns before any UI probe.
+    assert "prepareReasoning" not in handler
+    assert "chat2api.reasoning.prepare.v7" not in handler
     assert 'reason:"admin-model-sync-only"' in model_library
     assert "void syncObservedChoices(forceModelDiscovery" not in worker
     assert "void syncObservedChoices(forceModelDiscovery" not in model_library
