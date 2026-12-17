@@ -568,8 +568,7 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
             "network_unverified_idle_failure_grace_ms",
             "network_unverified_elapsed_ms",
             "upstream_http_status",
-            "upstream_http_response_at",
-            "upstream_http_submit_at",
+            "upstream_http_response_delay_ms",
             "native_identity_abort_candidate_stable_ms",
             "native_boundary_candidate_chars",
         )
@@ -1012,7 +1011,7 @@ class RequestBroker:
                     "composer_writer_timeout", "composer_not_verified", "composer_dirty",
                     "composer_window_creation_timeout", "composer_window_recovery_timeout",
                     "composer_wait_timeout", "composer_foreground_lost", "composer_send_not_ready",
-                    "composer_send_unconfirmed",
+                    "composer_send_unconfirmed", "upstream_http_403",
                     "response_boundary_unverified", "network_stream_unverified_terminal",
                 }:
                     failure_code = "unknown"
