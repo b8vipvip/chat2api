@@ -316,8 +316,13 @@ def install_worker_text_model_management_v146_patch(app: FastAPI) -> FastAPI:
                 for row in available
             ):
                 raise HTTPException(400, "Default model must be an enabled Worker-discovered model")
+        previous = minimum_model
         minimum_model = model
-        await record({"event": "admin-set-default-model", "model_id": model})
+        try:
+            await record({"event": "admin-set-default-model", "model_id": model})
+        except Exception:
+            minimum_model = previous
+            raise
         return {"default_model": model, "legacy_minimum_model": model, "authority": PATCH_ID}
 
     @app.post("/api/admin/text-models/custom", dependencies=guard)
