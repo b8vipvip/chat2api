@@ -145,6 +145,7 @@ def test_chat_and_responses_dispatch_server_default_without_worker_picker_or_rea
     responses = (ROOT / "app/responses_v108_patch.py").read_text("utf-8")
     worker = (ROOT / "chrome_extension/model_routing_v2.js").read_text("utf-8")
     model_library = (ROOT / "chrome_extension/background_model_library_v145.js").read_text("utf-8")
+    admin_ui = (ROOT / "app/admin_text_model_tasks_v147.js").read_text("utf-8")
     assert '"model": "default"' in main
     assert '"_chat2api_server_routing_model": "default"' in main
     assert '"model": "default"' in responses
@@ -159,3 +160,6 @@ def test_chat_and_responses_dispatch_server_default_without_worker_picker_or_rea
     assert 'reason:"admin-model-sync-only"' in model_library
     assert "void syncObservedChoices(forceModelDiscovery" not in worker
     assert "void syncObservedChoices(forceModelDiscovery" not in model_library
+    assert '<select id="modelDefaultMappingV147">' in admin_ui
+    assert '"/api/admin/text-models/custom"' in admin_ui
+    assert '"/api/admin/text-models/custom/"+encodeURIComponent' in admin_ui
