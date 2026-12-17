@@ -75,7 +75,10 @@ def setup(tmp_path):
     app.state.settings = SimpleNamespace(data_dir=tmp_path)
     registry = Registry()
     app.state.registry = registry
-    app.state.worker_text_model_management_v146_snapshot = lambda: {"disabled": []}
+    app.state.worker_text_model_management_v146_snapshot = lambda: {
+        "disabled": [],
+        "data": [{"id": "gpt-5.6-sol", "enabled": True, "custom": False}],
+    }
 
     def guard(authorization: str | None = Header(default=None)):
         if authorization != "Bearer admin-token":
