@@ -144,6 +144,26 @@ lastFocusedWindowId = 101;
 await supervisor.reconcile();
 assert.ok(!tabs.has(50), "active but background unowned ChatGPT tab should be reclaimed after interaction ends");
 
+// The orphan list is a snapshot; a later candidate can be acquired while
+// the first close is in flight. Even without a route entry, the live request
+// lease must prevent reclaim and leave a request-correlated diagnostic.
+tabs.set(51, { id: 51, windowId: 151, url: "https://chatgpt.com/", status: "complete" });
+tabs.set(52, { id: 52, windowId: 152, url: "https://chatgpt.com/", status: "complete" });
+const originalRemove = chrome.tabs.remove;
+chrome.tabs.remove = async tabId => {
+  await originalRemove(tabId);
+  if (tabId === 51) activeRequests.set("req_acquired_during_cleanup", { tab_id: 52, window_id: 152 });
+};
+const race = await supervisor.reconcile();
+chrome.tabs.remove = originalRemove;
+assert.ok(!tabs.has(51), "a true orphan remains reclaimable");
+assert.ok(tabs.has(52), "a tab acquired during cleanup must survive");
+assert.ok(race.recent_close_events.some(row =>
+  row.tab_id === 52 && row.request_id === "req_acquired_during_cleanup"
+  && row.reason === "orphan-reclaim" && row.outcome === "skipped-new-owner"));
+assert.ok(race.recent_close_events.some(row => row.tab_id === 51 && row.outcome === "closed"));
+activeRequests.delete("req_acquired_during_cleanup");
+
 // Keep the socket replacement race under the same explicit CI VM-contract step.
 await import("./socket_state_race_v33.mjs");
 console.log("tab_supervisor_v32 VM contract passed");
