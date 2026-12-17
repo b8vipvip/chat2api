@@ -426,7 +426,14 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
         return registry.resolve_client(requested)
 
     try:
-        with model_target_context(configured, needs_multimodal=bool(attachments) or needs_multimodal(body)):
+        with model_target_context(
+            configured,
+            needs_multimodal=bool(attachments) or needs_multimodal(body),
+            web_chat_request=bool(
+                request.scope.get("chat2api_mode1_web_chat") is True
+                or request.scope.get("chat2api_plugin_execution") is True
+            ),
+        ):
             client_id = await resolve_worker()
         effective_model = configured
     except (KeyError, ConnectionError) as error:
@@ -639,7 +646,14 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
             await asyncio.to_thread(
                 authorize_wallet_dispatch, app, request_id, principal,
             )
-        with model_target_context(effective_model, needs_multimodal=bool(scoped_attachments) or needs_multimodal(body)):
+        with model_target_context(
+            effective_model,
+            needs_multimodal=bool(scoped_attachments) or needs_multimodal(body),
+            web_chat_request=bool(
+                request.scope.get("chat2api_mode1_web_chat") is True
+                or request.scope.get("chat2api_plugin_execution") is True
+            ),
+        ):
             await app.state.chat_request_service.dispatch(
                 client_id,
                 request_id=request_id,
