@@ -411,15 +411,21 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
     from .model_catalog import normalize_concrete_model_id, model_transport_id
 
     management_snapshot = getattr(app.state, "worker_text_model_management_v146_snapshot", None)
-    snapshot = management_snapshot() if callable(management_snapshot) else {}
-    configured = normalize_concrete_model_id(
-        snapshot.get("default_model") or snapshot.get("legacy_minimum_model")
-    ) if isinstance(snapshot, dict) else None
-    enabled = any(
-        isinstance(row, dict) and row.get("id") == configured and row.get("enabled") is True
-        and row.get("custom") is not True
-        for row in (snapshot.get("data") or [])
-    ) if configured else False
+    snapshot = management_snapshot() if callable(management_snapshot) else None
+    if snapshot is None:
+        # Compatibility for explicitly assembled legacy/test apps without the
+        # model-management subsystem. Production entry always installs it.
+        configured = normalize_concrete_model_id(requested_model)
+        enabled = bool(configured)
+    else:
+        configured = normalize_concrete_model_id(
+            snapshot.get("default_model") or snapshot.get("legacy_minimum_model")
+        ) if isinstance(snapshot, dict) else None
+        enabled = any(
+            isinstance(row, dict) and row.get("id") == configured and row.get("enabled") is True
+            and row.get("custom") is not True
+            for row in (snapshot.get("data") or [])
+        ) if configured else False
     if not configured or not enabled:
         raise HTTPException(
             status_code=503,
