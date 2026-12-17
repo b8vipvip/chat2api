@@ -177,3 +177,17 @@ def test_chat_and_responses_dispatch_server_default_without_worker_picker_or_rea
     assert '<select id="modelDefaultMappingV147">' in admin_ui
     assert '"/api/admin/text-models/custom"' in admin_ui
     assert '"/api/admin/text-models/custom/"+encodeURIComponent' in admin_ui
+
+def test_main_world_fetch_rewrite_uses_server_authority_transport_not_external_alias():
+    root = Path(__file__).resolve().parents[1]
+    main_world = (root / "chrome_extension" / "model_evidence_main_v144.js").read_text(encoding="utf-8")
+    router = (root / "chrome_extension" / "model_routing_v2.js").read_text(encoding="utf-8")
+    assert 'const target = normalizeModel(authority?.routed_model);' in main_world
+    assert 'const transport = String(authority?.transport_model || "").trim() || target;' in main_world
+    assert "payload.model = chosenWire;" in main_world
+    assert "request_wire_model:" in main_world
+    assert 'model_selection_strategy: "server-default-no-ui"' in router
+    assert "server_default_model" in router
+    assert "model_authority" in router
+    assert "await selectValidatedModel(tab.id, requestedModel)" not in router
+
