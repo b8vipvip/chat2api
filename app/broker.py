@@ -566,6 +566,9 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
         numeric_keys = (
             "network_unverified_idle_failure_grace_ms",
             "network_unverified_elapsed_ms",
+            "upstream_http_status",
+            "upstream_http_response_at",
+            "upstream_http_submit_at",
             "native_identity_abort_candidate_stable_ms",
             "native_boundary_candidate_chars",
         )
@@ -581,6 +584,7 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
         string_keys = (
             "response_integrity_guard",
             "response_boundary_guard",
+            "upstream_http_stream_id",
             "network_terminal_transport_error",
             "native_message_identity_reason",
             "native_boundary_candidate_kind",
