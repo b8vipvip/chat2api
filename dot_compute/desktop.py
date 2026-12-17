@@ -873,7 +873,7 @@ def main():
                     result={"ok":False,"status":422,"workspace_rejected":True,
                             "error_type":type(error).__name__,"error_stage":getattr(desktop,"last_error_stage","unknown")}
                 else:
-                    result={"ok":False,"status":502,"error_type":type(error).__name__}
+                    result={"ok":False,"status":502,"error_type":type(error).__name__,"error_stage":getattr(desktop,"last_error_stage","unknown")}
             except Exception as error:
                 # Expose only a bounded exception class over private IPC; never
                 # serialize file paths, workspace content, tokens or raw errors.
