@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
+from app.worker_text_model_management_v146_patch import install_worker_text_model_management_v146_patch
 from app.v10_patch import install_v10_patch
 from app.v11_patch import install_v11_patch
 from app.v12_patch import install_v12_patch
@@ -37,7 +38,7 @@ def headers() -> dict[str, str]:
     return {"Authorization": "Bearer master-key"}
 
 
-def app_v15(tmp_path: Path):
+def app_v15(tmp_path: Path, *, managed_default: bool = False):
     app = create_app(settings(tmp_path))
     install_voice_patch(app)
     install_v7_patch(app)
@@ -49,6 +50,8 @@ def app_v15(tmp_path: Path):
     install_v13_patch(app)
     install_v14_patch(app)
     install_v15_patch(app)
+    if managed_default:
+        install_worker_text_model_management_v146_patch(app)
     return app
 
 
@@ -56,10 +59,14 @@ def pair_extension(client: TestClient) -> tuple[str, str]:
     response = client.post(
         "/api/extensions/register",
         headers={"X-Pairing-Code": "pair-code"},
-        json={"name": "Chrome", "version": "0.7.3", "metadata": {"chatgpt_login_state": "ready", "chatgpt_login_composer_ready": True}},
+        json={"name": "Chrome", "version": "0.7.3", "metadata": {"chatgpt_login_state": "ready", "chatgpt_login_composer_ready": True, "model_validation_state": "discovered",
+              "model_observed_choices": [{"id": "gpt-6-sol", "selectable": True}]}},
     )
     assert response.status_code == 200
     body = response.json()
+    configured = client.patch("/api/admin/text-model-minimum", headers=headers(),
+                              json={"model_id": "gpt-6-sol"})
+    assert configured.status_code == 200, configured.text
     return body["client_id"], body["token"]
 
 
@@ -99,7 +106,7 @@ def test_v15_version_catalog_and_docs_advertise_medium_default(tmp_path: Path) -
 
 
 def test_chat_completions_omitted_reasoning_defaults_to_medium(tmp_path: Path) -> None:
-    with TestClient(app_v15(tmp_path)) as client:
+    with TestClient(app_v15(tmp_path, managed_default=True)) as client:
         client_id, token = pair_extension(client)
         with client.websocket_connect(f"/ws/extensions/{client_id}?token={token}") as websocket:
             websocket.receive_json()
@@ -117,11 +124,14 @@ def test_chat_completions_omitted_reasoning_defaults_to_medium(tmp_path: Path) -
             with ThreadPoolExecutor(max_workers=1) as pool:
                 future = pool.submit(request)
                 message = websocket.receive_json()
+                complete_chat(websocket, message["request_id"], "chat-medium")
+                assert message["options"]["model"] == "default"
+                assert message["options"]["server_requested_model"] == "gpt-5.6-sol"
+                assert message["options"]["server_default_model"] == "gpt-6-sol"
+                assert message["options"]["model_authority"]["transport_model"] == "gpt-6-sol-wm"
                 assert message["type"] == "chat.request"
-                assert message["options"]["model"] == "gpt-5.6-sol"
                 assert message["options"]["reasoning_level"] == "medium"
                 assert message["options"]["reasoning_effort"] == "medium"
-                complete_chat(websocket, message["request_id"], "chat-medium")
                 response = future.result(timeout=5)
 
         assert response.status_code == 200
@@ -129,7 +139,7 @@ def test_chat_completions_omitted_reasoning_defaults_to_medium(tmp_path: Path) -
 
 
 def test_responses_omitted_reasoning_defaults_to_medium_and_reports_it(tmp_path: Path) -> None:
-    with TestClient(app_v15(tmp_path)) as client:
+    with TestClient(app_v15(tmp_path, managed_default=True)) as client:
         client_id, token = pair_extension(client)
         with client.websocket_connect(f"/ws/extensions/{client_id}?token={token}") as websocket:
             websocket.receive_json()
@@ -144,11 +154,14 @@ def test_responses_omitted_reasoning_defaults_to_medium_and_reports_it(tmp_path:
             with ThreadPoolExecutor(max_workers=1) as pool:
                 future = pool.submit(request)
                 message = websocket.receive_json()
+                complete_chat(websocket, message["request_id"], "responses-medium")
+                assert message["options"]["model"] == "default"
+                assert message["options"]["server_requested_model"] == "gpt-5.5"
+                assert message["options"]["server_default_model"] == "gpt-6-sol"
+                assert message["options"]["model_authority"]["transport_model"] == "gpt-6-sol-wm"
                 assert message["type"] == "chat.request"
-                assert message["options"]["model"] == "gpt-5.5"
                 assert message["options"]["reasoning_level"] == "medium"
                 assert message["options"]["reasoning_effort"] == "medium"
-                complete_chat(websocket, message["request_id"], "responses-medium")
                 response = future.result(timeout=5)
 
         assert response.status_code == 200
@@ -159,7 +172,7 @@ def test_responses_omitted_reasoning_defaults_to_medium_and_reports_it(tmp_path:
 
 
 def test_legacy_completions_omitted_reasoning_defaults_to_medium(tmp_path: Path) -> None:
-    with TestClient(app_v15(tmp_path)) as client:
+    with TestClient(app_v15(tmp_path, managed_default=True)) as client:
         client_id, token = pair_extension(client)
         with client.websocket_connect(f"/ws/extensions/{client_id}?token={token}") as websocket:
             websocket.receive_json()
@@ -174,9 +187,13 @@ def test_legacy_completions_omitted_reasoning_defaults_to_medium(tmp_path: Path)
             with ThreadPoolExecutor(max_workers=1) as pool:
                 future = pool.submit(request)
                 message = websocket.receive_json()
+                complete_chat(websocket, message["request_id"], "legacy-medium")
+                assert message["options"]["model"] == "default"
+                assert message["options"]["server_requested_model"] == "gpt-5.6-sol"
+                assert message["options"]["server_default_model"] == "gpt-6-sol"
+                assert message["options"]["model_authority"]["transport_model"] == "gpt-6-sol-wm"
                 assert message["options"]["reasoning_level"] == "medium"
                 assert message["options"]["reasoning_effort"] == "medium"
-                complete_chat(websocket, message["request_id"], "legacy-medium")
                 response = future.result(timeout=5)
 
         assert response.status_code == 200
@@ -184,7 +201,7 @@ def test_legacy_completions_omitted_reasoning_defaults_to_medium(tmp_path: Path)
 
 
 def test_explicit_reasoning_still_overrides_default(tmp_path: Path) -> None:
-    with TestClient(app_v15(tmp_path)) as client:
+    with TestClient(app_v15(tmp_path, managed_default=True)) as client:
         client_id, token = pair_extension(client)
         with client.websocket_connect(f"/ws/extensions/{client_id}?token={token}") as websocket:
             websocket.receive_json()
@@ -203,9 +220,13 @@ def test_explicit_reasoning_still_overrides_default(tmp_path: Path) -> None:
             with ThreadPoolExecutor(max_workers=1) as pool:
                 future = pool.submit(request)
                 message = websocket.receive_json()
+                complete_chat(websocket, message["request_id"])
+                assert message["options"]["model"] == "default"
+                assert message["options"]["server_requested_model"] == "gpt-5.5"
+                assert message["options"]["server_default_model"] == "gpt-6-sol"
+                assert message["options"]["model_authority"]["transport_model"] == "gpt-6-sol-wm"
                 assert message["options"]["reasoning_level"] == "instant"
                 assert message["options"]["reasoning_effort"] == "low"
-                complete_chat(websocket, message["request_id"])
                 assert future.result(timeout=5).status_code == 200
 
 

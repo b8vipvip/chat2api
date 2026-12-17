@@ -163,14 +163,15 @@ def test_browser_free_compatibility_does_not_fake_validated_model_evidence() -> 
     root = Path(__file__).resolve().parents[1] / "chrome_extension"
     source = (root / "model_routing_v2.js").read_text(encoding="utf-8")
     assert 'FREE_DEFAULT_MINI' not in source
-    assert 'serverFreeDefaultRoute' in source
-    assert 'await freeDefaultComposerEligible(tab)' in source
-    assert 'profile.plan_confirmed===true' in source
-    assert 'profile.composer_ready===true' in source
+    assert 'serverFreeDefaultRoute' not in source
+    assert 'freeDefaultComposerEligible' not in source
+    assert 'chat2apiDetectAccountProfileV20' not in source
     assert 'model_selection_validated: false' in source
     assert 'effective_model: null' in source
-    assert '"server-default-no-ui"' in source
-    assert "await selectValidatedModel(tab.id, requestedModel)" in source
+    assert 'model_selection_proof_stage: "server-default-no-picker"' in source
+    assert 'model_selection_strategy: "server-default-no-ui"' in source
+    assert 'model_authority' in source
+    assert "selectValidatedModel" not in source
 
 
 def test_free_default_mini_browser_integration() -> None:

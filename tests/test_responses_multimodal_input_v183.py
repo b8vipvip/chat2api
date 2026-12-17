@@ -169,6 +169,10 @@ def test_responses_dispatch_transfers_canonical_attachments_to_one_worker(tmp_pa
         chat_request_service=ChatRequestService(registry, broker),
         telemetry=telemetry,
         settings=SimpleNamespace(request_timeout_seconds=600),
+        worker_text_model_management_v146_snapshot=lambda: {
+            "default_model": "gpt-6-sol",
+            "data": [{"id": "gpt-6-sol", "enabled": True, "custom": False}],
+        },
     ))
     state, request_id, client, timeout = asyncio.run(_dispatch(
         app, _request(), {"model":"gpt-6"}, _key(), "描述图片", [],
@@ -178,7 +182,13 @@ def test_responses_dispatch_transfers_canonical_attachments_to_one_worker(tmp_pa
     expected_specs = [{**item, "request_id": request_id} for item in specs]
     assert events[0][1]["attachments"] == expected_specs
     assert all(item["request_id"] == request_id for item in events[0][1]["attachments"])
-    assert events[0][1]["options"]["model"] == "gpt-6"
+    options = events[0][1]["options"]
+    assert options["model"] == "default"
+    assert options["server_requested_model"] == "gpt-6"
+    assert options["server_default_model"] == "gpt-6-sol"
+    assert options["model_authority"]["routed_model"] == "gpt-6-sol"
+    assert options["model_authority"]["transport_model"] == "gpt-6-sol-wm"
+    assert options["reasoning_effort"] == "default"
     assert request_id.startswith("resp_req_")
     assert client == "ext_ready"
     assert timeout == 600

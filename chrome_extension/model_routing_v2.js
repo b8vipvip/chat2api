@@ -17,9 +17,8 @@
     });
     const rows = [];
     const seen = new Set();
-    // The administrator may call an observed, unverified model. The
-    // per-request ChatGPT picker selection still fails explicitly if it
-    // cannot select the requested concrete model; it never fakes proof.
+    // Preserve an observed, unverified model for explicit administrator
+    // synchronization. Request execution never turns discovery into proof.
     for (const raw of Array.isArray(settings.modelObservedChoices) ? settings.modelObservedChoices : []) {
       const id = canonicalModel(raw?.id);
       if (!id || SPECIAL_MODELS.has(id) || seen.has(id) || raw.selectable === false) continue;
@@ -137,6 +136,7 @@
         ...attachmentDiagnostics,
         model_library_revision: LIBRARY_REVISION,
         model_library_authority: "server-default-no-ui",
+        model_selection_strategy: "server-default-no-ui",
         logical_requested_model: requestedModel,
         server_default_model: String(message.options?.server_default_model || "").slice(0, 128) || null,
         model_default_no_ui: true,
@@ -157,6 +157,12 @@
       delete dispatchOptions.reasoning_level;
       delete dispatchOptions.reasoning_effort;
       delete dispatchOptions.reasoning;
+      // Preserve the server's per-request wire-model authority across the
+      // content-script boundary; the logical API alias is not a wire model.
+      if (message.options?.model_authority && typeof message.options.model_authority === "object" &&
+          !Array.isArray(message.options.model_authority)) {
+        dispatchOptions.model_authority = {...message.options.model_authority};
+      }
       const response = await chrome.tabs.sendMessage(tab.id, {
         type: "chat2api.request",
         requestId: message.request_id,
@@ -182,6 +188,7 @@
         error_code: String(error?.code || "chat_routing_failed"),
         error_message: text,
         error_stage: error?.stage || "worker-server-default-routing",
+        model_selection_strategy: "server-default-no-ui",
         logical_requested_model: requestedModel,
         effective_model: null,
         effective_reasoning: null,

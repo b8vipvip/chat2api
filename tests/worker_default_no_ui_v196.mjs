@@ -9,19 +9,24 @@ const chrome={
   tabs:{async sendMessage(id,message){sent.push(message);if(message.type==="chat2api.request.preflight")return {ok:true,data:{}};if(message.type==="chat2api.request")return {ok:true};throw Error("Unexpected tab message "+message.type);}},
   scripting:{async executeScript(){throw Error("No page model selector is allowed in default mode");}},
 };
-let modelAuthorityCalls=0;
+let modelAuthorityCalls=0, targetResolutions=0, configCalls=0;
 const globalThis={__CHAT2API_MODEL_SWITCH_V149__:{async safeSelect(){modelAuthorityCalls++;throw Error("model selector invoked");}}};
 const environment={chrome,globalThis,console,
-  handleServerMessage:async ()=>{},resolveTargetTab:async()=>({id:77}),
+  handleServerMessage:async ()=>{},resolveTargetTab:async()=>{targetResolutions++;return {id:77};},
   ensureContent:async()=>{},trySendSocket:async x=>{socket.push(x)},
-  sleep:async()=>{},config:async()=>({}),sendExtensionStatus:async()=>{},
+  sleep:async()=>{},config:async()=>{configCalls++;return {};},sendExtensionStatus:async()=>{},
   chatTabs:async()=>[],
 };
 const ctx=vm.createContext(environment);
 vm.runInContext(source,ctx);
+// Run the real prefetch wrapper before the model library has initialized.
+vm.runInContext(readFileSync("chrome_extension/model_prefetch_fast_v21.js","utf8"),ctx);
 await ctx.handleServerMessage({type:"chat.request",request_id:"req_default_v196",prompt:"hello",
   options:{model:"gpt-5.6-sol",server_requested_model:"gpt-5.6-sol",server_default_model:"gpt-6",model_authority:{requested_model:"gpt-5.6-sol",routed_model:"gpt-6",transport_model:"gpt-6-wm",source:"server-model-management-default"},reasoning_effort:"high",reasoning:{effort:"high"}}});
 assert.equal(modelAuthorityCalls,0);
+assert.equal(targetResolutions,1,"legacy prefetch must not resolve an extra tab");
+assert.equal(configCalls,0,"legacy prefetch must not read picker cache");
+assert.equal(globalThis.__CHAT2API_MODEL_PREFETCH_FAST_V21__.attempts,0);
 assert.equal(sent.filter(x=>x.type==="chat2api.reasoning.prepare.v7").length,0);
 assert.equal(sent.filter(x=>x.type==="chat2api.model.prepare.v149").length,0);
 const request=sent.find(x=>x.type==="chat2api.request");
@@ -36,6 +41,7 @@ assert.equal("reasoning_level" in request.options,false);
 assert.equal(persisted.length,0,"default must not overwrite validated model evidence");
 const diagnosis=socket.find(x=>x.type==="chat.diagnostics").diagnostics;
 assert.equal(diagnosis.model_selection_validated,false);
+assert.equal(diagnosis.model_selection_strategy,"server-default-no-ui");
 assert.equal(diagnosis.reasoning_default_unverified,true);
 assert.equal(diagnosis.model_default_no_ui,true);
 assert.equal(diagnosis.logical_requested_model,"gpt-5.6-sol");
