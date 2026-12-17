@@ -19,8 +19,11 @@
           <button class="action" id="modelReloadV147">刷新状态</button></div>
         </div>
         <div class="toolbar" style="flex-wrap:wrap;gap:8px;margin:12px 0">
-          <label>免费账户默认模型映射 <input id="modelDefaultMappingV147" maxlength="128" placeholder="留空使用页面默认"></label>
-          <button class="action" id="modelSaveMappingV147">保存映射</button>
+          <label>服务端默认模型（所有外部模型名统一映射） <select id="modelDefaultMappingV147"><option value="">请选择已发现模型</option></select></label>
+          <button class="action" id="modelSaveMappingV147">保存默认模型</button>
+          <label>自定义模型 ID <input id="modelCustomIdV147" maxlength="128" placeholder="例如：my-custom-model"></label>
+          <label>显示名称 <input id="modelCustomLabelV147" maxlength="140" placeholder="可选"></label>
+          <button class="action" id="modelAddCustomV147">添加自定义模型</button>
           <label><input type="checkbox" id="modelScheduleEnabledV147"> 每日定时同步</label>
           <label>时间 <input type="time" id="modelScheduleTimeV147" value="03:00"></label>
           <label>UTC 偏移（分钟） <input type="number" id="modelScheduleOffsetV147" min="-720" max="840" value="480" step="15"></label>
@@ -56,6 +59,17 @@
         await refresh(true);
       }catch(error){alert("保存默认模型映射失败："+String(error.message||error))}
     };
+    el("modelAddCustomV147").onclick=async()=>{
+      const model=el("modelCustomIdV147").value.trim();
+      const label=el("modelCustomLabelV147").value.trim();
+      if(!model){alert("请输入自定义模型 ID");return}
+      try{
+        await api("/api/admin/text-models/custom",{method:"POST",body:{model_id:model,label:label||null}});
+        el("modelCustomIdV147").value="";
+        el("modelCustomLabelV147").value="";
+        await refresh(true);
+      }catch(error){alert("添加自定义模型失败："+String(error.message||error))}
+    };
     el("modelSaveScheduleV147").onclick=async()=>{
       try{
         const offset=el("modelScheduleOffsetV147");
@@ -71,7 +85,7 @@
     };
     el("modelReloadV147").onclick=()=>refresh(true);
     view.addEventListener("click",async event=>{
-      const b=event.target.closest("button[data-model-default],button[data-model-verify],button[data-model-toggle],button[data-task-log]");
+      const b=event.target.closest("button[data-model-default],button[data-model-verify],button[data-model-toggle],button[data-model-delete-custom],button[data-task-log]");
       if(!b)return;
       if(b.dataset.taskLog){
         await logs(b.dataset.taskLog,b.dataset.logWorker||"");return;
@@ -83,6 +97,15 @@
           el("modelDefaultMappingV147").dataset.loaded="";
           await refresh(true);
         }catch(error){alert("设置默认模型失败："+String(error.message||error))}
+        finally{b.disabled=false}
+        return;
+      }
+      if(b.dataset.modelDeleteCustom){
+        b.disabled=true;
+        try{
+          await api("/api/admin/text-models/custom/"+encodeURIComponent(b.dataset.modelDeleteCustom),{method:"DELETE"});
+          await refresh(true);
+        }catch(error){alert("删除自定义模型失败："+String(error.message||error))}
         finally{b.disabled=false}
         return;
       }
@@ -135,10 +158,20 @@
     const workerById=new Map(workers.map(w=>[w.client_id,w]));
     const live=new Set(workers.filter(w=>w.online&&w.routing_ready).map(w=>w.client_id));
     const rows=models.data||[];
-    const defaultModel=models.legacy_minimum_model||"";
+    const defaultModel=models.default_model||models.legacy_minimum_model||"";
     const evidenceByModel=tasks.capability_evidence||{};
     const mapping=el("modelDefaultMappingV147");
-    if(mapping&&!mapping.dataset.loaded){mapping.value=defaultModel;mapping.dataset.loaded="1"}
+    if(mapping){
+      const choices=rows.filter(row=>row.enabled&&row.custom!==true&&row.id!=="default")
+        .sort((a,b)=>a.id.localeCompare(b.id));
+      const markup='<option value="">请选择已发现模型</option>'+choices.map(row=>
+        '<option value="'+esc(row.id)+'">'+esc(row.id)+'</option>').join("");
+      if(mapping.dataset.signature!==markup){
+        mapping.innerHTML=markup;
+        mapping.dataset.signature=markup;
+      }
+      mapping.value=choices.some(row=>row.id===defaultModel)?defaultModel:"";
+    }
     const schedule=tasks.schedule||{};
     const enabled=el("modelScheduleEnabledV147");
     if(enabled&&!enabled.dataset.loaded){
@@ -175,11 +208,12 @@
            <div>图片生成：${esc(operation(evidence,"image_generation"))}</div>
            <div class="muted" title="仅说明 Extension 当前声明可执行图片任务，并不证明选中模型或账户配额已完成图片生成">图片编辑：${esc(operation(evidence,"image_edit"))}</div>`
         : '<span class="muted">未取得能力证据</span>';
-      if(row.id==="default")return `<tr><td>默认模型<div class="muted">映射：${esc(defaultModel||"未配置")}</div></td><td>${label}</td><td>${sources}</td><td>实际模型名称未知</td><td>${callable.length} 个</td><td>使用上方映射配置</td></tr>`;
-      return `<tr><td><code>${esc(row.id)}</code>${isDefault?' <span class="muted" style="font-weight:700">（默认）</span>':''}</td><td>${label}</td>
+      if(row.id==="default")return `<tr><td>默认逻辑路由<div class="muted">映射：${esc(defaultModel||"未配置")}</div></td><td>${label}</td><td>${sources}</td><td>Worker 保持页面当前模型，不执行菜单切换</td><td>${callable.length} 个</td><td>使用上方默认模型配置</td></tr>`;
+      const customActions=row.custom===true?button("删除自定义模型","data-model-delete-custom",row.id):button("验证","data-model-verify",row.id);
+      return `<tr><td><code>${esc(row.id)}</code>${row.custom===true?' <span class="muted">（自定义）</span>':''}${isDefault?' <span class="muted" style="font-weight:700">（默认）</span>':''}</td><td>${label}</td>
         <td>${sources}</td><td>${capabilities}</td><td title="${esc(callable.join(", "))}">${callable.length} 个</td>
         <td><div class="rowactions" style="display:flex;gap:6px">
-          ${button("验证","data-model-verify",row.id)}
+          ${customActions}
           ${isDefault?'<span class="muted" style="align-self:center">当前默认</span>':row.enabled?button("设为默认","data-model-default",row.id):''}
           ${button(row.enabled?"停用":"启用","data-model-toggle",row.id,
             'data-model-enable="'+(!row.enabled)+'"')}</div></td></tr>`;
@@ -197,7 +231,7 @@
       }[availableTask?.state || "not_started"];
       availableStatus.textContent = stateLabel
         + (availableTask ? " · 任务 " + availableTask.id + " · " + availableTask.completed_workers + "/" + availableTask.total_workers + " 个 Worker 完成" : "")
-        + " · Free 默认模型映射：" + (tasks.available_models_default_mapping || defaultModel || "未配置");
+        + " · 服务端默认模型：" + (tasks.available_models_default_mapping || defaultModel || "未配置");
     }
     const availableBox = el("modelAvailableModelsTableV147");
     if (availableBox) availableBox.innerHTML = availableRows.map(row => {
