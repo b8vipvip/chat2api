@@ -40,6 +40,11 @@ def sdk_app(tmp_path: Path):
     app.state.registry.model_catalog = lambda online_only=True: [{
         "id": "gpt-5.6-sol", "object": "model", "created": 0, "owned_by": "chat2api",
     }]
+    app.state.worker_text_model_management_v146_snapshot = lambda: {
+        "default_model": "gpt-5.6-sol",
+        "legacy_minimum_model": "gpt-5.6-sol",
+        "data": [{"id": "gpt-5.6-sol", "enabled": True, "custom": False}],
+    }
     app.state.registry.resolve_client = lambda requested: EXPECTED_WORKER
 
     async def fake_worker_send(client_id: str, payload: dict):
@@ -284,7 +289,8 @@ def test_python_sdk_model_alias_and_accepted_ignored_chat_parameters(sdk_transpo
     )
     assert result.model == "gpt-5-6-thinking"
     options = commands[-1]["options"]
-    assert options["model"] == "gpt-5.6-sol"
+    assert options["model"] == "default"
+    assert options["server_default_model"] == "gpt-5.6-sol"
     ignored = {
         "temperature", "top_p", "max_tokens", "max_completion_tokens", "n",
         "stop", "frequency_penalty", "presence_penalty", "seed",
