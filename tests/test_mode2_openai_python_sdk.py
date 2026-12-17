@@ -291,6 +291,7 @@ def test_python_sdk_model_alias_and_accepted_ignored_chat_parameters(sdk_transpo
     options = commands[-1]["options"]
     assert options["model"] == "default"
     assert options["server_default_model"] == "gpt-5.6-sol"
+    assert options["model_authority"]["routed_model"] == "gpt-5.6-sol"
     ignored = {
         "temperature", "top_p", "max_tokens", "max_completion_tokens", "n",
         "stop", "frequency_penalty", "presence_penalty", "seed",
