@@ -167,9 +167,9 @@ def test_browser_free_compatibility_does_not_fake_validated_model_evidence() -> 
     assert 'await freeDefaultComposerEligible(tab)' in source
     assert 'profile.plan_confirmed===true' in source
     assert 'profile.composer_ready===true' in source
-    assert 'model_selection_validated: !defaultModelRequested && !freeDefaultCompat' in source
-    assert 'effective_model: (defaultModelRequested || freeDefaultCompat) ? null : requestedModel' in source
-    assert '"free-default-compatibility-unverified"' in source
+    assert 'model_selection_validated: false' in source
+    assert 'effective_model: null' in source
+    assert '"server-default-no-ui"' in source
     assert "await selectValidatedModel(tab.id, requestedModel)" in source
 
 
