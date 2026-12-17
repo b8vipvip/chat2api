@@ -328,7 +328,8 @@ def test_python_sdk_responses_echo_only_parameters_are_not_worker_controls(sdk_t
     assert response.truncation == "auto"
     assert response.metadata == {"contract": "mode2"}
     options = commands[-1]["options"]
-    assert options["model"] == "gpt-5.6-sol"
+    assert options["model"] == "default"
+    assert options["server_default_model"] == "gpt-5.6-sol"
     assert "Prior response for chained Codex context" in commands[-1]["prompt"]
     assert "Prior-only instruction must not be inherited" not in commands[-1]["prompt"]
     assert "mode2-sdk-fixture-answer" in commands[-1]["prompt"]
