@@ -860,33 +860,6 @@ assert.equal(renderer.validateSnapshot(unsafeDepth),false);
 console.log("native-renderer-validation-passed");
 
 
-// Preserve native form semantics: clicking option text inside a label must
-// activate its nested radio input, and fieldset/legend keep the quiz card boundary.
-const quizCard = {
-  version:1,revision:40,finality:"verified-final",assets:[],files:[],
-  root:{tag:"fieldset",style:{borderColor:"#d7dee8",borderWidth:"1px",borderStyle:"solid",borderRadius:"10px",padding:"12px"},
-    children:[
-      {tag:"legend",text:"问题：选择正确答案"},
-      {tag:"label",children:[
-        {tag:"input",control:{kind:"radio",label:"选项 A",disabled:false,checked:false,group:"quiz"}},
-        {tag:"span",text:"A. 第一项"},
-      ]},
-      {tag:"label",children:[
-        {tag:"input",control:{kind:"radio",label:"选项 B",disabled:false,checked:true,group:"quiz"}},
-        {tag:"span",text:"B. 第二项"},
-      ]},
-      {tag:"button",control:{kind:"action",label:"提交答案",disabled:true},interaction_id:"nc_40_3"},
-    ]},
-};
-assert.equal(renderer.validateSnapshot(quizCard),true);
-const quizHost=new FakeElement("host");
-assert.equal(interactiveRenderer.renderNativeSnapshot(quizHost,quizCard),true);
-assert.equal(findTag(quizHost,"fieldset").tagName,"fieldset");
-assert.equal(findTag(quizHost,"legend").textContent,"问题：选择正确答案");
-assert.equal(findAll(quizHost,node=>node.tagName==="label").length,2);
-assert.equal(findAll(quizHost,node=>node.tagName==="input"&&node.type==="radio").length,2);
-assert.equal(findTag(quizHost,"button").disabled,true);
-
 const interactive = {
   version:1,revision:4,finality:"verified-final",assets:[],files:[],
   root:{tag:"div",children:[
@@ -915,6 +888,35 @@ const interactiveContext = {
 };
 vm.runInNewContext(interactiveRendererSource,interactiveContext);
 const interactiveRenderer=interactiveWindow.Chat2APINativeRendererV1;
+
+// Preserve native form semantics: clicking option text inside a label must
+// activate its nested radio input, and fieldset/legend keep the quiz card boundary.
+const quizCard = {
+  version:1,revision:40,finality:"verified-final",assets:[],files:[],
+  root:{tag:"fieldset",style:{borderColor:"#d7dee8",borderWidth:"1px",borderStyle:"solid",borderRadius:"10px",padding:"12px"},
+    children:[
+      {tag:"legend",text:"问题：选择正确答案"},
+      {tag:"label",children:[
+        {tag:"input",interaction_id:"nc_40_1",control:{kind:"radio",label:"选项 A",disabled:false,checked:false,group:"quiz"}},
+        {tag:"span",text:"A. 第一项"},
+      ]},
+      {tag:"label",children:[
+        {tag:"input",interaction_id:"nc_40_2",control:{kind:"radio",label:"选项 B",disabled:false,checked:true,group:"quiz"}},
+        {tag:"span",text:"B. 第二项"},
+      ]},
+      {tag:"button",control:{kind:"action",label:"提交答案",disabled:true},interaction_id:"nc_40_3"},
+    ]},
+};
+assert.equal(renderer.validateSnapshot(quizCard),true);
+const quizHost=new FakeElement("host");
+assert.equal(interactiveRenderer.renderNativeSnapshot(quizHost,quizCard,[],async()=>({ok:true})),true);
+assert.equal(findTag(quizHost,"fieldset").tagName,"fieldset");
+assert.equal(findTag(quizHost,"legend").textContent,"问题：选择正确答案");
+assert.equal(findAll(quizHost,node=>node.tagName==="label").length,2);
+assert.equal(findAll(quizHost,node=>node.tagName==="input"&&node.type==="radio").length,2);
+assert.equal(findTag(quizHost,"button").disabled,true);
+
+
 assert.equal(interactiveRenderer.renderNativeSnapshot(interactiveHost,interactive),true);
 assert.match(interactiveHost.childNodes[0].textContent,/本地预览/);
 const renderedDetails=findTag(interactiveHost,"details");
