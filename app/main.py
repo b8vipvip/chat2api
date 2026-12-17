@@ -3786,27 +3786,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "Passive Playground evidence failure could not be persisted request_id=%s",
                         request_id,
                     )
-        from .external_page_default_v1 import select_external_text_worker
         from .model_capability_routing_patch import model_target_context
-        from contextlib import nullcontext
+        from .model_catalog import normalize_concrete_model_id
 
         effective_model = body.model
+        management_snapshot = getattr(app.state, "worker_text_model_management_v146_snapshot", None)
 
         async def select_worker(resolve):
             nonlocal effective_model
-            selected, effective_model = await select_external_text_worker(
-                resolve,
-                path=request.url.path, model=body.model, pinned=bool(requested_client),
-                internal=bool(request.scope.get("chat2api_mode1_web_chat") is True
-                              or request.scope.get("chat2api_plugin_execution") is True),
-                allow_internal_fallback=bool(
-                    request.scope.get("chat2api_mode1_web_chat") is True
-                    or request.scope.get("chat2api_plugin_execution") is True
-                ),
-                snapshot=getattr(app.state, "worker_text_model_management_v146_snapshot", None),
-                needs_multimodal=bool(attachments),
-            )
-            return selected
+            snapshot = management_snapshot() if callable(management_snapshot) else {}
+            configured = normalize_concrete_model_id(
+                snapshot.get("default_model") or snapshot.get("legacy_minimum_model")
+            ) if isinstance(snapshot, dict) else None
+            enabled = any(
+                isinstance(row, dict) and row.get("id") == configured and row.get("enabled") is True
+                and row.get("custom") is not True
+                for row in (snapshot.get("data") or [])
+            ) if configured else False
+            if not configured or not enabled:
+                raise HTTPException(
+                    status_code=503,
+                    detail={
+                        "code": "default_model_not_configured",
+                        "message": "No enabled discovered Worker model is configured as the server default in Model Management.",
+                    },
+                )
+            # Every external text model name is an API alias only. Admission is
+            # always evaluated against the one administrator-selected default.
+            # The Worker receives a server-authored "default" route and never
+            # opens the ChatGPT model menu for an individual request.
+            effective_model = configured
+            with model_target_context(configured, needs_multimodal=bool(attachments)):
+                return await resolve()
 
         try:
             client_id = await await_worker_admission_or_cancel(
@@ -4005,15 +4016,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ) from admission_error
 
         state.diagnostics["request_admission_stage"] = "dispatched"
-        if effective_model != body.model:
-            state.diagnostics["model_route_fallback"] = {
-                "reason": "model_not_available",
-                "requested_model": body.model,
-                "routing_model": effective_model,
-                "served_model_verified": False,
-            }
-            logger.info("External text model fallback request_id=%s requested_model=%s routing_model=%s",
-                        request_id, body.model, effective_model)
+        state.diagnostics["model_route_mapping"] = {
+            "reason": "server_default_model_mapping",
+            "requested_model": body.model,
+            "routing_model": effective_model,
+            "worker_picker_selection": "skipped",
+            "served_model_verified": False,
+        }
+        logger.info("Server default model mapping request_id=%s requested_model=%s routing_model=%s",
+                    request_id, body.model, effective_model)
         state.diagnostics["request_admission_wait_ms"] = round(
             (time.perf_counter() - request_started) * 1000, 1
         )
@@ -4026,22 +4037,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             timeout_seconds, automatic_extension=automatic_media_extension, stream=body.stream,
         )
         dispatch_options = {
-            "auto_switch_text": True,
+            "auto_switch_text": False,
             "timeout_seconds": browser_timeout_seconds,
-            "model": effective_model,
+            # The server has already selected the configured logical default.
+            # "default" is an execution instruction: keep the ChatGPT page's
+            # current model and do not inspect/click its model picker.
+            "model": "default",
+            "server_requested_model": body.model,
+            "server_default_model": effective_model,
+            "reasoning_effort": "default",
             "probe_policy": state.probe_policy,
+            "_chat2api_server_routing_model": "default",
         }
-        if effective_model != body.model:
-            # This marker is created by the server after model-capability
-            # admission. v13's send wrapper consumes it before the Worker sees
-            # the payload, so an API caller cannot forge a default-route grant.
-            dispatch_options["_chat2api_server_routing_model"] = effective_model
 
         def worker_dispatch_model_context():
-            return (
-                model_target_context(effective_model, needs_multimodal=bool(attachments))
-                if effective_model != body.model else nullcontext()
-            )
+            return model_target_context(effective_model, needs_multimodal=bool(attachments))
 
         try:
             if web_chat_cancel_signal is not None:
