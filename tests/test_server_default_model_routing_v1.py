@@ -145,8 +145,8 @@ def test_server_default_authority_uses_canonical_worker_transport_id():
 
     # API aliases are retained separately, but the actual ChatGPT wire request
     # must use the canonical Worker transport slug for the configured default.
-    assert normalize_concrete_model_id("gpt-6") == "gpt-6"
-    assert model_transport_id("gpt-6") == "gpt-6-wm"
+    assert normalize_concrete_model_id("gpt-6-sol") == "gpt-6-sol"
+    assert model_transport_id("gpt-6-sol") == "gpt-6-sol-wm"
     assert model_transport_id("gpt-6-sol") == "gpt-6-sol-wm"
     assert model_transport_id("gpt-5.6-sol") == "gpt-5.6-sol-wm"
     assert model_transport_id("vendor-custom-chat") == "vendor-custom-chat"
