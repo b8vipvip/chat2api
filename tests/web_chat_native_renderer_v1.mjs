@@ -15,13 +15,11 @@ class FakeElement {
     };
   }
   get textContent() {
-    return this.childNodes.map(child=>child?.nodeType===3
-      ? String(child.textContent || "") : String(child?.textContent || "")).join("");
+    return String(this._textContent || "") + this.childNodes.map(child=>String(child?.textContent || "")).join("");
   }
   set textContent(value) {
     this.childNodes=[];
-    const text=String(value);
-    if(text)this.appendChild({nodeType:3,textContent:text,attributes:{},className:"",childNodes:[]});
+    this._textContent=String(value);
   }
   appendChild(node) { if(node && typeof node==="object"){node.remove?.();node.parentElement=this;} this.childNodes.push(node); return node; }
   append(...nodes) { for(const node of nodes)this.appendChild(node); }
@@ -1405,7 +1403,7 @@ assert.equal(componentSourceCards.length,0,
 assert.equal(findAll(componentHost,n=>n.className==="native-math-scroll").length,1);
 const highlightedCode=findTag(componentHost,"code");
 assert(findAll(highlightedCode,n=>n.className==="native-code-keyword").length>=1);
-function exactText(node){return node.nodeType===3?node.textContent:(node.childNodes||[]).map(exactText).join("");}
+function exactText(node){return node.nodeType===3?node.textContent:String(node._textContent||"")+(node.childNodes||[]).map(exactText).join("");}
 assert.equal(exactText(highlightedCode),"const x = 42; // comment\nreturn x;");
 
 
@@ -1600,7 +1598,7 @@ const stressSnapshot={version:1,revision:17,finality:"verified-final",assets:[],
 const stressHost=new FakeElement("div");
 assert(renderer.renderNativeSnapshot(stressHost,stressSnapshot));
 assert.equal(findAll(stressHost,node=>node.tagName==="p").length,5000);
-assert.equal(exactText(stressHost.childNodes[1]),stressExpected);
+assert.equal(exactText(stressHost),stressExpected);
 const tooManySiblings={version:1,revision:18,finality:"verified-final",assets:[],files:[],
   root:{tag:"div",children:Array.from({length:8193},()=>({tag:"p",text:"x"}))}};
 assert.equal(renderer.validateSnapshot(tooManySiblings),false);
