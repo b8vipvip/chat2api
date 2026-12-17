@@ -140,6 +140,18 @@ def test_server_default_must_be_an_enabled_discovered_model_and_is_persisted(tmp
     assert client.patch("/api/admin/text-models/gpt-6", headers=auth, json={"enabled": False}).status_code == 200
 
 
+def test_server_default_authority_uses_canonical_worker_transport_id():
+    from app.model_catalog import model_transport_id, normalize_concrete_model_id
+
+    # API aliases are retained separately, but the actual ChatGPT wire request
+    # must use the canonical Worker transport slug for the configured default.
+    assert normalize_concrete_model_id("gpt-6") == "gpt-6"
+    assert model_transport_id("gpt-6") == "gpt-6-wm"
+    assert model_transport_id("gpt-6-sol") == "gpt-6-sol-wm"
+    assert model_transport_id("gpt-5.6-sol") == "gpt-5.6-sol-wm"
+    assert model_transport_id("vendor-custom-chat") == "vendor-custom-chat"
+
+
 def test_chat_and_responses_dispatch_server_default_without_worker_picker_or_reasoning(tmp_path):
     main = (ROOT / "app/main.py").read_text("utf-8")
     responses = (ROOT / "app/responses_v108_patch.py").read_text("utf-8")
