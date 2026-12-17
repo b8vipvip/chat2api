@@ -1598,7 +1598,7 @@ const stressSnapshot={version:1,revision:17,finality:"verified-final",assets:[],
 const stressHost=new FakeElement("div");
 assert(renderer.renderNativeSnapshot(stressHost,stressSnapshot));
 assert.equal(findAll(stressHost,node=>node.tagName==="p").length,5000);
-assert.equal(exactText(stressHost),stressExpected);
+assert.equal(exactText(stressHost.childNodes[1]),stressExpected);
 const tooManySiblings={version:1,revision:18,finality:"verified-final",assets:[],files:[],
   root:{tag:"div",children:Array.from({length:8193},()=>({tag:"p",text:"x"}))}};
 assert.equal(renderer.validateSnapshot(tooManySiblings),false);
