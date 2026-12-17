@@ -173,4 +173,11 @@ def test_api_default_text_model_is_canonical_and_dynamic_router_has_no_static_al
     assert "Unsupported text model" not in router
     assert "selectValidatedModel" not in router
     assert "safeConfirmBeforeRequest" not in router
-    assert "validatedLibrary" not in router
+    # Discovery/status can read cached administrator-synchronized choices.
+    # The request execution handler must not consult them or preselect a model.
+    handler = router[router.index("handleServerMessage = async function handleDynamicModelRouting"):]
+    assert "validatedLibrary" in router
+    assert "validatedLibrary" not in handler
+    assert "model_authority" in handler
+    assert 'model_selection_strategy: "server-default-no-ui"' in handler
+    assert "model_selection_validated: false" in handler
