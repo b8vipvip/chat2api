@@ -14,6 +14,13 @@ class FakeElement {
       remove:name=>{this.className=String(this.className||"").split(/\s+/).filter(item=>item&&item!==name).join(" ");},
     };
   }
+  get textContent() {
+    return String(this._textContent || "") + this.childNodes.map(child=>String(child?.textContent || "")).join("");
+  }
+  set textContent(value) {
+    this.childNodes=[];
+    this._textContent=String(value);
+  }
   appendChild(node) { if(node && typeof node==="object"){node.remove?.();node.parentElement=this;} this.childNodes.push(node); return node; }
   append(...nodes) { for(const node of nodes)this.appendChild(node); }
   remove() { if(this.parentElement){const parent=this.parentElement;parent.childNodes=parent.childNodes.filter(child=>child!==this);this.parentElement=null;} }
@@ -888,6 +895,51 @@ const interactiveContext = {
 };
 vm.runInNewContext(interactiveRendererSource,interactiveContext);
 const interactiveRenderer=interactiveWindow.Chat2APINativeRendererV1;
+
+// Code-card toolbar actions and the preformatted body must collapse into one
+// native code card rather than rendering an outer shell plus a second inner card.
+const codeCardSnapshot = {
+  version:1,revision:41,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[
+    {tag:"span",text:"SQL"},
+    {tag:"button",interaction_id:"nc_41_1",control:{kind:"action",label:"自动换行",disabled:false}},
+    {tag:"button",control:{kind:"copy",label:"复制代码",text:"SELECT 1;"}},
+    {tag:"pre",children:[{tag:"code",text:"SELECT 1;"}]},
+  ]},
+};
+assert.equal(interactiveRenderer.validateSnapshot(codeCardSnapshot),true);
+const codeCardHost=new FakeElement("host");
+assert.equal(interactiveRenderer.renderNativeSnapshot(codeCardHost,codeCardSnapshot,[],async()=>({ok:true})),true);
+assert.equal(findAll(codeCardHost,node=>String(node.className||"").split(/\s+/).includes("native-code-block")).length,1);
+assert.equal(findAll(codeCardHost,node=>node.tagName==="pre").length,1);
+// Preserve native form semantics: clicking option text inside a label must
+// activate its nested radio input, and fieldset/legend keep the quiz card boundary.
+const quizCard = {
+  version:1,revision:40,finality:"verified-final",assets:[],files:[],
+  root:{tag:"fieldset",style:{borderColor:"#d7dee8",borderWidth:"1px",borderStyle:"solid",borderRadius:"10px",padding:"12px"},
+    children:[
+      {tag:"legend",text:"问题：选择正确答案"},
+      {tag:"label",children:[
+        {tag:"input",interaction_id:"nc_40_1",control:{kind:"radio",label:"选项 A",disabled:false,checked:false,group:"quiz"}},
+        {tag:"span",text:"A. 第一项"},
+      ]},
+      {tag:"label",children:[
+        {tag:"input",interaction_id:"nc_40_2",control:{kind:"radio",label:"选项 B",disabled:false,checked:true,group:"quiz"}},
+        {tag:"span",text:"B. 第二项"},
+      ]},
+      {tag:"button",control:{kind:"action",label:"提交答案",disabled:true},interaction_id:"nc_40_3"},
+    ]},
+};
+assert.equal(renderer.validateSnapshot(quizCard),true);
+const quizHost=new FakeElement("host");
+assert.equal(interactiveRenderer.renderNativeSnapshot(quizHost,quizCard,[],async()=>({ok:true})),true);
+assert.equal(findTag(quizHost,"fieldset").tagName,"fieldset");
+assert.equal(findTag(quizHost,"legend").textContent,"问题：选择正确答案");
+assert.equal(findAll(quizHost,node=>node.tagName==="label").length,2);
+assert.equal(findAll(quizHost,node=>node.tagName==="input"&&node.type==="radio").length,2);
+assert.equal(findTag(quizHost,"button").disabled,true);
+
+
 assert.equal(interactiveRenderer.renderNativeSnapshot(interactiveHost,interactive),true);
 assert.match(interactiveHost.childNodes[0].textContent,/本地预览/);
 const renderedDetails=findTag(interactiveHost,"details");
@@ -1351,7 +1403,7 @@ assert.equal(componentSourceCards.length,0,
 assert.equal(findAll(componentHost,n=>n.className==="native-math-scroll").length,1);
 const highlightedCode=findTag(componentHost,"code");
 assert(findAll(highlightedCode,n=>n.className==="native-code-keyword").length>=1);
-function exactText(node){return node.nodeType===3?node.textContent:(node.childNodes||[]).map(exactText).join("");}
+function exactText(node){return node.nodeType===3?node.textContent:String(node._textContent||"")+(node.childNodes||[]).map(exactText).join("");}
 assert.equal(exactText(highlightedCode),"const x = 42; // comment\nreturn x;");
 
 
@@ -1546,7 +1598,7 @@ const stressSnapshot={version:1,revision:17,finality:"verified-final",assets:[],
 const stressHost=new FakeElement("div");
 assert(renderer.renderNativeSnapshot(stressHost,stressSnapshot));
 assert.equal(findAll(stressHost,node=>node.tagName==="p").length,5000);
-assert.equal(exactText(stressHost),stressExpected);
+assert.equal(exactText(stressHost.childNodes[1]),stressExpected);
 const tooManySiblings={version:1,revision:18,finality:"verified-final",assets:[],files:[],
   root:{tag:"div",children:Array.from({length:8193},()=>({tag:"p",text:"x"}))}};
 assert.equal(renderer.validateSnapshot(tooManySiblings),false);

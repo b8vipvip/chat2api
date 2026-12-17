@@ -304,7 +304,8 @@ def _svg_attribute(key: str, value: object) -> bool:
 SAFE_TAGS = MATH_TAGS | SVG_TAGS | {"div", "p", "span", "strong", "em", "h1", "h2", "h3", "h4",
              "ul", "ol", "li", "blockquote", "pre", "code", "table", "thead",
              "tbody", "tr", "td", "th", "figure", "figcaption", "img", "hr", "br", "a",
-             "details", "summary", "input", "select", "option", "button"}
+             "details", "summary", "input", "select", "option", "button",
+             "label", "fieldset", "legend"}
 SAFE_STYLES = {
     "position": {"relative", "absolute"},
     "display": {"block", "inline", "inline-block", "flex", "inline-flex", "grid", "block math", "inline math"},
