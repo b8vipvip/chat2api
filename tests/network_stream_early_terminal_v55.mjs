@@ -7,7 +7,7 @@ const source = fs.readFileSync(new URL("../chrome_extension/network_stream_main_
 const encoder = new TextEncoder();
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
-async function testCase({ protocolEnd = false, assistantEndTurn = false, readerFailure = false } = {}) {
+async function testCase({ protocolEnd = false, assistantEndTurn = false, readerFailure = false, httpStatus = 200 } = {}) {
   const messages = [];
   const parts = [
     'data: "v1"\n\n',
@@ -28,7 +28,7 @@ async function testCase({ protocolEnd = false, assistantEndTurn = false, readerF
     releaseLock() {}
   };
   const response = {
-    ok: true, status: 200, body: {},
+    ok: httpStatus >= 200 && httpStatus < 300, status: httpStatus, body: {},
     headers: { get: () => "text/event-stream" },
     clone: () => ({ body: { getReader: () => reader } })
   };
@@ -74,3 +74,11 @@ assert.equal(noMarkerEof.filter(frame => frame.phase === "assistant-complete").l
   "SSE transport EOF without a model terminal signal is not successful");
 assert.ok(noMarkerEof.some(frame => frame.phase === "done" && frame.completion_hint === false));
 console.log("Early SSE proof survives clone reader error; a truncated stream is not completed");
+
+const rejected = await testCase({ httpStatus: 403 });
+const rejectedResponse = rejected.find(frame => frame.phase === "response");
+assert.equal(rejectedResponse?.status, 403);
+assert.equal(rejectedResponse?.ok, false);
+assert.equal(rejectedResponse?.event_stream, false,
+  "an upstream 403 must be observed as a rejection, never as successful SSE acceptance");
+console.log("Request-bound upstream HTTP rejection status remains observable");

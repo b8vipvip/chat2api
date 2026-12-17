@@ -1090,3 +1090,14 @@ assert.equal(ready(), true, "working state is re-read, not latched");
         cwd=ROOT, capture_output=True, text=True, timeout=20,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+
+def test_request_v6_upstream_403_is_request_scoped_and_never_send_unconfirmed():
+    worker = (ROOT / "chrome_extension" / "content_request_v6.js").read_text(encoding="utf-8")
+    recovery = (ROOT / "chrome_extension" / "content_network_stream_recovery_v55.js").read_text(encoding="utf-8")
+    assert "function requestScopedUpstreamHttpFailure(active)" in worker
+    assert 'active.composerFailureCode = "upstream_http_403"' in worker
+    assert "active.networkUpstreamResponseStatus = status" in recovery
+    assert "active.networkUpstreamResponseId = row.streamId" in recovery
+    assert "active.networkUpstreamResponseAt = Date.now()" in recovery
