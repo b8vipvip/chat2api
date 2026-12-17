@@ -208,11 +208,9 @@
   sendExtensionStatus = async function sendDynamicModelStatus(forceModelDiscovery = false) {
     const authority = globalThis.__CHAT2API_BACKGROUND_MODEL_LIBRARY_V145__;
     if (typeof authority?.publishStatus === "function") {
-      const result = await authority.publishStatus(false);
-      if (typeof authority?.syncObservedChoices === "function") {
-        void authority.syncObservedChoices(forceModelDiscovery ? "forced-model-router-status" : "model-router-status");
-      }
-      return result;
+      // Status publication is read-only. Model picker discovery is available
+      // only through the administrator's explicit model synchronization task.
+      return authority.publishStatus(false);
     }
     const settings = await config();
     const tabs = await chatTabs();
