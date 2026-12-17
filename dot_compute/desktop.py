@@ -282,9 +282,28 @@ class Desktop:
         return entries
 
     def import_workspace(self,files):
-        with os.scandir(self.workspace_fd) as scan:
-            if next(scan,None) is not None:
-                raise ValueError("Restore requires an empty workspace")
+        # The rootfs image pre-creates credential/cache mount points below
+        # HOME. They are deliberately excluded from checkpoints and must not
+        # make an otherwise fresh workspace look populated during restore.
+        def has_uncheckpointed_entries(directory_fd,prefix=""):
+            with os.scandir(directory_fd) as scan:
+                for entry in scan:
+                    path=(prefix+"/" if prefix else "")+entry.name
+                    if workspace_path_excluded(path):
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        child=os.open(entry.name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,
+                                      dir_fd=directory_fd)
+                        try:
+                            if has_uncheckpointed_entries(child,path):
+                                return True
+                        finally:
+                            os.close(child)
+                    else:
+                        return True
+            return False
+        if has_uncheckpointed_entries(self.workspace_fd):
+            raise ValueError("Restore requires an empty workspace")
         if not isinstance(files,list) or len(files)>MAX_FILES:
             raise ValueError("Invalid workspace entries")
         decoded={}
@@ -789,7 +808,7 @@ class Desktop:
                 created=self.import_workspace(args["files"])
                 self.ensure_user_folders()
                 if "environment" in args:
-                    self.import_environment(args["environment"])
+                    self.import_environment(args["environment"],preserve_existing=True)
             except BaseException as restore_error:
                 cleanup_errors=[]
                 try:
