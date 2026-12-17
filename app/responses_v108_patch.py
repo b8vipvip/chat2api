@@ -383,7 +383,7 @@ def _worker_dispatch_options(
         "model_authority": {
             "requested_model": requested_model,
             "routed_model": effective_model,
-            "transport_model": effective_model,
+            "transport_model": model_transport_id(effective_model) or effective_model,
             "source": "server-model-management-default",
         },
         "reasoning_effort": "default",
@@ -407,7 +407,7 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
     effective_model = requested_model
     registry.set_routing_key(principal.key_id)
     from .model_capability_routing_patch import model_target_context
-    from .model_catalog import normalize_concrete_model_id
+    from .model_catalog import normalize_concrete_model_id, model_transport_id
 
     management_snapshot = getattr(app.state, "worker_text_model_management_v146_snapshot", None)
     snapshot = management_snapshot() if callable(management_snapshot) else {}
