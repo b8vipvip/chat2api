@@ -187,7 +187,8 @@ def _idle_compatible(registry: Any, model: str, *, needs_multimodal: bool = Fals
                 f"retry after {retry_seconds}s or use a healthy compatible Worker"
             )
         compatible = eligible
-    idle = [client_id for client_id in compatible if client_id not in registry.busy_clients]
+    busy_clients = getattr(registry, "busy_clients", set())
+    idle = [client_id for client_id in compatible if client_id not in busy_clients]
     if idle:
         return idle
     # The canonical v58 server scheduler queues requests for busy Workers.
