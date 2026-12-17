@@ -18,6 +18,7 @@ from .responses_multimodal_input_v183 import needs_multimodal, resolve_responses
 from .media_handoff import StreamMediaMarkerGate
 from .token_usage import usage_for
 from .telemetry import DuplicateRequestIdentity
+from .model_catalog import model_transport_id
 
 
 PATCH_REVISION = 108
