@@ -491,6 +491,8 @@ def _merge_request_v6_dispatch_diagnostics(
     update = dict(incoming)
     update.pop(evidence_key, None)
     update.pop(elapsed_key, None)
+    # Only the scoped terminal-error path can publish this observation.
+    update.pop("response_recovery_roleless_last_anchor_state_v1", None)
     marker_key = "network_stream_parser_post_marker_state"
     if marker_key in update:
         # The archive accepts bounded state only, never raw Worker buffer data.
@@ -607,6 +609,16 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
         # Keep the producer's fixed completion-marker classification in failure
         # logs. This is diagnostic only: it cannot confirm transport EOF or
         # authorize a completed reply after AbortError.
+        if event.get("type") == "chat.error" and raw_code == "network_stream_unverified_terminal":
+            key = "response_recovery_roleless_last_anchor_state_v1"
+            state = raw_diagnostics.get(key)
+            latest_stream = raw_diagnostics.get("network_stream_id")
+            if (isinstance(state, str) and state in {
+                "unavailable", "matched", "normalization-mismatch", "compact-mismatch",
+                "unusable-anchors", "missing-first-anchor", "missing-last-anchor", "missing-both-anchors",
+            } and isinstance(latest_stream, str) and latest_stream
+                    and latest_stream == raw_diagnostics.get("network_unverified_stream_id")):
+                result[key] = state
         marker_source = raw_diagnostics.get("network_terminal_evidence_source")
         if isinstance(marker_source, str) and marker_source in {
             "sse-protocol-complete", "sse-done-marker",

@@ -1841,22 +1841,40 @@
   // Rich capture may shorten HTML while converting tables/math to Markdown.
   // Require concrete content anchors near BOTH ends of the same DOM DIV,
   // preventing a stable but truncated first half from becoming completed.
-  function rolelessRichCaptureComplete(node, markdown) {
-    if (!node || !markdown) return false;
-    const content = normalize(String(markdown)).replace(/[\x60*_|]/g, "");
+  function rolelessRichCaptureAnchorState(node, markdown) {
+    if (!node || !markdown) return "unavailable";
+    const literal = normalize(String(markdown));
+    const content = literal.replace(/[\x60*_|]/g, "");
     const blocks = [...node.querySelectorAll?.("p,h1,h2,h3,h4,h5,h6,li,pre,td,th") || []]
       .filter(visible).map(block => normalize(block.innerText || block.textContent || ""))
       .filter(text => text.length >= 20 && !transientText(text));
     const raw = normalize(node.innerText || node.textContent || "");
-    // A complete 3–220-character DIV is not a truncated rich document.
-    // Exact normalized equality plus the independent request-local SSE,
-    // fresh heading and toolbar checks are stronger than a 12-char anchor.
     if (raw.length >= 3 && raw.length <= 220)
-      return content === raw;
+      return content === raw ? "matched" : literal === raw ? "normalization-mismatch" : "compact-mismatch";
     const start = (blocks[0] || raw).slice(0, 12);
     const end = (blocks[blocks.length - 1] || raw).slice(-12);
-    return start.length >= 8 && end.length >= 8
-      && content.includes(start) && content.includes(end);
+    if (start.length < 8 || end.length < 8) return "unusable-anchors";
+    const first = content.includes(start);
+    const last = content.includes(end);
+    if (first && last) return "matched";
+    // Distinguish literal evidence from an absent heuristic anchor, without
+    // treating either the literal match or the old anchors as coverage proof.
+    if (literal.includes(start) && literal.includes(end)) return "normalization-mismatch";
+    return first ? "missing-last-anchor" : last ? "missing-first-anchor" : "missing-both-anchors";
+  }
+
+  function rolelessRichCaptureComplete(node, markdown) {
+    return rolelessRichCaptureAnchorState(node, markdown) === "matched";
+  }
+
+  function latestRolelessAnchorStateForFailure(active, current) {
+    const evidence = active.rolelessAnchorObservation;
+    if (!evidence?.streamId
+        || evidence.streamId !== active.networkStreamResponseId
+        || evidence.streamId !== active.networkUnverifiedStreamId
+        || evidence.node !== current?.latest || !current.latest?.isConnected)
+      return null;
+    return evidence.state;
   }
 
   function verifiedRolelessRichAbortCandidate(active, current) {
@@ -3903,6 +3921,8 @@
           || verifiedShortAbortCandidate(active);
         if (rendered && Date.now() - lastAbortedRenderedCaptureAt >= 750) {
           lastAbortedRenderedCaptureAt = Date.now();
+          const captureStreamId = active.networkStreamResponseId;
+          active.rolelessAnchorObservation = null;
           try {
             // Serialize the entire changed reply surface, not just the largest
             // child. The v200 TX03 case selected only a Python block while
@@ -3941,6 +3961,16 @@
             const finalText = String(bounded.text || "").trim();
             const completePartSet = parts.every(part => part.isConnected
               && visible(part) && !promptStillPresent(active));
+            const rolelessAnchorState = rendered.rolelessRichVerified
+              ? rolelessRichCaptureAnchorState(rendered.node, finalText) : null;
+            if (rolelessAnchorState !== null && captureStreamId
+                && captureStreamId === active.networkStreamResponseId) {
+              active.rolelessAnchorObservation = {
+                streamId: captureStreamId,
+                node: rendered.node,
+                state: rolelessAnchorState,
+              };
+            }
             // Fixed-schema read-only facts distinguish a bad serializer
             // from an unsafe candidate boundary. No prompt/body is logged.
             active.abortRecoveryReadOnly = {
@@ -3948,7 +3978,7 @@
               response_recovery_expected_chars: rendered.text.length,
               response_recovery_part_set_complete: completePartSet,
               response_recovery_rich_tail_complete: rendered.rolelessRichVerified
-                ? rolelessRichCaptureComplete(rendered.node, finalText) : null,
+                ? rolelessAnchorState === "matched" : null,
               response_recovery_plain_roleless_fallback: Boolean(plainFallback),
               response_recovery_compact_plain_fallback: Boolean(plainFallback && rendered.shortTextVerified),
               response_recovery_capture_pending: false,
@@ -3964,7 +3994,7 @@
                   : finalText.length >= 240)
                 && (rendered.rolelessRichVerified
                   ? finalText.length >= rendered.text.length * 0.65
-                    && rolelessRichCaptureComplete(rendered.node, finalText)
+                    && rolelessAnchorState === "matched"
                   : finalText.length >= rendered.text.length * 0.85)
                 && !internalToolPayload(finalText)
                 && !promptStillPresent(active) && !upstreamStillWorking()) {
@@ -4136,6 +4166,7 @@
             network_unverified_transport_error_seen:
               Boolean(active.networkTerminalTransportErrorAt),
             network_stream_unverified_end: true,
+            response_recovery_roleless_last_anchor_state_v1: latestRolelessAnchorStateForFailure(active, current),
             network_unverified_fail_closed_after_page_idle: true,
             network_unverified_image_creation_requested: imageCreationRequested,
             network_unverified_idle_failure_grace_ms: imageCreationRequested ? 180000 : 20000,
