@@ -261,6 +261,7 @@
     let assistantRoleSeen = false;
     let fallbackText = "";
     let terminalPosted = false;
+    let terminalSequence = 0;
     let authoritativePatchSeen = false;
 
     // A verified SSE completion must not wait for response.clone() EOF.
@@ -271,11 +272,12 @@
       terminalPosted = true;
       onTerminalObserved?.();
       state.completions += 1;
+      terminalSequence = ++sequence;
       post({
         channel: CHANNEL,
         phase: "assistant-complete",
         stream_id: streamId,
-        sequence: ++sequence,
+        sequence: terminalSequence,
         text: latestText,
         chars: latestText.length,
         completion_hint: true,
@@ -421,8 +423,16 @@
       },
       peek() {
         // Read-only diagnostics. A parser snapshot never owns HTTP completion.
+        // The remainder may be any SSE data, not necessarily the assistant's
+        // tail. Never decode it as a full event or include its contents.
+        const bufferedData = /(?:^|\n)data:/.test(buffer);
+        const newerSnapshot = sequence > terminalSequence;
+        const postMarkerState = !terminalPosted ? "no-marker"
+          : newerSnapshot && bufferedData ? "snapshot-and-buffered-data"
+          : newerSnapshot ? "snapshot"
+          : bufferedData ? "buffered-data" : "no-snapshot-or-buffered-data";
         return { assistant_chars: latestText.length, assistant_role_seen: assistantRoleSeen,
-          completion_hint: terminalPosted, sequence };
+          completion_hint: terminalPosted, sequence, postMarkerState };
       },
       finish() {
         if (buffer.trim()) processEvent(buffer);
@@ -609,6 +619,7 @@
         chunks, bytes, assistant_chars: evidence.assistant_chars,
         assistant_role_seen: evidence.assistant_role_seen,
         completion_hint: evidence.completion_hint,
+        parser_post_marker_state: evidence.postMarkerState,
       });
     } finally {
       if (!nativeEof) {

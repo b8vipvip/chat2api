@@ -129,6 +129,10 @@
 
   async function diagnostics(row, detail) {
     const active = activeRequest();
+    const currentStream = active?.requestId === row.requestId
+      && active.networkStreamResponseId === row.streamId;
+    const phase = String(detail.phase || "");
+    const parserState = detail.parser_post_marker_state;
     state.diagnostics += 1;
     await emit({
       type: "chat.diagnostics",
@@ -189,6 +193,12 @@
           ["no-native-abort","no-marker-observed","marker-observed-after-abort",
             "marker-observed-before-abort"].includes(detail.terminal_marker_abort_order)
             ? detail.terminal_marker_abort_order : null,
+        // Stale responses must not set or clear the current stream's hint.
+        ...(currentStream && /^(?:response|error)$/.test(phase) ? {
+          network_stream_parser_post_marker_state: phase === "error" &&
+            ["no-marker","snapshot","buffered-data","snapshot-and-buffered-data",
+              "no-snapshot-or-buffered-data"].includes(parserState) ? parserState : null,
+        } : {}),
         network_stream_clone_last_chunk_age_ms:
           Number.isFinite(detail.clone_last_chunk_age_ms)
             ? Number(detail.clone_last_chunk_age_ms) : null,

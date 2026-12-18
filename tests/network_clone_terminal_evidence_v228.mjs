@@ -110,7 +110,8 @@ async function isolatedSession(){
   assert.equal(active.networkObservedAt,0);
   send("current-old","assistant-snapshot",{text:"stale longer text",sequence:3});
   send("current-old","error",{error:"late stale AbortError",signal_aborted:true,
-    terminal_marker_abort_order:"unrecognized source data"});
+    terminal_marker_abort_order:"unrecognized source data",
+    parser_post_marker_state:"buffered-data"});
   for(let i=0;i<6;i++)await tick();
   assert.equal(active.networkStreamEndedWithoutTerminalAt,0);
   assert.equal(active.networkTerminalTransportErrorAt,0);
@@ -142,11 +143,24 @@ async function isolatedSession(){
     await tick();
     assert.equal(active.networkTerminalText,tail ? full : beginning);
     assert.equal(active.networkTerminalTransportDoneAt,0,"visible text is only an observation");
-    send(stream,outcome,{completion_hint:true,sequence:4,error:"network-observer-read-AbortError"});
+    send(stream,outcome,{completion_hint:true,sequence:4,error:"network-observer-read-AbortError",
+      parser_post_marker_state:"unrecognized source data"});
     await tick();
     assert.equal(Boolean(active.networkTerminalTransportDoneAt),outcome==="done");
     assert.equal(Boolean(active.networkTerminalTransportErrorAt),outcome==="error");
+    if(outcome==="error"){
+      const diag=frames.find(f=>f.diagnostics?.network_stream_id===stream && f.diagnostics.network_stream_phase==="error");
+      assert.equal(diag?.diagnostics.network_stream_parser_post_marker_state,null);
+    }
   }
+  send("overlap-old","response",{event_stream:true,status:200});
+  send("overlap-new","response",{event_stream:true,status:200});
+  send("overlap-old","error",{parser_post_marker_state:"buffered-data"});
+  await tick();
+  const overlapError=frames.find(f=>f.diagnostics?.network_stream_id==="overlap-old"
+    && f.diagnostics.network_stream_phase==="error");
+  assert.equal(overlapError?.diagnostics.network_stream_stale_relative_to_request,true);
+  assert.equal(Object.hasOwn(overlapError.diagnostics,"network_stream_parser_post_marker_state"),false);
   assert.ok(frames.some(f=>f?.diagnostics?.network_stream_stale_relative_to_request===true),
     "stale errors may be observed diagnostically but never own request terminal");
 }
@@ -220,6 +234,7 @@ async function markerOrderSession(expected, abortPoint, includeMarker=true){
   assert.ok(error);
   assert.equal(error.terminal_marker_abort_order,expected);
   assert.equal(error.completion_hint,includeMarker);
+  assert.equal(error.parser_post_marker_state, includeMarker ? "no-snapshot-or-buffered-data" : "no-marker");
   assert.equal(posts.some(f=>f.phase==="done"),false,"classified errors remain unverified");
   assert.equal(JSON.stringify(error).includes("private synthetic reason"),false);
 }
@@ -294,6 +309,11 @@ async function richTailAcrossResponseClone(mode){
         "late tail parsed after split UTF-8");
     }
   }
+  const bufferedExtra=mode==="late-tail-plus-buffer-abort";
+  if(bufferedExtra){
+    await feed(enc.encode('data: {"omitted":"private synthetic piece"'));
+    await until(()=>posts.some(f=>f.phase==="chunk"&&f.chunks===5),"extra partial frame read");
+  }
   const clean=mode==="late-tail-eof";
   if(clean){
     stream.close();
@@ -314,13 +334,24 @@ async function richTailAcrossResponseClone(mode){
   assert.equal(Boolean(active.networkTerminalTransportDoneAt),clean);
   assert.equal(Boolean(active.networkTerminalTransportErrorAt),!clean);
   assert.equal(diagnostics.some(f=>f?.diagnostics?.network_stream_terminal_proof===true),clean);
+  if(!clean){
+    const expected=bufferedExtra ? "snapshot-and-buffered-data"
+      : tailParsed ? "snapshot" : tailSent ? "buffered-data" : "no-snapshot-or-buffered-data";
+    const failure=posts.find(f=>f.phase==="error");
+    assert.equal(failure?.parser_post_marker_state,expected);
+    assert.equal(JSON.stringify(failure).includes(token),false);
+    assert.equal(JSON.stringify(failure).includes("private synthetic piece"),false);
+    const diag=diagnostics.find(f=>f.diagnostics?.network_stream_phase==="error");
+    assert.equal(diag?.diagnostics.network_stream_parser_post_marker_state,expected);
+  }
   console.log(mode+": supplied/page/parser="+[tailSent,tailSent,tailParsed].join("/")+
     "; terminal="+clean);
 }
 
 
 await isolatedSession();
-for(const mode of ["missing-tail-abort","unframed-tail-abort","late-tail-abort","late-tail-eof"])
+for(const mode of ["missing-tail-abort","unframed-tail-abort","late-tail-abort",
+  "late-tail-plus-buffer-abort","late-tail-eof"])
   await richTailAcrossResponseClone(mode);
 await markerOrderSession("marker-observed-before-abort",2);
 await markerOrderSession("marker-observed-after-abort",1);
