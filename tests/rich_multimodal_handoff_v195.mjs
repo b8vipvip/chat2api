@@ -65,6 +65,20 @@ const table = E("table", E("tr", E("th", T("字段")), E("th", T("值"))),
   E("tr", E("td", T("类型")), E("td", E("strong", T("重要")))));
 const tableText = rich.extractMarkdown(table);
 assert.ok(tableText.includes("| 类型 | **重要** |"), "table cells must preserve inline formatting");
+{
+  const cap = new ElementNode("caption", {style:"caption-side: bottom"}, [T("表题")]);
+  const aligned = E("table", cap, E("tr", E("th", T("指标")), E("th", T("值")), E("th", T("备注"))),
+    E("tr", E("td", T("A|B")),
+      new ElementNode("td", {style:"text-align: right"}, [T("7")]),
+      new ElementNode("td", {align:"center"}, [T("OK")])));
+  assert.equal(rich.extractMarkdown(aligned),
+    "| 指标 | 值 | 备注 |\n| --- | ---: | :---: |\n| A\\|B | 7 | OK |\n\n表题");
+  const conflict=E("table",E("caption",T("上方表题")),E("tr",E("th",T("值"))),
+    E("tr",new ElementNode("td",{align:"right"},[T("7")])),
+    E("tr",new ElementNode("td",{align:"left"},[T("8")])));
+  assert.equal(rich.extractMarkdown(conflict),"上方表题\n\n| 值 |\n| --- |\n| 7 |\n| 8 |");
+}
+
 
 const findFunction = (start, end) => {
   const begin = controllerSource.indexOf("  function " + start + "(");
