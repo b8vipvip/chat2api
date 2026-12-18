@@ -1333,6 +1333,32 @@ assert.equal(findTag(themeHost,"button").style.backgroundColor,"#ffffff",
 assert.equal(JSON.stringify(themeSnapshot),beforeThemeRender,"rendering must not mutate archive evidence");
 
 
+
+const captionSnapshot={version:1,revision:11,finality:"verified-final",assets:[],files:[],root:{tag:"div",children:[
+  {tag:"table",children:[
+    {tag:"caption",text:"Quarterly totals",style:{captionSide:"bottom",textAlign:"left"}},
+    {tag:"tbody",children:[{tag:"tr",children:[{tag:"td",text:"42",style:{textAlign:"right"}}]}]},
+  ]},
+]}};
+const captionHost=new FakeElement("div");
+assert.equal(renderer.renderNativeSnapshot(captionHost,captionSnapshot),true);
+const captionTable=findTag(captionHost,"table");
+assert.equal(captionTable.parentElement.className,"native-table-scroll");
+assert.equal(captionTable.childNodes[0].tagName,"caption");
+assert.equal(captionTable.childNodes[0].textContent,"Quarterly totals");
+assert.equal(captionTable.childNodes[0].style.captionSide,"bottom");
+assert.equal(findTag(captionHost,"td").style.textAlign,"right");
+for(const mutate of [
+  snap=>snap.root.children.push({tag:"caption",text:"outside"}),
+  snap=>snap.root.children[0].children.push({tag:"caption",text:"second"}),
+  snap=>{snap.root.children[0].style={captionSide:"bottom"};},
+  snap=>{snap.root.children[0].children[0].style.captionSide="unexpected";},
+]) {
+  const invalidCaption=JSON.parse(JSON.stringify(captionSnapshot));
+  mutate(invalidCaption);
+  assert.equal(renderer.renderNativeSnapshot(new FakeElement("div"),invalidCaption),false);
+}
+
 // Regression: a 768px reply contained a 1558px Worker full-bleed flex
 // wrapper and an empty decoration sibling. The table itself was 768px.
 // Replay must retain semantic rows, not the original viewport geometry.

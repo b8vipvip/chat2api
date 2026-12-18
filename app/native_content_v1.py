@@ -302,7 +302,7 @@ def _svg_attribute(key: str, value: object) -> bool:
 
 
 SAFE_TAGS = MATH_TAGS | SVG_TAGS | {"div", "p", "span", "strong", "em", "h1", "h2", "h3", "h4",
-             "ul", "ol", "li", "blockquote", "pre", "code", "table", "thead",
+             "ul", "ol", "li", "blockquote", "pre", "code", "table", "caption", "thead",
              "tbody", "tr", "td", "th", "figure", "figcaption", "img", "hr", "br", "a",
              "details", "summary", "input", "select", "option", "button",
              "label", "fieldset", "legend"}
@@ -927,6 +927,8 @@ def validate_native_snapshot(payload: object) -> dict:
                     raise ValueError("Native tablist has multiple selected tabs")
         if tag == "summary" and parent_tag != "details":
             raise ValueError("Summary must belong to a disclosure")
+        if tag == "caption" and parent_tag != "table":
+            raise ValueError("Caption must belong directly to a table")
         if tag == "option" and parent_tag != "select":
             raise ValueError("Option must belong to a select")
         if "href" in value:
@@ -1020,6 +1022,8 @@ def validate_native_snapshot(payload: object) -> dict:
                     styles[key] = item
                 elif key == "padding" and len(item) <= 64 and PADDING_SHORTHAND.fullmatch(item):
                     styles[key] = item
+                elif key == "captionSide" and tag == "caption" and item in {"top", "bottom"}:
+                    styles[key] = item
                 elif key == "borderSpacing" and tag == "table" and len(item) <= 36 and BORDER_SPACING.fullmatch(item):
                     styles[key] = item
                 elif key == "gridTemplateColumns" and len(item) <= 120 and GRID_COLUMNS.fullmatch(item):
@@ -1078,6 +1082,9 @@ def validate_native_snapshot(payload: object) -> dict:
                              if isinstance(child, dict) and child.get("tag") == "summary"]
                 if len(summaries) > 1 or (summaries and summaries[0] != 0):
                     raise ValueError("Disclosure may have at most one leading summary")
+            if tag == "table" and sum(isinstance(child, dict) and child.get("tag") == "caption"
+                                      for child in children) > 1:
+                raise ValueError("Table may have at most one caption")
             # Namespace integrity: no HTML/script/image descendants under
             # MathML. Existing validated HTML content remains unchanged.
             if tag in MATH_TAGS and any(not isinstance(child, dict)
