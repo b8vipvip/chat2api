@@ -261,10 +261,13 @@
         let payload;
         try { payload = JSON.parse(dataLines.join("\n")); }
         catch { return; }
+        // A valid JSON scalar is not a valid journal event body, and must
+        // not swallow a later authoritative terminal or advance its cursor.
+        if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
         try {
           notifyEvent(Object.freeze({
             ...safeRecord, id:eventId, event:eventName,
-            data:payload && typeof payload === "object" ? payload : {},
+            data:payload,
           }));
         } catch { /* UI observer failure cannot change replay state. */ }
 
@@ -278,7 +281,7 @@
           const status = String(payload.status || (
             eventName === "delivery.cancelled" ? "cancelled" :
             eventName === "delivery.error" ? "error" :
-            eventName === "recovery.stalled" ? "stalled" : "unknown"
+            (eventName === "delivery.stalled" || eventName === "recovery.stalled") ? "stalled" : "unknown"
           ));
           terminal = {
             status,terminal:true,active:false,
