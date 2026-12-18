@@ -285,7 +285,13 @@
           return { ok: true, token: state.mutation.token, reentrant: true, expires_at: state.mutation.expires_at };
         }
         state.acquire_busy += 1;
-        return { ok: false, busy: true, reason: "another_tab_is_writing_composer" };
+        // Snapshot of the primary lease, not a claim about its entire lifetime
+        // or concurrent reentrant work. No owner identifiers leave the coordinator.
+        return {
+          ok: false, busy: true, reason: "another_tab_is_writing_composer",
+          blocking_phase: isCleanup(state.mutation.purpose) ? "cleanup"
+            : state.mutation.write_finished ? "awaiting_submit" : "writing",
+        };
       }
       const now = Date.now();
       state.mutation = {

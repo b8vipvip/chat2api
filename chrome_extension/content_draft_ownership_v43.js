@@ -46,7 +46,20 @@
     return Math.max(250, Math.min(cap, Number(timeoutMs) || UI_MUTATION_LEASE_WAIT_MS));
   }
 
-  async function acquireProfileMutationLease(requestId, purpose, timeoutMs, cancelled) {
+  // Time only the existing awaits. This fixed vocabulary never records owners,
+  // purposes, credentials, or text, and the per-request counters are bounded.
+  async function measureComposerWait(evidence, key, task) {
+    if (!evidence) return task();
+    const started = performance.now();
+    try {
+      return await task();
+    } finally {
+      const elapsed = Math.max(0, Math.round(performance.now() - started));
+      evidence[key] = Math.min(300000, (evidence[key] || 0) + elapsed);
+    }
+  }
+
+  async function acquireProfileMutationLease(requestId, purpose, timeoutMs, cancelled, evidence) {
     const id = String(requestId || "").trim();
     const startedAt = Date.now();
     const maxWait = mutationWaitBudget(purpose, timeoutMs);
@@ -55,11 +68,11 @@
       if (cancelled?.()) throw new Error("Composer wait cancelled");
       let response;
       try {
-        response = await chrome.runtime.sendMessage({
+        response = await measureComposerWait(evidence, "coordinator_rpc_ms", () => chrome.runtime.sendMessage({
           type: "chat2api.composer-profile.acquire",
           requestId: id,
           purpose: String(purpose || "unknown").slice(0, 80),
-        });
+        }));
       } catch (_) {
         throw new Error("Worker-wide composer/window coordinator is unavailable");
       }
@@ -131,7 +144,12 @@
       reason = response.reason;
       // Only contention with a live writer justifies the additional grace.
       if (reason !== "another_tab_is_writing_composer" && Date.now() - startedAt >= 60000) break;
-      await delay(Date.now() - startedAt < 2000 ? 50 : 250);
+      const phase = response.blocking_phase;
+      const waitKey = reason !== "another_tab_is_writing_composer" ? "profile_gate_observed_ms"
+        : phase === "writing" ? "writer_observed_ms"
+          : phase === "awaiting_submit" ? "awaiting_submit_observed_ms"
+            : phase === "cleanup" ? "cleanup_observed_ms" : "unspecified_owner_observed_ms";
+      await measureComposerWait(evidence, waitKey, () => delay(Date.now() - startedAt < 2000 ? 50 : 250));
     }
     const error = new Error("Worker-wide composer mutation is busy: another tab is writing a prompt or a new window is not verified empty");
     error.code = ({
@@ -210,7 +228,7 @@
     };
   }
 
-  async function acquireUiMutationLease(requestId, purpose = "unknown", timeoutMs = UI_MUTATION_LEASE_WAIT_MS, cancelled) {
+  async function acquireUiMutationLease(requestId, purpose = "unknown", timeoutMs = UI_MUTATION_LEASE_WAIT_MS, cancelled, evidence) {
     const id = String(requestId || "").trim();
     if (!id) throw new Error("ChatGPT UI mutation lease requires a request ID");
     const startedAt = Date.now();
@@ -229,10 +247,10 @@
         if (Date.now() - startedAt >= maxWait) {
           throw new Error("ChatGPT composer is busy with another UI mutation");
         }
-        await delay(25);
+        await measureComposerWait(evidence, "same_tab_lease_ms", () => delay(25));
       }
       const remaining = Math.max(250, maxWait - (Date.now() - startedAt));
-      const profileLease = await acquireProfileMutationLease(id, purpose, remaining, cancelled);
+      const profileLease = await acquireProfileMutationLease(id, purpose, remaining, cancelled, evidence);
       if (cancelled?.() || Date.now() - startedAt >= maxWait) {
         await profileLease.release();
         throw new Error("Composer wait cancelled or expired");

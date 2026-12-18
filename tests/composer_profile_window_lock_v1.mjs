@@ -67,7 +67,9 @@ assert.equal(blockedWindow.ok,false);
 assert.equal(blockedWindow.reason,"composer_mutation_in_progress");
 const blockedOtherTab=await coordinator.acquireMutationLease("req_writing_b","request-compose-submit",senderB);
 assert.equal(blockedOtherTab.ok,false);
-assert.equal(blockedOtherTab.busy,true);
+assert.deepEqual(JSON.parse(JSON.stringify(blockedOtherTab)), {
+  ok:false, busy:true, reason:"another_tab_is_writing_composer", blocking_phase:"writing",
+});
 
 const reentrant=await coordinator.acquireMutationLease("req_writing_a","draft-cleanup",senderA);
 assert.equal(reentrant.ok,true);
@@ -141,6 +143,9 @@ const sending=await afterMutationRestart.acquireMutationLease("req_sending","req
 assert.equal((await afterMutationRestart.renewMutationLease("req_sending",sending.token,senderB,"finished")).ok,false);
 assert.equal(afterMutationRestart.snapshot().prompt_write_active,true);
 assert.equal((await afterMutationRestart.renewMutationLease("req_sending",sending.token,senderA,"finished")).ok,true);
+assert.equal((await afterMutationRestart.acquireMutationLease(
+  "req_next_sender", "request-compose-submit", senderB,
+)).blocking_phase,"awaiting_submit");
 const awaitingProof=makeContext();
 assert.equal((await awaitingProof.renewMutationLease("req_sending",sending.token,senderA)).ok,true);
 assert.equal(awaitingProof.snapshot().prompt_write_active,false);
@@ -185,6 +190,9 @@ const exactCleanup=await dirtyRestart.acquireMutationLease(
 );
 assert.equal(exactCleanup.ok,true,
   "the dirty tab may acquire the cleanup-only recovery lease for its exact prior request");
+assert.equal((await dirtyRestart.acquireMutationLease(
+  "req_next_sender", "request-compose-submit", senderB,
+)).blocking_phase,"cleanup");
 const duringCleanup=await dirtyRestart.tryAcquireWindowPermit("idle-cleanup");
 assert.equal(duringCleanup.busy,true,
   "a cleanup that is clearing a shared composer must finish before another window is created");
