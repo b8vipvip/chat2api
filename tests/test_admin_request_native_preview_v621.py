@@ -38,7 +38,7 @@ def test_native_preview_builds_dom_from_approved_elements_without_raw_html():
     assert "requestHistoryNativeTags" in SOURCE
     assert "requestHistoryNativeStyles" in SOURCE
     assert "requestHistoryNativeNode" in SOURCE
-    assert ":document.createElement(value.tag)" in SOURCE
+    assert ":document.createElement(value.tag==='a'?'span':value.tag)" in SOURCE
     assert "document.createElementNS('http://www.w3.org/1998/Math/MathML',value.tag)" in SOURCE
     assert "node.textContent=value.text" in SOURCE
     assert "node.style[key]=raw" in SOURCE
@@ -108,7 +108,6 @@ def test_17b4_admin_renderer_accepts_4000_nodes_but_not_30001():
     )[0]
     js = """
     const assert=require('node:assert/strict');
-    const requestHistoryNativeTags=new Set('div p span strong em h1 h2 h3 h4 ul ol li blockquote pre code table thead tbody tr td th figure figcaption img hr br svg g path line rect circle ellipse polyline polygon text tspan defs clippath math semantics mrow mi mo mn msub mfrac mtext mover munder munderover msup msubsup msqrt mroot'.split(' '));
     const requestHistoryNativeMathTags=new Set('math semantics mrow mi mo mn msub mfrac mtext mover munder munderover msup msubsup msqrt mroot'.split(' '));
     const requestHistoryNativeSvgTags=new Set('svg g path line rect circle ellipse polyline polygon text tspan defs clippath'.split(' '));
     const requestHistoryNativeSvgAttrs=new Set('viewBox width height preserveAspectRatio x y dx dy x1 x2 y1 y2 cx cy r rx ry d points transform fill stroke stroke-width stroke-linecap stroke-linejoin stroke-dasharray opacity fill-opacity stroke-opacity text-anchor dominant-baseline font-size font-weight id clip-path'.split(' '));
@@ -121,6 +120,7 @@ def test_17b4_admin_renderer_accepts_4000_nodes_but_not_30001():
          appendChild(c){this.children.push(c)}};}
     };
     function requestHistoryNativeNode("""
+    js = "const requestHistoryNativeTags=" + SOURCE.split("const requestHistoryNativeTags=", 1)[1].split("const requestHistoryNativeMathTags=", 1)[0] + js
     js += renderer
     js += """
     const safe={
@@ -134,6 +134,18 @@ def test_17b4_admin_renderer_accepts_4000_nodes_but_not_30001():
     assert.ok(budget.count>3200 && budget.count<6400,budget.count);
     assert.equal(rendered.children.length,50);
     assert.equal(rendered.children[49].children[79].textContent,'49-79');
+
+    const mixed=requestHistoryNativeNode({tag:'div',children:[
+      {tag:'table',children:[{tag:'caption',text:'Totals'},
+        {tag:'tbody',children:[{tag:'tr',children:[{tag:'td',text:'7'}]}]}]},
+      {tag:'a',href:'https://example.com',text:'Reference label'}
+    ]},[],{count:0});
+    assert.equal(mixed.children[0].children[0].tag,'caption');
+    assert.equal(mixed.children[0].children[0].textContent,'Totals');
+    assert.equal(mixed.children[1].tag,'span','admin preview must not activate snapshot links');
+    assert.equal(mixed.children[1].textContent,'Reference label');
+    assert.equal('href' in mixed.children[1],false);
+    assert.throws(()=>requestHistoryNativeNode({tag:'caption',text:'orphan'},[],{count:0}),/原生快照结构无效/);
 
     // 2a43's 165 children and >24 levels must survive the actual renderer.
     let deep={tag:'p',text:'last deep section'};
@@ -244,3 +256,55 @@ def test_image_identity_fetch_does_not_block_request_terminal_unboundedly():
     assert "const deadline=Date.now()+3500" in worker
     assert "Promise.race([" in worker
     assert "active.nativeIdentityVerifiedCount=digests.size" in worker
+
+
+def test_native_preview_binds_verified_final_to_both_request_id_formats():
+    import subprocess
+
+    loader = SOURCE.split("async function requestHistoryLoadNativePreview(", 1)[1].split(
+        "// Archive state belongs", 1
+    )[0]
+    js = """
+    const assert=require('node:assert/strict');
+    let currentId, finality, fetchPaths=[];
+    const markers=new Map();
+    const preview={replaceChildren(){},appendChild(){},removeAttribute:k=>markers.delete(k),
+      setAttribute:(k,v)=>markers.set(k,v)};
+    const status={}, button={};
+    const document={getElementById:id=>id.endsWith('Status')?status:id.endsWith('Mode')?button:preview};
+    const requestHistoryMediaSequence=1;
+    const requestHistoryNativeNode=()=>({});
+    const api=async path=>{
+      fetchPaths.push(path);
+      assert.equal(path,'/api/admin/requests/'+encodeURIComponent(currentId)+'/native-content');
+      return {snapshot_finality:finality,layout_summary:{images:0,nodes:1,grid:0},
+        snapshot:{version:1,root:{tag:'p',text:'synthetic'}}};
+    };
+    async function requestHistoryLoadNativePreview("""
+    js += loader
+    js += """
+    const key='data-chat2api-native-render-request-id';
+    const state='data-chat2api-native-render-finality';
+    (async()=>{
+      for(const id of ['req_0123456789abcdef0123456789abcdef',
+        'req_01234567-89ab-cdef-0123-456789abcdef']){
+        currentId=id; finality='verified-final';
+        await requestHistoryLoadNativePreview(id,{},1);
+        assert.equal(markers.get(key),id);
+        assert.equal(markers.get(state),'verified-final');
+      }
+      finality='live-provisional';
+      await requestHistoryLoadNativePreview(currentId,{},1);
+      assert.equal(markers.has(key),false);
+      assert.equal(markers.has(state),false);
+      finality='verified-final'; currentId='req_01234567-89ab-cdef-0123-456789abcdeg';
+      await requestHistoryLoadNativePreview(currentId,{},1);
+      assert.equal(markers.has(key),false);
+      currentId='req_01234567-89ab-cdef-0123-456789abcdef';
+      await requestHistoryLoadNativePreview(currentId,{},0);
+      assert.equal(markers.has(key),false);
+      assert.equal(fetchPaths.length,5);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """
+    result = subprocess.run(["node", "-e", js], cwd=ROOT, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr + result.stdout

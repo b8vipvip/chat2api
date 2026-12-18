@@ -252,7 +252,7 @@
       || pointer.endsWith("/output_text");
   }
 
-  function streamParser(streamId) {
+  function streamParser(streamId, onTerminalObserved) {
     let buffer = "";
     let sequence = 0;
     let latestText = "";
@@ -261,6 +261,7 @@
     let assistantRoleSeen = false;
     let fallbackText = "";
     let terminalPosted = false;
+    let terminalSequence = 0;
     let authoritativePatchSeen = false;
 
     // A verified SSE completion must not wait for response.clone() EOF.
@@ -269,12 +270,14 @@
     function publishExplicitTerminal(source) {
       if (terminalPosted || !assistantRoleSeen || !latestText) return;
       terminalPosted = true;
+      onTerminalObserved?.();
       state.completions += 1;
+      terminalSequence = ++sequence;
       post({
         channel: CHANNEL,
         phase: "assistant-complete",
         stream_id: streamId,
-        sequence: ++sequence,
+        sequence: terminalSequence,
         text: latestText,
         chars: latestText.length,
         completion_hint: true,
@@ -420,8 +423,16 @@
       },
       peek() {
         // Read-only diagnostics. A parser snapshot never owns HTTP completion.
+        // The remainder may be any SSE data, not necessarily the assistant's
+        // tail. Never decode it as a full event or include its contents.
+        const bufferedData = /(?:^|\n)data:/.test(buffer);
+        const newerSnapshot = sequence > terminalSequence;
+        const postMarkerState = !terminalPosted ? "no-marker"
+          : newerSnapshot && bufferedData ? "snapshot-and-buffered-data"
+          : newerSnapshot ? "snapshot"
+          : bufferedData ? "buffered-data" : "no-snapshot-or-buffered-data";
         return { assistant_chars: latestText.length, assistant_role_seen: assistantRoleSeen,
-          completion_hint: terminalPosted, sequence };
+          completion_hint: terminalPosted, sequence, postMarkerState };
       },
       finish() {
         if (buffer.trim()) processEvent(buffer);
@@ -487,6 +498,11 @@
         native_pagehide_persisted: pagehidePersisted,
         native_visibility_hidden_during_stream: Boolean(
           visibilityHiddenAt && visibilityHiddenAt >= observerStartedAt),
+        // Order of observation, not proof of why the page signal aborted.
+        terminal_marker_abort_order: !(nativeSignalAbortAt || signal?.aborted)
+          ? "no-native-abort" : markerSawAbortedSignal === null
+            ? "no-marker-observed" : markerSawAbortedSignal
+              ? "marker-observed-after-abort" : "marker-observed-before-abort",
         clone_last_chunk_age_ms: lastChunkAt ? Date.now() - lastChunkAt : null,
         clone_reader_failure_kind: signal?.aborted || nativeSignalAbortAt
           ? "page-fetch-signal-aborted" : "clone-reader-without-native-abort",
@@ -500,6 +516,7 @@
     const observerStartedAt = Date.now();
     const signalInitiallyAborted = signal?.aborted === true;
     let nativeSignalAbortAt = signalInitiallyAborted ? observerStartedAt : 0;
+    let markerSawAbortedSignal = null;
     let pagehideAt=0, pagehidePersisted=false, visibilityHiddenAt=0;
     // Never send AbortSignal.reason itself: it can include arbitrary page
     // contents. Only allow well-known exception kinds, with an explicit
@@ -561,7 +578,9 @@
       return;
     }
     const decoder = decoderFactory();
-    const parser = streamParser(streamId);
+    const parser = streamParser(streamId, () => {
+      markerSawAbortedSignal = Boolean(nativeSignalAbortAt || signal?.aborted);
+    });
     let chunks = 0;
     let bytes = 0;
     let stage = "read";
@@ -600,6 +619,7 @@
         chunks, bytes, assistant_chars: evidence.assistant_chars,
         assistant_role_seen: evidence.assistant_role_seen,
         completion_hint: evidence.completion_hint,
+        parser_post_marker_state: evidence.postMarkerState,
       });
     } finally {
       if (!nativeEof) {

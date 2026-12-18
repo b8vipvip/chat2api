@@ -2663,6 +2663,7 @@
     if (tag==="table") {
       const wrapper=document.createElement("div");
       wrapper.className="native-table-scroll";
+      wrapper.setAttribute("tabindex","0");
       wrapper.appendChild(element);
       return wrapper;
     }
@@ -2837,7 +2838,12 @@
     try {
       const state = document.createElement("div");
       state.className = "native-delivery-state";
-      state.textContent = (snapshot.finality === "verified-final" ? "ChatGPT 原生内容 · 终态快照已校验" : "ChatGPT 原生内容 · 实时更新，最终校验中") +
+      const deliveryStatus = snapshot.finality === "verified-final"
+        ? "ChatGPT 原生内容 · 终态快照已校验"
+        : options?.interruptedPreview === true
+          ? "请求中断 · 下方是未确认完整的回复预览"
+          : "ChatGPT 原生内容 · 实时更新，最终校验中";
+      state.textContent = deliveryStatus +
         (hasLocalOnlyControls(snapshot.root,onInteraction) ? " · 部分控件仅在本地预览" : "");
       const references = normalizeSourceReferences(sourceReferences);
       const inlineReferenceUrls=new Set();

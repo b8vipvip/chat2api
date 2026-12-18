@@ -491,6 +491,15 @@ def _merge_request_v6_dispatch_diagnostics(
     update = dict(incoming)
     update.pop(evidence_key, None)
     update.pop(elapsed_key, None)
+    marker_key = "network_stream_parser_post_marker_state"
+    if marker_key in update:
+        # The archive accepts bounded state only, never raw Worker buffer data.
+        marker_state = update[marker_key]
+        if not isinstance(marker_state, str) or marker_state not in {
+            "no-marker", "snapshot", "buffered-data", "snapshot-and-buffered-data",
+            "no-snapshot-or-buffered-data",
+        }:
+            update[marker_key] = None
     target.update(update)
 
     if isinstance(incoming_evidence, dict):
