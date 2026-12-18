@@ -187,3 +187,95 @@ def test_mode_filter_matches_table_and_batch_log_export_and_keeps_legacy_unknown
             assert manifest["requests"][0]["execution_mode"] == "mode1"
             report = json.loads(archive.read(manifest["requests"][0]["filename"]))
             assert report["request"]["execution_mode"] == "mode1"
+
+
+def test_mode1_abort_tail_diagnostic_reaches_admin_archive_without_final_reply(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    app = _app(tmp_path)
+    monkeypatch.setattr(main_module, "same_origin_admin_request", lambda _request: True)
+
+    async def resolve_principal(_request, requested_user_key_id=None):
+        return (
+            {"user_id": "user-mode1", "enabled": True, "is_guest": False},
+            ApiPrincipal(
+                key_id="shared-mode1-key", name="Web Chat",
+                kind="web_chat", scopes=("chat", "models"),
+            ),
+        )
+
+    monkeypatch.setattr(web_chat_identity, "resolve_web_chat_principal", resolve_principal)
+    monkeypatch.setattr(
+        web_chat_identity, "web_chat_model_decision",
+        lambda _app, _principal, model: {"allowed": True, "model": model},
+    )
+    headers = {"Authorization": "Bearer mode-history-master-key"}
+    evidence_key = "network_stream_parser_post_marker_state"
+    with TestClient(app) as client:
+        paired = client.post(
+            "/api/extensions/register",
+            headers={"X-Pairing-Code": "mode-history-pair-code"},
+            json={"name": "Synthetic Tail Worker", "version": "0.4.0"},
+        )
+        assert paired.status_code == 200, paired.text
+        worker = paired.json()
+        app.state.registry.clients[worker["client_id"]].metadata.update({
+            "chatgpt_login_state": "ready", "chatgpt_login_composer_ready": True,
+        })
+        with client.websocket_connect(
+            f"/ws/extensions/{worker['client_id']}?token={worker['token']}"
+        ) as socket, ThreadPoolExecutor(max_workers=1) as pool:
+            assert socket.receive_json()["type"] == "server.hello"
+            pending = pool.submit(client.post, "/api/user/chat/completions", json={
+                "model": "default", "stream": True,
+                "messages": [{"role": "user", "content": "Synthetic tail diagnostic"}],
+            })
+            dispatched = socket.receive_json()
+            assert dispatched["type"] == "chat.request"
+            request_id = dispatched["request_id"]
+            socket.send_json({
+                "type": "chat.diagnostics", "request_id": request_id,
+                "diagnostics": {
+                    evidence_key: "buffered-data",
+                    "network_stream_terminal_marker_seen": True,
+                    "network_stream_terminal_proof": False,
+                    "network_stream_phase": "error",
+                },
+            })
+            socket.send_json({
+                "type": "chat.error", "request_id": request_id,
+                "message": "Synthetic stream did not reach a verified terminal",
+                "error_code": "network_stream_unverified_terminal",
+            })
+            response = pending.result(timeout=12)
+            assert response.status_code == 200, response.text
+        path = f"/api/admin/requests/{request_id}"
+        assert client.get(path + "/log").status_code == 401
+        detail = client.get(path, headers=headers)
+        exported = client.get(path + "/log", headers=headers)
+        assert detail.status_code == exported.status_code == 200
+        report = exported.json()
+        for row in (detail.json(), report["request"]):
+            assert row["request_id"] == request_id
+            assert row["execution_mode"] == "mode1"
+            assert row["status"] == "error"
+            assert row["diagnostics"][evidence_key] == "buffered-data"
+            assert row["diagnostics"]["network_stream_terminal_proof"] is False
+            assert not row["response_text"]
+        assert report["native_delivery_integrity_v296"]["finality"] != "verified-final"
+
+
+def test_mode1_abort_tail_diagnostic_drops_unknown_worker_values():
+    from app.broker import _merge_request_v6_dispatch_diagnostics
+
+    key = "network_stream_parser_post_marker_state"
+    archive = {}
+    for value in ("snapshot", "no-marker", "snapshot-and-buffered-data",
+                  "no-snapshot-or-buffered-data", "buffered-data"):
+        _merge_request_v6_dispatch_diagnostics(archive, {key: value})
+        assert archive[key] == value
+    _merge_request_v6_dispatch_diagnostics(archive, {"other_observation": True})
+    assert archive[key] == "buffered-data"
+    for value in (None, "unrecognized worker value", {"unrecognized": "data"}, True):
+        _merge_request_v6_dispatch_diagnostics(archive, {key: value})
+        assert archive[key] is None
