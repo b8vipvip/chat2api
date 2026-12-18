@@ -184,11 +184,16 @@ def test_tool_argument_json_cannot_be_final_and_rich_markup_stays_grouped():
     assert 'const FILE_ANCHORS = "a[href],button[data-download-url]' in rich
     assert "recognizedFile(button)" in rich
     assert "let inline = \"\";" in rich
-    assert "inline += inlineMarkdown(child);" in rich
+    # Keep one inline run without dropping the code spans recognized by the
+    # capture serializer. Passing the collector does not make prose literal.
+    assert "inline += inlineMarkdown(child, literal);" in rich
+    assert "const markdown = blockMarkdown(node, 0, spans)" in rich
+    assert "text: normalizeCapturedMarkdown(clone)" in rich
     assert ".map(cell => inlineChildren(cell)" in rich
     # Exercise the real JS serializer and parser helpers (not only static tokens).
     result = subprocess.run(
-        ["node", "tests/rich_multimodal_handoff_v195.mjs"],
+        ["node", "--test", "tests/rich_multimodal_handoff_v195.mjs",
+         "tests/rich_response_code_editor_v296.mjs"],
         cwd=ROOT, capture_output=True, text=True, timeout=20,
     )
     assert result.returncode == 0, result.stdout + result.stderr
