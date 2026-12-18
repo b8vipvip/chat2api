@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
 
+import pytest
 import uvicorn
 from playwright.sync_api import sync_playwright
 
@@ -192,13 +193,16 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
         server_thread.join(timeout=10)
 
 
-def test_mode1_interrupted_preview_table_keyboard_and_replay_in_chromium() -> None:
+@pytest.mark.parametrize("engine_name", ["chromium", "firefox", "webkit"])
+def test_mode1_interrupted_preview_table_keyboard_and_replay(engine_name: str) -> None:
     """Use production browser scripts and a synthetic same-origin event journal."""
     assets = Path(__file__).resolve().parents[1] / "app"
     origin = "http://127.0.0.1:8765"
     requests: list[tuple[str, str]] = []
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True, args=["--no-sandbox"])
+        browser = getattr(playwright, engine_name).launch(
+            headless=True, args=["--no-sandbox"] if engine_name == "chromium" else [],
+        )
         try:
             page = browser.new_page(viewport={"width": 380, "height": 500})
             page.route(
