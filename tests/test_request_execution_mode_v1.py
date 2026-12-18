@@ -233,14 +233,31 @@ def test_mode1_abort_tail_diagnostic_reaches_admin_archive_without_final_reply(t
             dispatched = socket.receive_json()
             assert dispatched["type"] == "chat.request"
             request_id = dispatched["request_id"]
-            socket.send_json({
-                "type": "chat.diagnostics", "request_id": request_id,
-                "diagnostics": {
-                    evidence_key: "buffered-data",
-                    "network_stream_terminal_marker_seen": True,
-                    "network_stream_terminal_proof": False,
-                    "network_stream_phase": "error",
-                },
+            def stream_event(stream_id, phase, *, stale=False, **extra):
+                socket.send_json({
+                    "type": "chat.diagnostics", "request_id": request_id,
+                    "diagnostics": {
+                        "network_stream_id": stream_id,
+                        "network_stream_phase": phase,
+                        "network_stream_stale_relative_to_request": stale,
+                        "network_stream_event_stream": True,
+                        "network_stream_http_status": 200,
+                        **extra,
+                    },
+                })
+
+            stream_event("old-1", "response")
+            stream_event("new-2", "response")
+            stream_event("new-2", "error", **{
+                evidence_key: "buffered-data",
+                "network_stream_terminal_marker_seen": True,
+                "network_stream_terminal_marker_abort_order": "marker-observed-before-abort",
+                "network_stream_terminal_proof": False,
+            })
+            stream_event("old-1", "error", stale=True, **{
+                "network_stream_terminal_marker_abort_order": "no-marker-observed",
+                "network_stream_terminal_marker_seen": False,
+                "network_stream_terminal_proof": False,
             })
             socket.send_json({
                 "type": "chat.error", "request_id": request_id,
@@ -259,7 +276,16 @@ def test_mode1_abort_tail_diagnostic_reaches_admin_archive_without_final_reply(t
             assert row["request_id"] == request_id
             assert row["execution_mode"] == "mode1"
             assert row["status"] == "error"
-            assert row["diagnostics"][evidence_key] == "buffered-data"
+            diagnostics = row["diagnostics"]
+            assert diagnostics["network_stream_id"] == "old-1"
+            assert diagnostics[evidence_key] is None
+            assert diagnostics["network_stream_abort_evidence_v1"] == {
+                "stream_id": "new-2",
+                "phase": "error",
+                "post_marker_state": "buffered-data",
+                "marker_abort_order": "marker-observed-before-abort",
+                "marker_seen": True,
+            }
             assert row["diagnostics"]["network_stream_terminal_proof"] is False
             assert not row["response_text"]
         assert report["native_delivery_integrity_v296"]["finality"] != "verified-final"
@@ -279,3 +305,32 @@ def test_mode1_abort_tail_diagnostic_drops_unknown_worker_values():
     for value in (None, "unrecognized worker value", {"unrecognized": "data"}, True):
         _merge_request_v6_dispatch_diagnostics(archive, {key: value})
         assert archive[key] is None
+
+
+
+def test_mode1_atomic_abort_log_keeps_legacy_workers_and_new_streams_separate():
+    from app.broker import _merge_request_v6_dispatch_diagnostics
+
+    key = "network_stream_abort_evidence_v1"
+    marker = "network_stream_parser_post_marker_state"
+    archive = {}
+
+    def event(stream_id, phase, **extra):
+        _merge_request_v6_dispatch_diagnostics(archive, {
+            "network_stream_id": stream_id, "network_stream_phase": phase,
+            "network_stream_stale_relative_to_request": False,
+            "network_stream_event_stream": True,
+            "network_stream_http_status": 200,
+            **extra,
+        })
+
+    event("legacy-1", "response")
+    event("legacy-1", "error", **{key: {"stream_id": "not-the-current-stream"}})
+    assert archive[key] == {
+        "stream_id": "legacy-1", "phase": "error", "post_marker_state": None,
+        "marker_abort_order": None, "marker_seen": None,
+    }
+    event("current-2", "response")
+    event("legacy-1", "error", **{marker: "buffered-data"})
+    assert archive[key] == {"stream_id": "current-2", "phase": "response"}
+    assert archive[marker] is None
