@@ -224,7 +224,104 @@ async function markerOrderSession(expected, abortPoint, includeMarker=true){
   assert.equal(JSON.stringify(error).includes("private synthetic reason"),false);
 }
 
+// Drive the actual fetch wrapper and isolated observer together over a real
+// Response/clone. Record the page's original bytes independently of parser
+// output, so the stream adapter cannot supply its own expected evidence.
+async function richTailAcrossResponseClone(mode){
+  const token="TAIL-WCT-雪-1163";
+  const beginning="| Item | Count |\n| --- | --- |\n| A | 7 |";
+  const answer=beginning+"\n\n> "+token+" [Source](https://example.com)";
+  const message=text=>({message:{author:{role:"assistant"},content:{parts:[text]}}});
+  const enc=new TextEncoder();
+  const event=payload=>enc.encode("data: "+JSON.stringify(payload)+"\n\n");
+  const head=event(message(beginning));
+  const marker=event({type:"message_stream_complete"});
+  const tail=event(message(answer));
+  const split=tail.indexOf(0xe9)+1; // Split inside the multibyte character.
+  assert.ok(split>1);
+  const supplied=[], received=[], posts=[], diagnostics=[], handlers=[];
+  const active={requestId:"req_synthetic_tail",cancelled:false};
+  const isolatedCtx=vm.createContext({
+    Date,Number,Map,Math,String,__CHAT2API_REQUEST_CONTENT_V6__:{active},
+    chrome:{runtime:{sendMessage:async item=>(diagnostics.push(item.event),{ok:true})}},
+    addEventListener:(type,cb)=>{if(type==="message")handlers.push(cb)},
+  });
+  vm.runInContext(isolated,isolatedCtx);
+  const windowProxy=vm.runInContext("globalThis",isolatedCtx);
+  let stream;
+  const response=new Response(new ReadableStream({start(c){stream=c;}}),{
+    headers:{"Content-Type":"text/event-stream"},
+  });
+  const ctl=new AbortController();
+  const ctx={
+    TextDecoder,TextEncoder,structuredClone,URL,Date,Math,setTimeout,
+    location:{href:"https://chatgpt.com/"},document:{documentElement:{setAttribute(){}}},
+    postMessage(frame){
+      posts.push(frame);
+      handlers[0]({source:windowProxy,data:frame});
+    },
+    fetch:async()=>response,
+  };
+  vm.runInNewContext(main,ctx);
+  const original=await ctx.fetch("https://chatgpt.com/backend-api/f/conversation",
+    {method:"POST",signal:ctl.signal});
+  assert.equal(original,response,"observer must preserve the page's original response");
+  const page=original.body.getReader();
+  const pageDecoder=new TextDecoder();
+  async function feed(bytes){
+    supplied.push(Buffer.from(bytes));
+    stream.enqueue(bytes);
+    const part=await page.read();
+    assert.equal(part.done,false);
+    received.push(pageDecoder.decode(part.value,{stream:true}));
+  }
+  async function until(check, description){
+    for(let i=0;i<100;i++) {if(check()) return;await tick();}
+    assert.fail(description);
+  }
+  await feed(head);
+  await feed(marker);
+  await until(()=>posts.some(f=>f.phase==="assistant-complete"),"marker parsed");
+  const tailSent=mode!=="missing-tail-abort";
+  const tailParsed=tailSent&&mode!=="unframed-tail-abort";
+  if(tailSent){
+    await feed(tail.subarray(0,split));
+    // Keep the JSON bytes but omit the event delimiter in the partial frame.
+    await feed(tail.subarray(split,tailParsed ? tail.length : tail.length-2));
+    await until(()=>posts.some(f=>f.phase==="chunk"&&f.chunks===4),"tail bytes read");
+    if(tailParsed){
+      assert.ok(posts.some(f=>f.phase==="assistant-snapshot"&&f.text===answer),
+        "late tail parsed after split UTF-8");
+    }
+  }
+  const clean=mode==="late-tail-eof";
+  if(clean){
+    stream.close();
+    assert.equal((await page.read()).done,true);
+  } else {
+    ctl.abort();
+    stream.error(new DOMException("synthetic abort","AbortError"));
+    await assert.rejects(page.read(),{name:"AbortError"});
+  }
+  await until(()=>posts.some(f=>f.phase===(clean?"done":"error")),"observer ended");
+  const parsed=posts.filter(f=>f.phase==="assistant-snapshot").at(-1);
+  const streamIds=new Set(posts.filter(f=>f.stream_id).map(f=>f.stream_id));
+  assert.equal(streamIds.size,1,"all evidence must come from the same stream");
+  assert.equal(Buffer.concat(supplied).toString("utf8").includes(token),tailSent);
+  assert.equal(received.join("").includes(token),tailSent);
+  assert.equal(parsed?.text,tailParsed?answer:beginning);
+  assert.equal(active.networkTerminalText,tailParsed?answer:beginning);
+  assert.equal(Boolean(active.networkTerminalTransportDoneAt),clean);
+  assert.equal(Boolean(active.networkTerminalTransportErrorAt),!clean);
+  assert.equal(diagnostics.some(f=>f?.diagnostics?.network_stream_terminal_proof===true),clean);
+  console.log(mode+": supplied/page/parser="+[tailSent,tailSent,tailParsed].join("/")+
+    "; terminal="+clean);
+}
+
+
 await isolatedSession();
+for(const mode of ["missing-tail-abort","unframed-tail-abort","late-tail-abort","late-tail-eof"])
+  await richTailAcrossResponseClone(mode);
 await markerOrderSession("marker-observed-before-abort",2);
 await markerOrderSession("marker-observed-after-abort",1);
 await markerOrderSession("no-marker-observed",1,false);
