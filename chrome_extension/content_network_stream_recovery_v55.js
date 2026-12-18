@@ -185,6 +185,10 @@
             "other","unknown","not-aborted"]
             .includes(detail.native_signal_abort_reason_kind)
             ? detail.native_signal_abort_reason_kind : "unknown",
+        network_stream_terminal_marker_abort_order:
+          ["no-native-abort","no-marker-observed","marker-observed-after-abort",
+            "marker-observed-before-abort"].includes(detail.terminal_marker_abort_order)
+            ? detail.terminal_marker_abort_order : null,
         network_stream_clone_last_chunk_age_ms:
           Number.isFinite(detail.clone_last_chunk_age_ms)
             ? Number(detail.clone_last_chunk_age_ms) : null,
