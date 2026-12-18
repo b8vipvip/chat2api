@@ -3129,7 +3129,10 @@
             message.requestId && message.recoveryStatus !== "error"
               ? interaction => submitNativeInteraction(message.requestId,interaction)
               : null,
-            message.recoveryStatus === "error" ? null : nativePlaybackOptions(conversation,message),
+            message.recoveryStatus === "error"
+              ? (!message.pending && nativeSnapshot.finality !== "verified-final"
+                ? {interruptedPreview:true} : null)
+              : nativePlaybackOptions(conversation,message),
           ));
         if (nativeRendered) {
           // Only the successfully rendered, request-owned snapshot can be
@@ -3137,13 +3140,6 @@
           body.setAttribute("data-chat2api-native-render-request-id",message.requestId);
           body.setAttribute("data-chat2api-native-render-finality",nativeSnapshot.finality);
           body.setAttribute("data-chat2api-native-render-revision",String(nativeSnapshot.revision));
-          if (!message.pending && message.recoveryStatus === "error" &&
-              nativeSnapshot.finality !== "verified-final") {
-            const warning = document.createElement("div");
-            warning.className = "native-delivery-state";
-            warning.textContent = "请求中断 · 上方只有未确认完整的回复预览";
-            body.appendChild(warning);
-          }
         }
         if (!nativeRendered) {
           const renderer = window.Chat2APISafeRenderer;
