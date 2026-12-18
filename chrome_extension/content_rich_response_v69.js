@@ -619,8 +619,7 @@
   function tableMarkdown(table) {
     const cells = [...table.querySelectorAll("tr")].map(
       row => [...row.querySelectorAll(":scope > th, :scope > td")]);
-    const rows = cells.map(row => row.map(cell =>
-      inlineChildren(cell).replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ").trim()));
+    const rows = cells.map(row => row.map(cell => inlineChildren(cell).replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ").trim()));
     if (!rows.length || !rows[0].length) return "";
     const width = Math.max(...rows.map(row => row.length));
     const padded = rows.map(row => [...row, ...Array(Math.max(0, width - row.length)).fill("")]);
