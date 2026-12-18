@@ -266,6 +266,11 @@
         // A successful request-owned SSE response proves acceptance, not completion.
         const previous = String(active.networkStreamResponseId || "");
         if (previous && previous !== row.streamId) {
+          // DOM recovery compares request-local network text before declaring
+          // a complete reply. Do not carry text from the replaced stream into
+          // the empty window before this stream has delivered its first bytes.
+          active.networkObservedText = "";
+          active.networkObservedAt = 0;
           active.networkStreamEndedWithoutTerminalAt = 0;
           active.networkUnverifiedStreamId = "";
           active.networkTerminalTransportErrorAt = 0;

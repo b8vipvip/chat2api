@@ -102,6 +102,9 @@ async function isolatedSession(){
     "new accepted SSE clears stale unverified ending");
   assert.equal(active.networkTerminalTransportErrorAt,0);
   assert.equal(active.networkUnverifiedStreamId,"");
+  assert.equal(active.networkObservedText,"",
+    "new response must not inherit old assistant evidence before any new bytes");
+  assert.equal(active.networkObservedAt,0);
   send("current-old","assistant-snapshot",{text:"stale longer text",sequence:3});
   send("current-old","error",{error:"late stale AbortError",signal_aborted:true});
   for(let i=0;i<6;i++)await tick();
@@ -117,6 +120,26 @@ async function isolatedSession(){
   assert.equal(active.networkTerminalTransportStreamId,"current-new");
   assert.equal(active.networkTerminalTransportErrorAt,0);
   assert.equal(active.networkStreamEndedWithoutTerminalAt,0);
+  // A late rich suffix can follow an explicit marker. The full body may be
+  // observable on that clone, but still gives no transport proof on abort.
+  const beginning="| Product | Value |\n| --- | --- |\n| A | 7 |";
+  const full=beginning+"\n\n> Tail: [Reference](https://example.com)";
+  for(const [stream,tail,outcome] of [
+    ["truncated-abort",false,"error"], ["late-tail-abort",true,"error"], ["late-tail-eof",true,"done"],
+  ]) {
+    send(stream,"response",{event_stream:true,status:200});
+    send(stream,"assistant-snapshot",{text:beginning,sequence:1,parser_source:"json-patch"});
+    send(stream,"assistant-complete",{text:beginning,sequence:2,
+      completion_hint:true,terminal_evidence_source:"sse-protocol-complete"});
+    if(tail) send(stream,"assistant-snapshot",{text:full,sequence:3,parser_source:"json-patch"});
+    await tick();
+    assert.equal(active.networkTerminalText,tail ? full : beginning);
+    assert.equal(active.networkTerminalTransportDoneAt,0,"visible text is only an observation");
+    send(stream,outcome,{completion_hint:true,sequence:4,error:"network-observer-read-AbortError"});
+    await tick();
+    assert.equal(Boolean(active.networkTerminalTransportDoneAt),outcome==="done");
+    assert.equal(Boolean(active.networkTerminalTransportErrorAt),outcome==="error");
+  }
   assert.ok(frames.some(f=>f?.diagnostics?.network_stream_stale_relative_to_request===true),
     "stale errors may be observed diagnostically but never own request terminal");
 }
