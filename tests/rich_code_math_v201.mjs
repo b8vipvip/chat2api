@@ -4,8 +4,8 @@ import {readFileSync} from "node:fs";
 import {runInNewContext} from "node:vm";
 
 const source=readFileSync(new URL("../chrome_extension/content_rich_response_v69.js",import.meta.url),"utf8");
-const a=source.indexOf("  function inlineMarkdown(node) {");
-const b=source.indexOf("  function inlineChildren(node) {",a);
+const a=source.indexOf("  function inlineMarkdown(");
+const b=source.indexOf("  function inlineChildren(",a);
 assert.ok(a>0 && b>a);
 class Elem {
   constructor(tag,text,cls=""){this.tagName=tag;this.textContent=text;this.className=cls;

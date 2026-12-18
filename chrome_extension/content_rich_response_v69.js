@@ -535,7 +535,7 @@
     return { count, bytes: total, error: "" };
   }
 
-  function inlineMarkdown(node) {
+  function inlineMarkdown(node, literal = null) {
     if (!node) return "";
     if (node.nodeType === Node.TEXT_NODE) return normalizeInline(node.nodeValue || "");
     if (!(node instanceof Element)) return "";
@@ -566,7 +566,9 @@
         const body = raw.replace(/\n+$/, "");
         const language = languageOf(node) || languageOf(node.parentElement);
         const ticks = "`".repeat(Math.max(3, ...[...body.matchAll(/`+/g)].map(hit => hit[0].length + 1)));
-        return "\n\n" + ticks + language + "\n" + body + "\n" + ticks + "\n\n";
+        const fenced = ticks + language + "\n" + body + "\n" + ticks;
+        literal?.push(fenced);
+        return "\n\n" + fenced + "\n\n";
       }
       const fence = text.includes("`") ? "``" : "`";
       return fence + text + fence;
@@ -598,14 +600,14 @@
     return inlineChildren(node);
   }
 
-  function inlineChildren(node) {
-    return [...(node?.childNodes || [])].map(inlineMarkdown).join("");
+  function inlineChildren(node, literal = null) {
+    return [...(node?.childNodes || [])].map(child => inlineMarkdown(child, literal)).join("");
   }
 
   function listItemText(li, depth, ordered, index) {
     const direct = [...li.childNodes]
       .filter(child => !(child instanceof Element && ["ul", "ol"].includes(child.tagName.toLowerCase())))
-      .map(inlineMarkdown)
+      .map(child => inlineMarkdown(child))
       .join("")
       .replace(/\s*\n\s*/g, " ")
       .trim();
@@ -650,7 +652,7 @@
       ? markdown + "\n\n" + caption : caption + "\n\n" + markdown;
   }
 
-  function blockMarkdown(node, depth = 0) {
+  function blockMarkdown(node, depth = 0, literal = null) {
     if (!node) return "";
     if (node.nodeType === Node.TEXT_NODE) return normalizeInline(node.nodeValue || "").trim();
     if (!(node instanceof Element)) return "";
@@ -674,13 +676,17 @@
       const text = lines.map(line => String(line.textContent || "")).join("\n").replace(/\r\n?/g,"\n").replace(/\n+$/, "");
       if (!text.trim() || text.length > 150000) return "";
       const ticks = "`".repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map(hit=>hit[0].length+1)));
-      return ticks + languageOf(node) + "\n" + text + "\n" + ticks;
+      const fenced = ticks + languageOf(node) + "\n" + text + "\n" + ticks;
+      literal?.push(fenced);
+      return fenced;
     }
     if (tag === "pre") {
       const text = String(node.querySelector("code")?.textContent || node.textContent || "").replace(/\r\n?/g, "\n").replace(/\n+$/, "");
       const language = languageOf(node);
       const ticks = "`".repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map(hit=>hit[0].length+1)));
-      return ticks + language + "\n" + text + "\n" + ticks;
+      const fenced = ticks + language + "\n" + text + "\n" + ticks;
+      literal?.push(fenced);
+      return fenced;
     }
     if (["ul", "ol"].includes(tag)) {
       const ordered = tag === "ol";
@@ -696,20 +702,25 @@
       return text ? `${"#".repeat(level)} ${text}` : "";
     }
     if (tag === "blockquote") {
-      const text = blockChildren(node, depth).trim();
-      return text ? text.split("\n").map(line => `> ${line}`).join("\n") : "";
+      const innerLiterals = literal ? [] : null;
+      const text = blockChildren(node, depth, innerLiterals).trim();
+      const quote = value => value.split("\n").map(line => `> ${line}`).join("\n");
+      if (innerLiterals) for (const value of innerLiterals) literal.push(quote(value));
+      return text ? quote(text) : "";
     }
     if (tag === "hr") return "---";
     if (["p", "div", "section", "article", "main"].includes(tag)) {
       const hasBlockChildren = [...node.children].some(child => /^(P|DIV|SECTION|ARTICLE|PRE|UL|OL|TABLE|BLOCKQUOTE|H[1-6]|HR)$/.test(child.tagName));
-      if (hasBlockChildren) return blockChildren(node, depth);
-      return inlineChildren(node).replace(/[ \t]+\n/g, "\n").trim();
+      if (hasBlockChildren) return blockChildren(node, depth, literal);
+      const before = literal?.length;
+      const content = inlineChildren(node, literal);
+      return (literal?.length !== before ? content : content.replace(/[ \t]+\n/g, "\n")).trim();
     }
     if (tag === "li") return listItemText(node, depth, false, 0);
-    return inlineMarkdown(node).trim();
+    return inlineMarkdown(node, literal).trim();
   }
 
-  function blockChildren(node, depth = 0) {
+  function blockChildren(node, depth = 0, literal = null) {
     const chunks = [];
     let inline = "";
     const flushInline = () => {
@@ -720,22 +731,46 @@
       if (child instanceof Element
           && /^(PRE|UL|OL|TABLE|BLOCKQUOTE|H[1-6]|HR|P|DIV|SECTION|ARTICLE)$/i.test(child.tagName)) {
         flushInline();
-        const block = blockMarkdown(child, depth);
+        const block = blockMarkdown(child, depth, literal);
         if (block) chunks.push(block);
       } else {
         // Text, emphasis, links and images belong to one inline run.
         // Separating each node with a blank line corrupts rich paragraphs.
-        inline += inlineMarkdown(child);
+        inline += inlineMarkdown(child, literal);
       }
     }
     flushInline();
     return chunks.join("\n\n");
   }
 
+  // Whitespace normalization is useful for prose, but it can change the
+  // value of literal code (for example a Python multiline string). Only
+  // protect exact fenced blocks produced by recognized native code nodes.
+  // A duplicate or ambiguous textual match keeps the legacy output.
+  function normalizeCapturedMarkdown(node) {
+    const spans = [];
+    const markdown = blockMarkdown(node, 0, spans).replace(/\r\n?/g, "\n");
+    if (!spans.length || spans.length > 64 || markdown.length > 1500000) return normalizeOutput(markdown);
+    const cleanProse = value => value.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n");
+    let cursor = 0;
+    let result = "";
+    for (const span of spans) {
+      const start = markdown.indexOf(span, cursor);
+      if (start < 0 || (start > 0 && markdown[start - 1] !== "\n")
+          || markdown.indexOf(span) !== start || markdown.indexOf(span, start + 1) !== -1)
+        return normalizeOutput(markdown);
+      const end = start + span.length;
+      if (end < markdown.length && markdown[end] !== "\n") return normalizeOutput(markdown);
+      result += cleanProse(markdown.slice(cursor, start)) + span;
+      cursor = end;
+    }
+    return (result + cleanProse(markdown.slice(cursor))).trim();
+  }
+
   function extractMarkdown(node) {
     const clone = cleanClone(node);
     if (!clone) return "";
-    return normalizeOutput(blockMarkdown(clone));
+    return normalizeCapturedMarkdown(clone);
   }
 
   // Surgical same-request insertions preserve every existing image URL,
@@ -961,7 +996,7 @@
     const fileStats = await inlineGeneratedFiles(clone);
     const imageStats = await inlineBlobImages(clone);
     return {
-      text: normalizeOutput(blockMarkdown(clone)),
+      text: normalizeCapturedMarkdown(clone),
       verified_code_document_count:editorContext?.integrated || 0,
       code_integration_error:editorContext?.reason || "",
       image_inlined_count: imageStats.inlined,
