@@ -581,6 +581,15 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
                     continue
                 if math.isfinite(numeric) and 0 <= numeric <= 900000:
                     result[key] = round(numeric, 1)
+        # Keep the producer's fixed completion-marker classification in failure
+        # logs. This is diagnostic only: it cannot confirm transport EOF or
+        # authorize a completed reply after AbortError.
+        marker_source = raw_diagnostics.get("network_terminal_evidence_source")
+        if isinstance(marker_source, str) and marker_source in {
+            "sse-protocol-complete", "sse-done-marker",
+            "assistant-end-turn-patch", "sse-eof-confirmed-explicit-marker",
+        }:
+            result["network_terminal_evidence_source"] = marker_source
         string_keys = (
             "response_integrity_guard",
             "response_boundary_guard",
