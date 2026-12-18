@@ -1323,6 +1323,8 @@ assert.equal(themedRoot.childNodes[5].style.color,"rgb(13, 13, 13)",
 const tableContainer=themedRoot.childNodes[1];
 assert.equal(tableContainer.style.marginLeft,undefined);
 assert.equal(tableContainer.childNodes[0].className,"native-table-scroll");
+assert.equal(tableContainer.childNodes[0].getAttribute("tabindex"),"0",
+  "native scrollable tables must be reachable from the keyboard");
 assert.equal(findTag(themeHost,"table").style.width,undefined);
 assert.equal(findTag(themeHost,"td").style.whiteSpace,undefined);
 assert.equal(findTag(themeHost,"td").style.color,undefined,

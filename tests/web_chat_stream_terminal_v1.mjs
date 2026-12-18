@@ -190,6 +190,23 @@ test("a server fallback closes delivery without claiming assistant completion", 
   assert.equal((await run(trailer("req_request_test",false))).terminalStatus,"completed");
 });
 
+test("retains authoritative cancel and stall states when the live stream ends", async () => {
+  for (const [name, payload, status] of [
+    ["delivery.cancelled", {partial_text:"partial"}, "cancelled"],
+    ["delivery.stalled", {partial_text:"partial"}, "stalled"],
+    ["recovery.stalled", {partial_text:"partial", status:"stalled"}, "stalled"],
+    ["recovery.terminal", {partial_text:"partial", status:"error"}, "error"],
+    ["recovery.terminal", {partial_text:"partial", status:"unexpected"}, "error"],
+    ["recovery.terminal", {response_text:"verified", status:"completed"}, "completed"],
+  ]) {
+    const frame = "event: " + name + "\ndata: " + JSON.stringify(payload) + "\n\n";
+    const result = await send([frame + terminal + "\n\n"], true, () => {},
+      {captureTerminalStatus:true});
+    assert.equal(result.terminalStatus, status, name);
+    assert.deepEqual(result.replies, [status === "completed" ? "verified" : "partial"]);
+  }
+});
+
 test("failed or unfinished assistant rows are not forwarded in the next model context", async () => {
   const history = [
     {id:"prior-user",role:"user",content:"previous question"},

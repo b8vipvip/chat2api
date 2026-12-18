@@ -2663,6 +2663,7 @@
     if (tag==="table") {
       const wrapper=document.createElement("div");
       wrapper.className="native-table-scroll";
+      wrapper.setAttribute("tabindex","0");
       wrapper.appendChild(element);
       return wrapper;
     }

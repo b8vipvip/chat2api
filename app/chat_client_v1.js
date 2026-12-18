@@ -7694,7 +7694,7 @@
       const status = String(event.status || (
         eventName === "delivery.cancelled" ? "cancelled" :
         eventName === "delivery.error" ? "error" :
-        eventName === "recovery.stalled" ? "stalled" : "unknown"
+        (eventName === "delivery.stalled" || eventName === "recovery.stalled") ? "stalled" : "unknown"
       ));
       if (status === "completed" && typeof event.response_text === "string") {
         assistant.content = limitAssistantText(event.response_text);
@@ -9453,12 +9453,16 @@
         reader.releaseLock();
       }
       if (done) {
-        const terminalError = assistant.replayTerminalStatus === "error";
-        diagnosticOutcome = terminalError ? "failed" : "completed";
+        // Closing the delivery stream is not proof of a completed answer.
+        // Keep explicit non-success statuses out of the durable model history.
+        const replayStatus = assistant.replayTerminalStatus;
+        const status = !replayStatus || replayStatus === "completed" ? "completed"
+          : ["cancelled","stalled"].includes(replayStatus) ? replayStatus : "error";
+        diagnosticOutcome = status === "completed" || status === "cancelled" ? status : "failed";
         assistant.pending = false;
         assistant.finishedAt=new Date().toISOString();
-        assistant.recoveryStatus = terminalError ? "error" : "completed";
-        if (!terminalError && !assistant.content.trim() && !assistant.toolEvents?.length) {
+        assistant.recoveryStatus = status;
+        if (status === "completed" && !assistant.content.trim() && !assistant.toolEvents?.length) {
           // Native-only answers may finish before their snapshot arrives.
           // Retain the request-bound message so SSE/GET can hydrate its
           // images, controls or generated files instead of losing the turn.
