@@ -78,11 +78,14 @@ async function isolatedSession(){
     completion_hint:true,terminal_evidence_source:"assistant-end-turn-patch"});
   await tick();
   send("marker-aborted","error",{error:"signal is aborted without reason",
-    error_name:"AbortError",completion_hint:true,signal_aborted:true});
+    error_name:"AbortError",completion_hint:true,signal_aborted:true,
+    terminal_marker_abort_order:"marker-observed-before-abort"});
   for(let i=0;i<8;i++)await tick();
   const abortDiag = frames.find(f => f?.diagnostics?.network_stream_phase === "error" &&
     f?.diagnostics?.network_stream_id === "marker-aborted");
   assert.equal(abortDiag?.diagnostics?.network_stream_terminal_marker_seen,true);
+  assert.equal(abortDiag?.diagnostics?.network_stream_terminal_marker_abort_order,
+    "marker-observed-before-abort");
   assert.equal(abortDiag?.diagnostics?.network_stream_terminal_proof,false,
     "aborted reader may not advertise clean EOF completion");
 
@@ -103,11 +106,15 @@ async function isolatedSession(){
   assert.equal(active.networkTerminalTransportErrorAt,0);
   assert.equal(active.networkUnverifiedStreamId,"");
   send("current-old","assistant-snapshot",{text:"stale longer text",sequence:3});
-  send("current-old","error",{error:"late stale AbortError",signal_aborted:true});
+  send("current-old","error",{error:"late stale AbortError",signal_aborted:true,
+    terminal_marker_abort_order:"unrecognized source data"});
   for(let i=0;i<6;i++)await tick();
   assert.equal(active.networkStreamEndedWithoutTerminalAt,0);
   assert.equal(active.networkTerminalTransportErrorAt,0);
   assert.notEqual(active.networkObservedText,"stale longer text");
+  const staleDiag = frames.filter(f=>f?.diagnostics?.network_stream_phase==="error" &&
+    f?.diagnostics?.network_stream_id==="current-old").at(-1);
+  assert.equal(staleDiag?.diagnostics?.network_stream_terminal_marker_abort_order,null);
   send("current-new","assistant-snapshot",{text:"new complete reply",sequence:1,
     parser_source:"json-patch"});
   await tick();
@@ -161,6 +168,43 @@ async function mainWorldSession(kind){
   assert.equal(encoder.encode("ok").length,2);
 }
 
+async function markerOrderSession(expected, abortPoint, includeMarker=true){
+  const posts=[], encoder=new TextEncoder();
+  const controller=new AbortController();
+  const chunks=[
+    {message:{author:{role:"assistant"},content:{parts:["synthetic answer"]}}},
+    ...(includeMarker ? [{type:"message_stream_complete"}] : []),
+  ];
+  let index=0;
+  const reader={async read(){
+    if(index===abortPoint) controller.abort(new Error("private synthetic reason"));
+    if(index<chunks.length) {
+      return {done:false,value:encoder.encode("data: "+JSON.stringify(chunks[index++])+"\n\n")};
+    }
+    const e=new Error("synthetic reader failure"); e.name="AbortError"; throw e;
+  },releaseLock(){}};
+  const response={ok:true,status:200,body:{},headers:{get:()=>"text/event-stream"},
+    clone:()=>({body:{getReader:()=>reader}})};
+  const ctx={TextDecoder,TextEncoder,structuredClone,URL,Date,Math,setTimeout,
+    location:{href:"https://chatgpt.com/"},document:{documentElement:{setAttribute(){}}},
+    postMessage:m=>posts.push(m),fetch:async()=>response};
+  ctx.globalThis=ctx;
+  vm.runInNewContext(main,ctx);
+  await ctx.fetch("https://chatgpt.com/backend-api/f/conversation",
+    {method:"POST",signal:controller.signal});
+  for(let i=0;i<4;i++) await tick();
+  const error=posts.find(f=>f.phase==="error");
+  assert.ok(error);
+  assert.equal(error.terminal_marker_abort_order,expected);
+  assert.equal(error.completion_hint,includeMarker);
+  assert.equal(posts.some(f=>f.phase==="done"),false,"classified errors remain unverified");
+  assert.equal(JSON.stringify(error).includes("private synthetic reason"),false);
+}
+
 await isolatedSession();
+await markerOrderSession("marker-observed-before-abort",2);
+await markerOrderSession("marker-observed-after-abort",1);
+await markerOrderSession("no-marker-observed",1,false);
+await markerOrderSession("no-native-abort",null);
 for(const kind of ["clone","get-reader","read","outer-observer"])await mainWorldSession(kind);
 console.log("v228 terminal-at-EOF ordering, stale stream isolation and clone error diagnostics passed");

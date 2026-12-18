@@ -88,6 +88,22 @@ const window = {
 vm.runInNewContext(source, {window, URL, document});
 const renderer = window.Chat2APINativeRendererV1;
 assert(renderer && renderer.validateSnapshot);
+{
+  const host = new FakeElement("div");
+  const preview = {version:1, revision:1, finality:"live-provisional", assets:[], files:[],
+    root:{tag:"div", children:[{tag:"p", text:"Synthetic partial reply"}]}};
+  assert.equal(renderer.renderNativeSnapshot(host,preview),true);
+  assert.match(host.querySelector(".native-delivery-state").textContent,/最终校验中/);
+  assert.equal(renderer.renderNativeSnapshot(host,preview,[],null,{interruptedPreview:true}),true);
+  assert.equal(host.querySelectorAll(".native-delivery-state").length,1);
+  assert.match(host.querySelector(".native-delivery-state").textContent,/请求中断.*未确认完整/);
+  assert.doesNotMatch(host.querySelector(".native-delivery-state").textContent,/最终校验中/);
+  assert.match(host.querySelector(".native-rich-root").textContent,/Synthetic partial reply/);
+  assert.equal(renderer.renderNativeSnapshot(host,{...preview, finality:"verified-final"},[],null,
+    {interruptedPreview:true}),true);
+  assert.match(host.querySelector(".native-delivery-state").textContent,/终态快照已校验/);
+}
+
 assert.match(source,/createElementNS/);
 assert.doesNotMatch(source,/\.innerHTML\s*=/);
 
@@ -1323,6 +1339,8 @@ assert.equal(themedRoot.childNodes[5].style.color,"rgb(13, 13, 13)",
 const tableContainer=themedRoot.childNodes[1];
 assert.equal(tableContainer.style.marginLeft,undefined);
 assert.equal(tableContainer.childNodes[0].className,"native-table-scroll");
+assert.equal(tableContainer.childNodes[0].getAttribute("tabindex"),"0",
+  "native scrollable tables must be reachable from the keyboard");
 assert.equal(findTag(themeHost,"table").style.width,undefined);
 assert.equal(findTag(themeHost,"td").style.whiteSpace,undefined);
 assert.equal(findTag(themeHost,"td").style.color,undefined,

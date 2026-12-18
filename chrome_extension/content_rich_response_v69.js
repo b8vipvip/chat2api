@@ -617,14 +617,34 @@
   }
 
   function tableMarkdown(table) {
-    const rows = [...table.querySelectorAll("tr")].map(row => [...row.querySelectorAll(":scope > th, :scope > td")]
-      .map(cell => inlineChildren(cell).replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ").trim()));
+    const cells = [...table.querySelectorAll("tr")].map(
+      row => [...row.querySelectorAll(":scope > th, :scope > td")]);
+    const rows = cells.map(row => row.map(cell => inlineChildren(cell).replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ").trim()));
     if (!rows.length || !rows[0].length) return "";
     const width = Math.max(...rows.map(row => row.length));
     const padded = rows.map(row => [...row, ...Array(Math.max(0, width - row.length)).fill("")]);
-    const output = [`| ${padded[0].join(" | ")} |`, `| ${Array(width).fill("---").join(" | ")} |`];
+    // Markdown supports one alignment per column. Preserve an unambiguous
+    // authored alignment on the cloned cells; do not guess for mixed values.
+    const columnAlignment = Array.from({length:width}, () => new Set());
+    for (const row of cells) row.forEach((cell, index) => {
+      const style = String(cell.style?.textAlign || "")
+        || String(cell.getAttribute?.("style") || "").match(/(?:^|;)\s*text-align\s*:\s*([a-z]+)\s*(?:!important\s*)?(?:;|$)/i)?.[1];
+      const value = String(style || cell.getAttribute?.("align") || "").trim().toLowerCase();
+      if (["left","center","right"].includes(value)) columnAlignment[index].add(value);
+    });
+    const markers = columnAlignment.map(values => values.size !== 1 ? "---" :
+      ({left:":---", center:":---:", right:"---:"})[[...values][0]]);
+    const output = [`| ${padded[0].join(" | ")} |`, `| ${markers.join(" | ")} |`];
     for (const row of padded.slice(1)) output.push(`| ${row.join(" | ")} |`);
-    return output.join("\n");
+    const markdown = output.join("\n");
+    const captions = [...(table.children || [])].filter(child => child.tagName === "CAPTION");
+    if (captions.length !== 1) return markdown;
+    const caption = inlineChildren(captions[0]).replace(/\s*\n\s*/g, " ").trim();
+    if (!caption) return markdown;
+    const side = String(captions[0].style?.captionSide || "")
+      || String(captions[0].getAttribute?.("style") || "").match(/(?:^|;)\s*caption-side\s*:\s*(top|bottom)\s*(?:!important\s*)?(?:;|$)/i)?.[1];
+    return String(side || "").toLowerCase() === "bottom"
+      ? markdown + "\n\n" + caption : caption + "\n\n" + markdown;
   }
 
   function blockMarkdown(node, depth = 0) {
