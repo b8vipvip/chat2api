@@ -371,7 +371,7 @@ async function requestHistoryLoadNativePreview(requestId,row,sequence){
     preview.appendChild(tree);
     // CDP captures may only witness a real verified-final same-request
     // renderer. DOM attributes contain no user text, file bytes or token.
-    if(finality==='verified-final' && /^req_[a-f0-9]{32}$/.test(requestId)) {
+    if(finality==='verified-final' && /^req_(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/.test(requestId)) {
       preview.setAttribute('data-chat2api-native-render-request-id',requestId);
       preview.setAttribute('data-chat2api-native-render-finality',finality);
       preview.setAttribute('data-chat2api-native-media-sha-verified',

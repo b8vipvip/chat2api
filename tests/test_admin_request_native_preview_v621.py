@@ -256,3 +256,55 @@ def test_image_identity_fetch_does_not_block_request_terminal_unboundedly():
     assert "const deadline=Date.now()+3500" in worker
     assert "Promise.race([" in worker
     assert "active.nativeIdentityVerifiedCount=digests.size" in worker
+
+
+def test_native_preview_binds_verified_final_to_both_request_id_formats():
+    import subprocess
+
+    loader = SOURCE.split("async function requestHistoryLoadNativePreview(", 1)[1].split(
+        "// Archive state belongs", 1
+    )[0]
+    js = """
+    const assert=require('node:assert/strict');
+    let currentId, finality, fetchPaths=[];
+    const markers=new Map();
+    const preview={replaceChildren(){},appendChild(){},removeAttribute:k=>markers.delete(k),
+      setAttribute:(k,v)=>markers.set(k,v)};
+    const status={}, button={};
+    const document={getElementById:id=>id.endsWith('Status')?status:id.endsWith('Mode')?button:preview};
+    const requestHistoryMediaSequence=1;
+    const requestHistoryNativeNode=()=>({});
+    const api=async path=>{
+      fetchPaths.push(path);
+      assert.equal(path,'/api/admin/requests/'+encodeURIComponent(currentId)+'/native-content');
+      return {snapshot_finality:finality,layout_summary:{images:0,nodes:1,grid:0},
+        snapshot:{version:1,root:{tag:'p',text:'synthetic'}}};
+    };
+    async function requestHistoryLoadNativePreview("""
+    js += loader
+    js += """
+    const key='data-chat2api-native-render-request-id';
+    const state='data-chat2api-native-render-finality';
+    (async()=>{
+      for(const id of ['req_0123456789abcdef0123456789abcdef',
+        'req_01234567-89ab-cdef-0123-456789abcdef']){
+        currentId=id; finality='verified-final';
+        await requestHistoryLoadNativePreview(id,{},1);
+        assert.equal(markers.get(key),id);
+        assert.equal(markers.get(state),'verified-final');
+      }
+      finality='live-provisional';
+      await requestHistoryLoadNativePreview(currentId,{},1);
+      assert.equal(markers.has(key),false);
+      assert.equal(markers.has(state),false);
+      finality='verified-final'; currentId='req_01234567-89ab-cdef-0123-456789abcdeg';
+      await requestHistoryLoadNativePreview(currentId,{},1);
+      assert.equal(markers.has(key),false);
+      currentId='req_01234567-89ab-cdef-0123-456789abcdef';
+      await requestHistoryLoadNativePreview(currentId,{},0);
+      assert.equal(markers.has(key),false);
+      assert.equal(fetchPaths.length,5);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """
+    result = subprocess.run(["node", "-e", js], cwd=ROOT, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr + result.stdout
