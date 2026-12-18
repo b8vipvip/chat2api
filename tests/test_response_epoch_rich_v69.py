@@ -294,3 +294,24 @@ def test_r06_diagnostic_delivery_cannot_become_a_pre_send_latency_gate():
     assert 'await diagnostic(active, "dispatch-stage"' not in helper
     assert 'reportDispatchStage(active, startedElapsed)' in helper
     assert 'reportDispatchStage(active, dispatchElapsedMs(active, completedAt))' in helper
+
+
+def test_roleless_anchor_observation_is_error_only_and_cannot_authorize_completion():
+    owner = read("chrome_extension/content_request_v6.js")
+    key = "response_recovery_roleless_last_anchor_state_v1"
+    assert owner.count(key) == 1
+    guard = owner.index("if (unverifiedNetworkFailureReady(active, Date.now(), upstreamStillWorking(),")
+    event_end = owner.index("        return;\n      }", guard)
+    event = owner[guard:event_end]
+    assert 'type: "chat.error"' in event
+    assert 'error_code: "network_stream_unverified_terminal"' in event
+    assert key + ": latestRolelessAnchorStateForFailure(active, current)" in event
+    assert 'type: "chat.completed"' not in event
+    lookup_start = owner.index("  function latestRolelessAnchorStateForFailure(")
+    lookup_end = owner.index("  function verifiedRolelessRichAbortCandidate(", lookup_start)
+    lookup = owner[lookup_start:lookup_end]
+    assert "evidence.streamId !== active.networkStreamResponseId" in lookup
+    assert "evidence.streamId !== active.networkUnverifiedStreamId" in lookup
+    assert "evidence.node !== current?.latest" in lookup
+    assert "!current.latest?.isConnected" in lookup
+    assert '&& rolelessAnchorState === "matched"' in owner
