@@ -624,7 +624,14 @@
     const response = await nativeFetch(input, init);
     if (!watched) return response;
     const streamId = `${Date.now().toString(36)}-${++state.streams}`;
-    const signal = init?.signal || input?.signal || null;
+    let signal = null;
+    try {
+      // Fetch inherits Request.signal only when RequestInit.signal is absent
+      // or undefined. Explicit null deliberately clears the inherited signal.
+      // A diagnostic property access must not reject the native response.
+      const override = init?.signal;
+      signal = override === undefined ? (input?.signal ?? null) : override;
+    } catch (_) {}
     observeConversation(response, streamId, signal).catch(error => {
       // Last-resort observer failure is diagnostic-only and cannot cancel
       // the underlying ChatGPT fetch or complete the API request.

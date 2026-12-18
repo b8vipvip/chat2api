@@ -75,3 +75,88 @@ assert.equal(reportStates.find(x => x.write_prompt?.status === "started").write_
   "prior stage snapshots must not mutate when a later state is recorded");
 
 console.log("R-06 nonblocking browser dispatch diagnostics: pass");
+
+const ownership = fs.readFileSync("chrome_extension/content_draft_ownership_v43.js", "utf8");
+const profileStart = ownership.indexOf("  function mutationWaitBudget(");
+const profileEnd = ownership.indexOf("  async function markProfileComposerDirty(", profileStart);
+const uiStart = ownership.indexOf("  async function acquireUiMutationLease(");
+const uiEnd = ownership.indexOf("  function cancelUiMutationLease(", uiStart);
+assert.ok(profileStart >= 0 && profileEnd > profileStart && uiStart >= 0 && uiEnd > uiStart);
+
+let clock = 0;
+const owner = { requestId: "private-owner", acquiredAt: 0 };
+const draftState = { uiMutationLease: owner };
+let sequences;
+let waitCalls;
+const { acquireUiMutationLease } = vm.runInNewContext(
+  ownership.slice(profileStart, profileEnd) + ownership.slice(uiStart, uiEnd)
+    + "\n({ acquireUiMutationLease });",
+  {
+    state: draftState, v5: { active: owner }, UI_MUTATION_LEASE_STALE_MS: 30000,
+    Date: { now: () => clock }, performance: { now: () => clock },
+    delay: async ms => {
+      clock += ms;
+      if (draftState.uiMutationLease === owner) draftState.uiMutationLease = null;
+    },
+    setInterval: () => 1, clearInterval: () => {},
+    uiMutationLeaseHandle: lease => lease,
+    chrome: { runtime: { sendMessage: async message => {
+      assert.equal(message.type, "chat2api.composer-profile.acquire");
+      waitCalls += 1;
+      const [duration, response] = sequences.shift();
+      clock += duration;
+      if (response instanceof Error) throw response;
+      return { unrelated_field: "private-token", ...response };
+    } } },
+  },
+);
+const busy = phase => ({
+  busy: true, reason: "another_tab_is_writing_composer", blocking_phase: phase,
+});
+async function composerStage(evidence) {
+  return withoutDiagnosticWait(() => dispatchStage(
+    active, "wait_for_composer", () => acquireUiMutationLease(
+      "private-request", "request-compose-submit", 210000, () => false, evidence,
+    ), evidence,
+  ));
+}
+
+const evidence = {};
+waitCalls = 0;
+sequences = [
+  [89975, busy("writing")],
+  [30, busy("awaiting_submit")],
+  [10, busy("cleanup")],
+  [10, busy("private-phase")],
+  [20, { ok: true, token: "private-token" }],
+];
+const lease = await composerStage(evidence);
+assert.equal(lease.profileLease.token, "private-token");
+assert.equal(waitCalls, 5);
+const completed = active.dispatchStageEvidence.wait_for_composer;
+assert.equal(completed.status, "completed");
+assert.deepEqual(JSON.parse(JSON.stringify(completed.composer_wait_v1)), {
+  same_tab_lease_ms: 25, coordinator_rpc_ms: 90045,
+  writer_observed_ms: 250, awaiting_submit_observed_ms: 250,
+  cleanup_observed_ms: 250, unspecified_owner_observed_ms: 250,
+});
+assert.doesNotMatch(JSON.stringify(completed), /private-/);
+evidence.same_tab_lease_ms = 0;
+assert.equal(completed.composer_wait_v1.same_tab_lease_ms, 25);
+
+clock = 0;
+waitCalls = 0;
+draftState.uiMutationLease = null;
+sequences = [
+  [1, { busy: true, reason: "new_window_not_verified" }],
+  [305000, new Error("synthetic disconnected runtime")],
+];
+assert.equal(await composerStage({}).then(() => "unexpected", error => error.message),
+  "Worker-wide composer/window coordinator is unavailable");
+assert.equal(waitCalls, 2);
+const waitFailure = active.dispatchStageEvidence.wait_for_composer;
+assert.equal(waitFailure.status, "failed");
+assert.deepEqual(JSON.parse(JSON.stringify(waitFailure.composer_wait_v1)), {
+  coordinator_rpc_ms: 300000, profile_gate_observed_ms: 50,
+});
+console.log("R-06 composer wait buckets: >60s completion, capped failed RPC: pass");

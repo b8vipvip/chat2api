@@ -597,7 +597,7 @@ def test_every_request_scoped_worker_sidecar_uses_dispatch_socket_ownership() ->
 def test_request_v6_reports_browser_readiness_stages_after_content_ack() -> None:
     source = (ROOT / "chrome_extension/content_request_v6.js").read_text(encoding="utf-8")
 
-    assert "async function runDispatchStage(active, stage, task)" in source
+    assert "async function runDispatchStage(active, stage, task, composerWaitEvidence)" in source
     assert 'await runDispatchStage(active, "write_prompt", async () => {' in source
     assert "await writePrompt(active, prompt);" in source
     assert "request_v6_dispatch_stage_evidence_v1" in source
@@ -818,3 +818,37 @@ def test_composer_wait_failure_is_logged_without_page_text(caplog):
     asyncio.run(exercise())
     assert "stage=wait_for_composer code=composer_writer_timeout" in caplog.text
     assert "private page text" not in caplog.text
+
+
+def test_composer_wait_diagnostics_allowlist_applies_to_both_terminals_and_updates() -> None:
+    from app.broker import (
+        _merge_request_v6_dispatch_diagnostics, _terminal_provenance,
+        _worker_dispatch_failure_provenance,
+    )
+
+    key = "request_v6_dispatch_stage_evidence_v1"
+    wait = {
+        "same_tab_lease_ms": 10000, "coordinator_rpc_ms": 80000,
+        "awaiting_submit_observed_ms": 300000, "owner_id": "private",
+        "writer_observed_ms": True, "cleanup_observed_ms": -1,
+        "profile_gate_observed_ms": 300001, "unspecified_owner_observed_ms": "5",
+    }
+    expected = {k: wait[k] for k in (
+        "same_tab_lease_ms", "coordinator_rpc_ms", "awaiting_submit_observed_ms",
+    )}
+    for status, sanitize in (
+        ("completed", _terminal_provenance), ("failed", _worker_dispatch_failure_provenance),
+    ):
+        diagnostics = {key: {
+            "wait_for_composer": {"status": status, "composer_wait_v1": wait},
+            "write_prompt": {"status": status, "composer_wait_v1": wait},
+        }}
+        terminal = sanitize({"diagnostics": diagnostics})
+        target = {}
+        _merge_request_v6_dispatch_diagnostics(target, diagnostics)
+        _merge_request_v6_dispatch_diagnostics(
+            target, {key: {"wait_for_composer": {"status": "started", "composer_wait_v1": wait}}},
+        )
+        for info in (terminal, target):
+            assert info[key]["wait_for_composer"]["composer_wait_v1"] == expected
+            assert "composer_wait_v1" not in info[key]["write_prompt"]

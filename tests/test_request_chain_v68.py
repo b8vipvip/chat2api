@@ -74,6 +74,28 @@ def test_request_v6_submit_and_visibility_recovery_are_request_scoped():
     assert "worker-window-minimized-or-unavailable" in dispatch
 
 
+
+def test_composer_wait_diagnostics_use_request_v6_existing_stage_authority():
+    request = read("chrome_extension/content_request_v6.js")
+    dispatch = request[request.index("async function runRequest(message)"):]
+    acquire = dispatch[dispatch.index("const composerWaitEvidence = {};"):
+                       dispatch.index("active.uiMutationLease = uiMutationLease;")]
+    assert 'await runDispatchStage(active, "wait_for_composer"' in acquire
+    assert 'active.requestId, "request-compose-submit", waitMs' in acquire
+    assert "() => active.cancelled || state.active !== active, composerWaitEvidence" in acquire
+    assert "}, composerWaitEvidence);" in acquire
+    assert 'if (!uiMutationLease) throw new Error' in acquire
+    assert dispatch.index("active.uiMutationLease = uiMutationLease;") < dispatch.index(
+        'await runDispatchStage(active, "write_prompt"'
+    )
+
+    stages = request[request.index("  function reportDispatchStage("):
+                     request.index("  function dispatchEnter(element)")]
+    assert 'void diagnostic(active, "dispatch-stage"' in stages
+    assert "await diagnostic(" not in stages
+    assert stages.count("composer_wait_v1: { ...composerWaitEvidence }") == 2
+
+
 def test_responses_terminal_reconciliation_remains_inside_request_v6_authority():
     request = read("chrome_extension/content_request_v6.js")
     network = read("chrome_extension/content_network_stream_recovery_v55.js")
