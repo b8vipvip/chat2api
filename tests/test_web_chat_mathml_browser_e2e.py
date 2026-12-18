@@ -232,7 +232,7 @@ def test_mode1_interrupted_preview_table_keyboard_and_replay_in_chromium() -> No
                    {tag:"table",children:[{tag:"caption",text:"Synthetic table"},
                     {tag:"tbody",children:[{tag:"tr",children:Array.from({length:24},(_,i)=>
                       ({tag:"td",text:"column "+i}))}]}]},
-                   {tag:"pre",children:[{tag:"code",text:"print(7)",attrs:{class:"language-python"}}]}
+                   {tag:"pre",children:[{tag:"code",text:"print(7)"}]}
                   ]}
                  }, [], null, {interruptedPreview:true})"""
             )
