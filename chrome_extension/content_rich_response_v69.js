@@ -558,12 +558,15 @@
     }
     // ChatGPT can render multiline code without <pre>; do not flatten it into inline backticks.
     if (tag === "code" && node.parentElement?.tagName?.toLowerCase() !== "pre") {
-      const text = String(node.textContent || "").replace(/\r\n?/g, "\n").trim();
+      const raw = String(node.textContent || "").replace(/\r\n?/g, "\n");
+      const text = raw.trim();
       if (!text) return "";
       if (text.includes("\n")) {
+        // Do not use the inline-code trim for the body of a fence.
+        const body = raw.replace(/\n+$/, "");
         const language = languageOf(node) || languageOf(node.parentElement);
-        const ticks = "`".repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map(hit => hit[0].length + 1)));
-        return "\n\n" + ticks + language + "\n" + text + "\n" + ticks + "\n\n";
+        const ticks = "`".repeat(Math.max(3, ...[...body.matchAll(/`+/g)].map(hit => hit[0].length + 1)));
+        return "\n\n" + ticks + language + "\n" + body + "\n" + ticks + "\n\n";
       }
       const fence = text.includes("`") ? "``" : "`";
       return fence + text + fence;

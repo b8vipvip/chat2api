@@ -29,3 +29,10 @@ test("KaTeX inline and display math retain LaTeX markers",()=>{
   const display=new Elem("SPAN","","katex-display");display.annotation={textContent:"C = f + v"};
   assert.ok(inline(display).includes("\\[C = f + v\\]"));
 });
+test("standalone multiline code retains indentation from the first line",()=>{
+  const code=new Elem("CODE","    value_01 = 1\r\n    value_02 = 2\r\n","language-python");
+  assert.equal(inline(code),"\n\n```python\n    value_01 = 1\n    value_02 = 2\n```\n\n");
+});
+test("single-line inline code keeps its legacy surrounding-whitespace handling",()=>{
+  assert.equal(inline(new Elem("CODE","   value_01   ")), "`value_01`");
+});
