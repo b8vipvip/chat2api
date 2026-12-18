@@ -1046,3 +1046,61 @@ test("local cache keeps the active long reply first within a bounded global text
   const storedChars=payload.flatMap(row=>row.messages).reduce((sum,message)=>sum+message.content.length,0);
   assert.ok(storedChars<=1200000,"local cache must stay inside the global text budget");
 });
+
+test("retains only an already received, read-only native preview after an authorized interruption", async () => {
+  const start = source.indexOf("  function consumeNativeSseFrame(");
+  const end = source.indexOf("  async function refreshDynamicNativeCanvasFrames(", start);
+  const viewStart = source.indexOf("  function nativeSnapshotForMessage(");
+  const viewEnd = source.indexOf("  function mergeNativeSnapshot(", viewStart);
+  const requestId = "req_mode1_preview_fixture";
+  const encoder = new TextEncoder();
+
+  async function exercise({proof = true, oldStatus = "error", laterStatus = oldStatus, switchAccount = false,
+                          httpStatus = 200, received = true} = {}) {
+    const message = {requestId,pending:oldStatus !== "error",recoveryStatus:oldStatus,content:"fallback notice"};
+    const conversation = {id:"current",messages:[message]};
+    const state = {user:{user_id:"owner"},storageKey:"owner-scope",nativeStreams:new Map(),
+      nativeSnapshots:new Map(),nativeInterruptedSnapshots:new WeakSet()};
+    const tree = {version:1,revision:1,finality:"live-provisional",root:{tag:"table"},assets:["asset"],files:["file"]};
+    let refreshes = 0, misses = 0;
+    const context = vm.createContext({
+      state,AbortController,TextDecoder,TextEncoder,ReadableStream,encodeURIComponent,
+      currentConversation:()=>conversation,assistantMessageForRequest:id=>id===requestId?{message,conversation}:null,
+      renderMessages(){}, markNativeSnapshotNotFound(){misses += 1;},
+      applyNativeSnapshot(id,value){state.nativeSnapshots.set(id,value);},
+      refreshNativeSnapshot:async () => {refreshes += 1;state.nativeSnapshots.delete(requestId);return false;},
+      fetch:async () => {
+        if (httpStatus !== 200) return {status:httpStatus,ok:false};
+        const body = new ReadableStream({start(c){
+          if (received) c.enqueue(encoder.encode("event: native.snapshot\ndata: "+JSON.stringify(tree)+"\n\n"));
+          c.enqueue(encoder.encode("event: native.end\ndata: "+JSON.stringify(proof?{interrupted_preview:true}:{})+"\n\n"));
+          if(switchAccount)state.storageKey="owner-replaced";
+          c.close();
+        }});
+        return {status:200,ok:true,body};
+      },
+      window:{setTimeout(f){f();}},
+    });
+    const methods = vm.runInNewContext(source.slice(viewStart,viewEnd)+source.slice(start,end)+
+      "\n({streamNativeContent,nativeSnapshotForMessage})",context);
+    await methods.streamNativeContent(requestId);
+    const before = methods.nativeSnapshotForMessage(message);
+    message.pending = false;
+    message.recoveryStatus = laterStatus;
+    const after = methods.nativeSnapshotForMessage(message);
+    return {refreshes,misses,before:before?.root?.tag||null,after:after?.root?.tag||null,
+      assets:after?.assets?.length??null,files:after?.files?.length??null,finality:after?.finality??null};
+  }
+  assert.deepEqual(await exercise(),{refreshes:0,misses:1,before:"table",after:"table",
+    assets:0,files:0,finality:"live-provisional"});
+  const reordered = await exercise({oldStatus:"generating",laterStatus:"error"});
+  assert.equal(reordered.before,null);
+  assert.equal(reordered.after,"table");
+  assert.equal((await exercise({laterStatus:"completed"})).after,null);
+  for(const options of [{proof:false},{switchAccount:true},{httpStatus:404},{received:false}]) {
+    const result = await exercise(options);
+    assert.equal(result.after,null);
+    assert.equal(result.refreshes,1);
+    assert.equal(result.misses,0);
+  }
+});

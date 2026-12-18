@@ -36,6 +36,7 @@
     activeRequestRecord: null,
     recoveryInFlight: new Set(),
     nativeSnapshots: new Map(),
+    nativeInterruptedSnapshots: new WeakSet(),
     nativeStreams: new Map(),
     nativeSnapshotHydrationInFlight: new Set(),
     nativeSnapshotNotFound: new Set(),
@@ -3128,7 +3129,7 @@
             message.requestId && message.recoveryStatus !== "error"
               ? interaction => submitNativeInteraction(message.requestId,interaction)
               : null,
-            nativePlaybackOptions(conversation,message),
+            message.recoveryStatus === "error" ? null : nativePlaybackOptions(conversation,message),
           ));
         if (nativeRendered) {
           // Only the successfully rendered, request-owned snapshot can be
@@ -7996,6 +7997,14 @@
   function nativeSnapshotForMessage(message) {
     const snapshot = message.requestId ? state.nativeSnapshots.get(message.requestId) : null;
     if (!snapshot) return null;
+    if (state.nativeInterruptedSnapshots?.has(snapshot)) {
+      // The session-bound sidecar ended in an error. The previous tree can
+      // explain the interruption, but cannot replace a successful reply or
+      // start new media downloads, file actions or remote interactions.
+      return !message.pending && message.recoveryStatus === "error"
+        ? {...snapshot, assets: [], files: []}
+        : null;
+    }
     // After a text completion, an older partial native tree must not hide
     // the authoritative final text while the final native sidecar catches up.
     if (!message.pending && message.recoveryStatus === "completed" &&
@@ -8537,7 +8546,7 @@
     return {ok:true,revision:Number(result.revision || 0),persisted:result.persisted === true};
   }
 
-  function consumeNativeSseFrame(frame,requestId) {
+  function consumeNativeSseFrame(frame,requestId,onInterrupted) {
     const lines = frame.split(/\r?\n/);
     let eventName = "message";
     const data = [];
@@ -8545,7 +8554,12 @@
       if (line.startsWith("event:")) eventName = line.slice(6).trim();
       else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
     }
-    if (eventName === "native.end") return true;
+    if (eventName === "native.end") {
+      try {
+        if (data.length && JSON.parse(data.join("\n"))?.interrupted_preview === true) onInterrupted?.();
+      } catch (_) {}
+      return true;
+    }
     if (eventName !== "native.snapshot" || !data.length) return false;
     try { applyNativeSnapshot(requestId,JSON.parse(data.join("\n"))); } catch (_) {}
     return false;
@@ -8554,7 +8568,21 @@
     if (!requestId || state.nativeStreams.has(requestId)) return;
     const controller = new AbortController();
     state.nativeStreams.set(requestId,controller);
-    let reconnects = 0, ended = false;
+    let reconnects = 0, ended = false, retainedInterruptedPreview = false;
+    const owner = state.user?.user_id;
+    const storageKey = state.storageKey;
+    const retainInterruptedPreview = () => {
+      if (!owner || owner !== state.user?.user_id || storageKey !== state.storageKey ||
+          controller.signal.aborted || state.nativeStreams.get(requestId) !== controller) return;
+      const snapshot = state.nativeSnapshots.get(requestId);
+      const found = assistantMessageForRequest(requestId);
+      if (snapshot?.finality !== "live-provisional" || !found ||
+          currentConversation()?.id !== found.conversation.id) return;
+      state.nativeInterruptedSnapshots.add(snapshot);
+      markNativeSnapshotNotFound(requestId);
+      retainedInterruptedPreview = true;
+      renderMessages();
+    };
     const maxReconnects = 8;
     try {
       while (!ended && !controller.signal.aborted) {
@@ -8579,7 +8607,7 @@
             while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
               const frame = buffer.slice(0,boundary.index);
               buffer = buffer.slice(boundary.index + boundary[0].length);
-              if (consumeNativeSseFrame(frame,requestId)) { ended = true; break; }
+              if (consumeNativeSseFrame(frame,requestId,retainInterruptedPreview)) { ended = true; break; }
             }
           }
         } catch (_) {
@@ -8601,7 +8629,7 @@
       }
     } finally {
       state.nativeStreams.delete(requestId);
-      if (!controller.signal.aborted) await refreshNativeSnapshot(requestId);
+      if (!controller.signal.aborted && !retainedInterruptedPreview) await refreshNativeSnapshot(requestId);
     }
   }
 
@@ -9831,6 +9859,7 @@
       state.nativeStreams.forEach(controller=>controller.abort());
       state.nativeStreams.clear();
       state.nativeSnapshots.clear();
+      state.nativeInterruptedSnapshots = new WeakSet();
       state.nativeSnapshotObserver?.disconnect();
       state.nativeSnapshotObserver=null;
       state.nativeSnapshotObserverRoot=null;
