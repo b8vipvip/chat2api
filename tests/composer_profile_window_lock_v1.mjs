@@ -6,7 +6,7 @@ import {randomUUID} from "node:crypto";
 const source = readFileSync("chrome_extension/background_composer_window_coordinator_v1.js", "utf8");
 const staggerSource = readFileSync("chrome_extension/background_window_open_stagger_v85.js", "utf8");
 const sessionData = {};
-let failNextSessionWrite = false;
+let failingSessionWrites = 0;
 const tabs = new Map([
   [11,{id:11,windowId:101,url:"https://chatgpt.com/"}],
   [12,{id:12,windowId:102,url:"https://chatgpt.com/"}],
@@ -20,8 +20,8 @@ function makeContext() {
     storage:{session:{
       get:async key => ({[key]:sessionData[key]}),
       set:async value => {
-        if (failNextSessionWrite) {
-          failNextSessionWrite = false;
+        if (failingSessionWrites) {
+          failingSessionWrites -= 1;
           throw new Error("session storage write failed");
         }
         Object.assign(sessionData,value);
@@ -67,7 +67,9 @@ assert.equal(blockedWindow.ok,false);
 assert.equal(blockedWindow.reason,"composer_mutation_in_progress");
 const blockedOtherTab=await coordinator.acquireMutationLease("req_writing_b","request-compose-submit",senderB);
 assert.equal(blockedOtherTab.ok,false);
-assert.equal(blockedOtherTab.busy,true);
+assert.deepEqual(JSON.parse(JSON.stringify(blockedOtherTab)), {
+  ok:false, busy:true, reason:"another_tab_is_writing_composer", blocking_phase:"writing",
+});
 
 const reentrant=await coordinator.acquireMutationLease("req_writing_a","draft-cleanup",senderA);
 assert.equal(reentrant.ok,true);
@@ -141,6 +143,9 @@ const sending=await afterMutationRestart.acquireMutationLease("req_sending","req
 assert.equal((await afterMutationRestart.renewMutationLease("req_sending",sending.token,senderB,"finished")).ok,false);
 assert.equal(afterMutationRestart.snapshot().prompt_write_active,true);
 assert.equal((await afterMutationRestart.renewMutationLease("req_sending",sending.token,senderA,"finished")).ok,true);
+assert.equal((await afterMutationRestart.acquireMutationLease(
+  "req_next_sender", "request-compose-submit", senderB,
+)).blocking_phase,"awaiting_submit");
 const awaitingProof=makeContext();
 assert.equal((await awaitingProof.renewMutationLease("req_sending",sending.token,senderA)).ok,true);
 assert.equal(awaitingProof.snapshot().prompt_write_active,false);
@@ -185,6 +190,9 @@ const exactCleanup=await dirtyRestart.acquireMutationLease(
 );
 assert.equal(exactCleanup.ok,true,
   "the dirty tab may acquire the cleanup-only recovery lease for its exact prior request");
+assert.equal((await dirtyRestart.acquireMutationLease(
+  "req_next_sender", "request-compose-submit", senderB,
+)).blocking_phase,"cleanup");
 const duringCleanup=await dirtyRestart.tryAcquireWindowPermit("idle-cleanup");
 assert.equal(duringCleanup.busy,true,
   "a cleanup that is clearing a shared composer must finish before another window is created");
@@ -200,7 +208,7 @@ await dirtyRestart.releaseWindowPermit(afterDirtyRecovery.token);
 
 // A storage failure must not clear the in-memory dirty or mutation barrier.
 assert.equal(await dirtyRestart.markComposerDirty(11,"req_writing_k","persistence-failure-test",12),true);
-failNextSessionWrite = true;
+failingSessionWrites = 1;
 assert.equal(await dirtyRestart.clearDirtyComposer(11),false);
 assert.equal(dirtyRestart.snapshot().dirty_composer_tabs,1,
   "a failed dirty-marker write restores the fail-closed in-memory marker");
@@ -208,9 +216,28 @@ assert.equal((await dirtyRestart.acquireMutationLease("req_retry_k","request-com
   "profile_composer_dirty","a failed durable cleanup cannot release this tab");
 assert.equal(await dirtyRestart.clearDirtyComposer(11),true);
 
+const transient=await dirtyRestart.acquireMutationLease("req_retry_release","request-compose-submit",senderB);
+assert.equal(transient.ok,true);
+const transientNested=await dirtyRestart.acquireMutationLease("req_retry_release","draft-cleanup",senderB);
+assert.equal(transientNested.ok,true);
+failingSessionWrites = 1;
+const firstRelease=await dirtyRestart.releaseMutationLease("req_retry_release",transient.token,senderB);
+assert.equal(firstRelease.ok,true,"one transient persistence failure must not strand the lease");
+assert.equal(firstRelease.ref_count,1,"retrying the durable write must not release the nested holder");
+assert.equal((await dirtyRestart.tryAcquireWindowPermit("nested-owner")).busy,true);
+failingSessionWrites = 1;
+const finalRelease=await dirtyRestart.releaseMutationLease("req_retry_release",transientNested.token,senderB);
+assert.equal(finalRelease.ok,true);
+assert.equal(finalRelease.released,true);
+assert.equal(dirtyRestart.snapshot().mutation_active,false);
+const observingRestart=makeContext();
+const nextWriter=await observingRestart.acquireMutationLease("req_next_writer","request-compose-submit",senderA);
+assert.equal(nextWriter.ok,true,"a restarted coordinator must observe the durable release");
+await observingRestart.releaseMutationLease("req_next_writer",nextWriter.token,senderA);
+
 const persistenceLease=await dirtyRestart.acquireMutationLease("req_writing_l","request-compose-submit",senderB);
 assert.equal(persistenceLease.ok,true);
-failNextSessionWrite = true;
+failingSessionWrites = 2;
 assert.equal((await dirtyRestart.releaseMutationLease("req_writing_l",persistenceLease.token,senderB)).ok,false);
 assert.equal(dirtyRestart.snapshot().mutation_active,true,
   "a failed release persistence keeps the in-memory composer lease held");

@@ -153,7 +153,7 @@
       sourceChipPortalObserver=null;
     }
   }
-  const HTML_TAGS = new Set(["div","p","span","strong","em","h1","h2","h3","h4","ul","ol","li","blockquote","pre","code","table","thead","tbody","tr","td","th","figure","figcaption","img","hr","br","a","details","summary","input","select","option","button","label","fieldset","legend"]);
+  const HTML_TAGS = new Set(["div","p","span","strong","em","h1","h2","h3","h4","ul","ol","li","blockquote","pre","code","table","caption","thead","tbody","tr","td","th","figure","figcaption","img","hr","br","a","details","summary","input","select","option","button","label","fieldset","legend"]);
   const MATH_TAGS = new Set(["math","semantics","mrow","mi","mo","mn","msub","mfrac","mtext","annotation","mover","munder","munderover","msup","msubsup","msqrt","mroot","mspace","mstyle","mtable","mtr","mtd","mmultiscripts","mphantom","menclose","mpadded","merror","ms","mfenced","mprescripts","none","mstack","mlongdiv","msgroup","msrow","mscarries","mscarry","msline"]);
   const MATH_GLOBAL_ATTRS = new Set(["mathvariant","mathsize","mathcolor","mathbackground","displaystyle","scriptlevel","dir"]);
   const MATH_ATTRS_BY_TAG = {
@@ -934,6 +934,7 @@
     if (INSET_STYLES.has(key) && INSET_LENGTH.test(value) && value.length <= 16) return true;
     if (SAFE_STYLES[key]) return false;
     if (key === "padding") return value.length <= 64 && PADDING.test(value);
+    if (key === "captionSide" && tag === "caption") return ["top","bottom"].includes(value);
     if (key === "borderSpacing" && tag === "table") return value.length <= 36 && BORDER_SPACING.test(value);
     if (key === "gridTemplateColumns") return value.length <= 120 && GRID_COLUMNS.test(value);
     if (key === "aspectRatio") return value.length <= 64 && ASPECT_RATIO.test(value);
@@ -1291,6 +1292,7 @@
     if (["input","option","button"].includes(tag) && value.children !== undefined) return false;
     if (tag==="option" && (typeof value.text!=="string" || !value.text.trim())) return false;
     if (tag==="summary" && parentTag!=="details") return false;
+    if (tag==="caption" && parentTag!=="table") return false;
     if (tag==="option" && parentTag!=="select") return false;
     if (value.href !== undefined && (tag !== "a" || !safeExternalLinkUrl(value.href))) return false;
     if (Object.prototype.hasOwnProperty.call(value,"attrs")) {
@@ -1340,6 +1342,7 @@
       if(tag==="div" && value.control?.kind==="treegridrow" &&
           (!value.children.length || value.children.length>256 ||
             value.children.some(child=>child?.tag!=="button" || child?.control?.kind!=="treegridcell")))return false;
+      if (tag==="table" && value.children.filter(child=>child?.tag==="caption").length>1) return false;
       if (tag==="details" && (value.children.filter(child=>child?.tag==="summary").length>1 || (value.children.some(child=>child?.tag==="summary") && value.children[0]?.tag!=="summary"))) return false;
       for (const child of value.children) if (!validateNode(child,depth+1,tag,counts,childTabGroup,childListboxGroup,childListboxDisabled,childListboxMultiselectable,childDialogSourceId)) return false;
       if(tag==="div" && value.control?.kind==="tree"){

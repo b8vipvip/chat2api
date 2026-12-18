@@ -1077,7 +1077,7 @@
     }).catch(() => {});
   }
 
-  async function runDispatchStage(active, stage, task) {
+  async function runDispatchStage(active, stage, task, composerWaitEvidence) {
     const startedAt = performance.now();
     const startedElapsed = dispatchElapsedMs(active, startedAt);
     const evidence = active.dispatchStageEvidence || (active.dispatchStageEvidence = {});
@@ -1104,6 +1104,7 @@
       const completedAt = performance.now();
       evidence[stage] = {
         status: "completed",
+        ...(composerWaitEvidence ? { composer_wait_v1: { ...composerWaitEvidence } } : {}),
         started_elapsed_ms: startedElapsed,
         duration_ms: Math.max(0, Math.round((completedAt - startedAt) * 10) / 10),
         completed_elapsed_ms: dispatchElapsedMs(active, completedAt),
@@ -1114,6 +1115,7 @@
       const failedAt = performance.now();
       evidence[stage] = {
         status: "failed",
+        ...(composerWaitEvidence ? { composer_wait_v1: { ...composerWaitEvidence } } : {}),
         started_elapsed_ms: startedElapsed,
         duration_ms: Math.max(0, Math.round((failedAt - startedAt) * 10) / 10),
         completed_elapsed_ms: dispatchElapsedMs(active, failedAt),
@@ -4411,13 +4413,14 @@
       // verification and submit. Never write after a cancellation in the queue.
       const remainingMs = Number(active.options.timeout_seconds || 300) * 1000 - (dispatchElapsedMs(active) || 0);
       const waitMs = remainingMs - Math.min(15000, remainingMs / 2);
+      const composerWaitEvidence = {};
       const uiMutationLease = await runDispatchStage(active, "wait_for_composer", async () => {
         if (!Number.isFinite(waitMs) || waitMs < 250) throw new Error("Request deadline reached before composer acquisition");
         return draftOwnership?.acquireUiMutationLease?.(
           active.requestId, "request-compose-submit", waitMs,
-          () => active.cancelled || state.active !== active,
+          () => active.cancelled || state.active !== active, composerWaitEvidence,
         );
-      });
+      }, composerWaitEvidence);
       if (!uiMutationLease) throw new Error("Worker composer UI mutation lease is unavailable");
       active.uiMutationLease = uiMutationLease;
       active.profileComposerLease = uiMutationLease.profileLease || null;

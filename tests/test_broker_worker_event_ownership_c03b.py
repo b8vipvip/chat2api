@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from app.broker import RequestBroker
+from app.broker import RequestBroker, _worker_terminal_error_provenance
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +28,7 @@ def test_worker_terminal_error_is_bounded_redacted_and_attached_to_request_state
                 "network_unverified_page_working": False,
                 "network_unverified_generation_control": False,
                 "network_terminal_transport_error": "network-observer-read-AbortError",
+                "network_terminal_evidence_source": "assistant-end-turn-patch",
                 "native_identity_abort_candidate_seen": False,
                 "untrusted_prompt": "must not be persisted",
             },
@@ -53,6 +54,7 @@ def test_worker_terminal_error_is_bounded_redacted_and_attached_to_request_state
         assert state.diagnostics["network_terminal_transport_error"] == (
             "network-observer-read-AbortError"
         )
+        assert state.diagnostics["network_terminal_evidence_source"] == "assistant-end-turn-patch"
         assert "untrusted_prompt" not in state.diagnostics
         assert state.final_future is not None
         assert str(state.final_future.exception()) == (
@@ -66,11 +68,28 @@ def test_worker_terminal_error_is_bounded_redacted_and_attached_to_request_state
         assert queued["error_code"] == "upstream_network_error"
         assert "code" not in queued
         assert queued["diagnostics"]["network_stream_unverified_end"] is True
+        assert queued["diagnostics"]["network_terminal_evidence_source"] == "assistant-end-turn-patch"
         assert "untrusted_prompt" not in queued["diagnostics"]
         await broker.release(state.request_id)
 
     asyncio.run(scenario())
 
+
+
+def test_worker_terminal_error_only_persists_fixed_terminal_marker_names() -> None:
+    for source in (
+        "sse-protocol-complete", "sse-done-marker",
+        "assistant-end-turn-patch", "sse-eof-confirmed-explicit-marker",
+    ):
+        data = _worker_terminal_error_provenance({"diagnostics": {
+            "network_terminal_evidence_source": source,
+        }})
+        assert data["network_terminal_evidence_source"] == source
+    for source in ("stream-eof", "", "secret-looking-value", "Bearer abc", [], {}):
+        data = _worker_terminal_error_provenance({"diagnostics": {
+            "network_terminal_evidence_source": source,
+        }})
+        assert "network_terminal_evidence_source" not in data
 
 def test_worker_event_publication_requires_assigned_worker_and_current_socket() -> None:
     async def scenario() -> None:

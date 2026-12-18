@@ -123,13 +123,13 @@
     return result;
   }
 
-  async function persist() {
+  async function persist(mutation = state.mutation) {
     const session = chrome?.storage?.session;
     if (!session || typeof session.set !== "function") return false;
     try {
       await session.set({
         [STORAGE_KEY]: {
-          mutation: state.mutation ? { ...state.mutation } : null,
+          mutation: mutation ? { ...mutation } : null,
           window_permit: state.windowPermit ? {
             token: state.windowPermit.token,
             reason: state.windowPermit.reason,
@@ -285,7 +285,13 @@
           return { ok: true, token: state.mutation.token, reentrant: true, expires_at: state.mutation.expires_at };
         }
         state.acquire_busy += 1;
-        return { ok: false, busy: true, reason: "another_tab_is_writing_composer" };
+        // Snapshot of the primary lease, not a claim about its entire lifetime
+        // or concurrent reentrant work. No owner identifiers leave the coordinator.
+        return {
+          ok: false, busy: true, reason: "another_tab_is_writing_composer",
+          blocking_phase: isCleanup(state.mutation.purpose) ? "cleanup"
+            : state.mutation.write_finished ? "awaiting_submit" : "writing",
+        };
       }
       const now = Date.now();
       state.mutation = {
@@ -347,17 +353,18 @@
       if (!lease || lease.request_id !== id || lease.tab_id !== tabId || lease.token !== String(token || "")) {
         return { ok: false, released: false, reason: "lease_not_owned" };
       }
-      const previous = { ...lease };
-      lease.ref_count = Math.max(0, Number(lease.ref_count || 1) - 1);
-      if (lease.ref_count === 0) state.mutation = null;
-      state.last_transition_at = Date.now();
-      if (!await persist()) {
-        // A failed persistence must never release the in-memory exclusion
-        // while storage still contains the previous live lease.
-        state.mutation = previous;
+      const refCount = Math.max(0, Number(lease.ref_count || 1) - 1);
+      const nextMutation = refCount ? { ...lease, ref_count: refCount } : null;
+      // A transient storage failure otherwise leaves the profile excluded for
+      // the old lease TTL, because a content handle releases only once. Retry
+      // the same state inside the serial gate, never decrement twice, and keep
+      // the existing exclusion visible until the durable write succeeds.
+      if (!await persist(nextMutation) && !await persist(nextMutation)) {
         return { ok: false, error: "composer_window_lease_persist_failed" };
       }
-      return { ok: true, released: !state.mutation, ref_count: state.mutation?.ref_count || 0 };
+      state.mutation = nextMutation;
+      state.last_transition_at = Date.now();
+      return { ok: true, released: !nextMutation, ref_count: refCount };
     });
   }
 

@@ -444,7 +444,34 @@
   }
 
   function tableCells(line) {
-    return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(s => s.trim());
+    const source = line.trim();
+    const cells = [""];
+    for (let index = 0; index < source.length; index += 1) {
+      const char = source[index];
+      if (char === "\\" && (source[index + 1] === "|" || source[index + 1] === "\\")) {
+        const next = source[++index];
+        cells[cells.length - 1] += next === "|" ? next : char + next;
+      } else if (char === "|") {
+        cells.push("");
+      } else {
+        cells[cells.length - 1] += char;
+      }
+    }
+    if (source.startsWith("|")) cells.shift();
+    if (source.endsWith("|") && cells[cells.length - 1] === "") cells.pop();
+    return cells.map(cell => cell.trim());
+  }
+
+  function markdownTableLayout(header, delimiter) {
+    if (!delimiter || !header.includes("|") || !/^\s*\|?\s*:?-{3,}/.test(delimiter)) return null;
+    const headers = tableCells(header);
+    const markers = tableCells(delimiter);
+    if (!headers.length || headers.length !== markers.length ||
+        markers.some(marker => !/^:?-{3,}:?$/.test(marker))) return null;
+    const alignment = markers.map(marker => marker.endsWith(":")
+      ? (marker.startsWith(":") ? "center" : "right")
+      : (marker.startsWith(":") ? "left" : ""));
+    return {headers, alignment};
   }
 
   function normalizeCodeLanguageLabel(value) {
@@ -717,15 +744,17 @@
         i = renderList(host,lines,i,references);
         continue;
       }
-      if (line.includes("|") && i + 1 < lines.length &&
-          /^\s*\|?\s*:?-{3,}/.test(lines[i + 1])) {
-        const headers = tableCells(line);
+      const tableLayout = markdownTableLayout(line, lines[i + 1]);
+      if (tableLayout) {
+        const {headers, alignment} = tableLayout;
         i += 2;
         const table = node("table");
         const thead = node("thead");
         const headerRow = node("tr");
-        headers.forEach(value => {
+        headers.forEach((value, index) => {
           const th = node("th");
+          th.setAttribute("scope", "col");
+          if (alignment[index]) th.style.textAlign = alignment[index];
           inline(th, value, references);
           headerRow.appendChild(th);
         });
@@ -737,6 +766,7 @@
           const tr = node("tr");
           headers.forEach((_, index) => {
             const cell = node("td");
+            if (alignment[index]) cell.style.textAlign = alignment[index];
             inline(cell, values[index] || "", references);
             tr.appendChild(cell);
           });

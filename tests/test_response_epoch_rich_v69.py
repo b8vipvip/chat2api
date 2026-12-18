@@ -267,7 +267,7 @@ def test_a_inline_document_does_not_create_second_terminal_or_media_owner():
 def test_r06_browser_dispatch_stages_are_diagnostic_only_and_precede_response_start():
     owner = read("chrome_extension/content_request_v6.js")
 
-    assert "async function runDispatchStage(active, stage, task)" in owner
+    assert "async function runDispatchStage(active, stage, task, composerWaitEvidence)" in owner
     assert 'await runDispatchStage(active, "write_prompt", async () => {' in owner
     assert "await writePrompt(active, prompt);" in owner
     assert 'await runDispatchStage(active, "submit_and_confirm", () => submitAndConfirm(active));' in owner

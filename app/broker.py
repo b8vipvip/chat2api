@@ -414,7 +414,7 @@ def _terminal_provenance(event: dict[str, Any]) -> dict[str, Any]:
     if isinstance(evidence, dict):
         safe_evidence: dict[str, dict[str, Any]] = {}
         for stage_name in _REQUEST_V6_DISPATCH_STAGES:
-            safe_entry = _safe_request_v6_dispatch_stage_entry(evidence.get(stage_name))
+            safe_entry = _safe_request_v6_dispatch_stage_entry(evidence.get(stage_name), stage_name)
             if safe_entry is not None:
                 safe_evidence[stage_name] = safe_entry
         if safe_evidence:
@@ -444,7 +444,7 @@ _REQUEST_V6_DISPATCH_STAGES = (
 )
 
 
-def _safe_request_v6_dispatch_stage_entry(value: Any) -> dict[str, Any] | None:
+def _safe_request_v6_dispatch_stage_entry(value: Any, stage: str) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
     status = value.get("status")
@@ -463,6 +463,20 @@ def _safe_request_v6_dispatch_stage_entry(value: Any) -> dict[str, Any] | None:
     error_type = value.get("error_type")
     if isinstance(error_type, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.]{0,59}", error_type):
         result["error_type"] = error_type
+    if stage == "wait_for_composer" and status in {"completed", "failed"}:
+        wait = value.get("composer_wait_v1")
+        if isinstance(wait, dict):
+            safe_wait = {}
+            for key in (
+                "same_tab_lease_ms", "coordinator_rpc_ms", "profile_gate_observed_ms",
+                "writer_observed_ms", "awaiting_submit_observed_ms",
+                "cleanup_observed_ms", "unspecified_owner_observed_ms",
+            ):
+                duration = wait.get(key)
+                if type(duration) is int and 0 <= duration <= 300000:
+                    safe_wait[key] = duration
+            if safe_wait:
+                result["composer_wait_v1"] = safe_wait
     return result
 
 
@@ -484,11 +498,11 @@ def _merge_request_v6_dispatch_diagnostics(
         merged: dict[str, dict[str, Any]] = {}
         if isinstance(current_evidence, dict):
             for stage_name in _REQUEST_V6_DISPATCH_STAGES:
-                safe = _safe_request_v6_dispatch_stage_entry(current_evidence.get(stage_name))
+                safe = _safe_request_v6_dispatch_stage_entry(current_evidence.get(stage_name), stage_name)
                 if safe is not None:
                     merged[stage_name] = safe
         for stage_name in _REQUEST_V6_DISPATCH_STAGES:
-            next_entry = _safe_request_v6_dispatch_stage_entry(incoming_evidence.get(stage_name))
+            next_entry = _safe_request_v6_dispatch_stage_entry(incoming_evidence.get(stage_name), stage_name)
             if next_entry is None:
                 continue
             previous = merged.get(stage_name)
@@ -581,6 +595,15 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
                     continue
                 if math.isfinite(numeric) and 0 <= numeric <= 900000:
                     result[key] = round(numeric, 1)
+        # Keep the producer's fixed completion-marker classification in failure
+        # logs. This is diagnostic only: it cannot confirm transport EOF or
+        # authorize a completed reply after AbortError.
+        marker_source = raw_diagnostics.get("network_terminal_evidence_source")
+        if isinstance(marker_source, str) and marker_source in {
+            "sse-protocol-complete", "sse-done-marker",
+            "assistant-end-turn-patch", "sse-eof-confirmed-explicit-marker",
+        }:
+            result["network_terminal_evidence_source"] = marker_source
         string_keys = (
             "response_integrity_guard",
             "response_boundary_guard",
@@ -645,29 +668,10 @@ def _worker_dispatch_failure_provenance(event: dict[str, Any]) -> dict[str, Any]
     evidence = raw.get("request_v6_dispatch_stage_evidence_v1")
     if isinstance(evidence, dict):
         safe_evidence: dict[str, dict[str, Any]] = {}
-        # Iterate only the known stages. Do not scan an untrusted
-        # Worker-supplied mapping with an arbitrary number of keys.
         for stage_name in _REQUEST_V6_DISPATCH_STAGES:
-            entry = evidence.get(stage_name)
-            if not isinstance(entry, dict):
-                continue
-            status = entry.get("status")
-            if not isinstance(status, str) or status not in {"started", "completed", "failed", "skipped"}:
-                continue
-            safe_entry: dict[str, Any] = {"status": status}
-            for key in ("started_elapsed_ms", "duration_ms", "completed_elapsed_ms"):
-                value = entry.get(key)
-                if isinstance(value, (int, float)) and not isinstance(value, bool):
-                    try:
-                        numeric = float(value)
-                    except (OverflowError, ValueError):
-                        continue
-                    if math.isfinite(numeric) and 0 <= numeric <= 900000:
-                        safe_entry[key] = round(numeric, 1)
-            error_type = entry.get("error_type")
-            if isinstance(error_type, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.]{0,59}", error_type):
-                safe_entry["error_type"] = error_type
-            safe_evidence[stage_name] = safe_entry
+            safe_entry = _safe_request_v6_dispatch_stage_entry(evidence.get(stage_name), stage_name)
+            if safe_entry is not None:
+                safe_evidence[stage_name] = safe_entry
         if safe_evidence:
             result["request_v6_dispatch_stage_evidence_v1"] = safe_evidence
     return result
