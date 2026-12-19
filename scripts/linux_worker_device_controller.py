@@ -95,6 +95,39 @@ def _service_active(unit: str) -> bool:
     return subprocess.run(["systemctl", "is-active", "--quiet", unit], check=False).returncode == 0
 
 
+def _slot_runtime_ready(slot: int) -> dict[str, Any]:
+    """Require the intended Chrome profile and CDP endpoint, not just active units."""
+    layout = _slot_layout(slot)
+    xvfb_active = _service_active(str(layout["xvfb_unit"]))
+    chrome_active = _service_active(str(layout["chrome_unit"]))
+    profile = str(layout["profile"])
+    try:
+        process = subprocess.run(
+            ["ps", "-u", "chat2api", "-o", "args="],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        profile_process = process.returncode == 0 and ("--user-data-dir=" + profile) in (process.stdout or "")
+    except (OSError, subprocess.TimeoutExpired):
+        profile_process = False
+    cdp_ready = False
+    cdp_browser = ""
+    try:
+        with urlopen(f"http://127.0.0.1:{int(layout['cdp'])}/json/version", timeout=3) as response:
+            payload = json.loads(response.read(65536).decode("utf-8", errors="replace"))
+            cdp_browser = str(payload.get("Browser") or "")[:120]
+            cdp_ready = 200 <= int(getattr(response, "status", 200)) < 300 and bool(cdp_browser)
+    except Exception:
+        cdp_ready = False
+    return {
+        "xvfb_active": xvfb_active,
+        "chrome_active": chrome_active,
+        "profile_process": profile_process,
+        "cdp_ready": cdp_ready,
+        "cdp_browser": cdp_browser,
+        "ready": bool(xvfb_active and chrome_active and profile_process and cdp_ready),
+    }
+
+
 def _registry_rows() -> list[dict[str, Any]]:
     try:
         raw = REGISTRY.read_text(encoding="utf-8")
@@ -306,33 +339,66 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
             return {"ok": False, "error": "invalid_worker_slot"}
         if not worker_id.startswith("wrk_") or not (2 <= child_slot <= 32):
             return {"ok": False, "error": "invalid_worker_identity"}
+
+        def provision_event(stage: str, **fields: Any) -> None:
+            # systemd captures controller stdout in the primary Agent journal.
+            # These structured markers make a lost command acknowledgement
+            # distinguishable from a host-side install/service failure.
+            record = {"event": "worker_provision", "stage": stage, "worker_id": worker_id,
+                      "worker_slot": child_slot, "at_epoch": time.time(), **fields}
+            print("[chat2api-provision] " + json.dumps(record, ensure_ascii=False, sort_keys=True), flush=True)
+
+        started = time.monotonic()
+        provision_event("received")
         # Retries after a lost websocket acknowledgement must converge on the
         # existing host registration, never replace a different Worker in slot N.
         registered = next((row for row in _registry_rows() if row["worker_id"] == worker_id), None)
         slot_owner = next((row for row in _registry_rows() if int(row["worker_slot"]) == child_slot), None)
         if registered:
             if int(registered["worker_slot"]) != child_slot:
+                provision_event("identity_conflict", existing_slot=int(registered["worker_slot"]))
                 return {"ok": False, "error": "worker_identity_slot_conflict"}
             _register_child(worker_id, child_slot, device_name)
             _load_remote_modules(child_slot)
+            provision_event("already_registered", elapsed_ms=int((time.monotonic()-started)*1000))
             return {"ok": True, "worker_id": worker_id, "worker_slot": child_slot, "already_registered": True, "profile": _slot_layout(child_slot)["profile"]}
         if slot_owner:
+            provision_event("slot_conflict", existing_worker_id=slot_owner["worker_id"])
             return {"ok": False, "error": "worker_slot_already_owned", "worker_id": slot_owner["worker_id"], "worker_slot": child_slot}
+        provision_event("helper_started", timeout_seconds=120)
         try:
             result = _run_helper("provision", child_slot, timeout=120)
         except subprocess.TimeoutExpired:
             # If systemd completed despite the helper timeout, finish the
             # registry commit. Otherwise keep the server-side identity pending.
             layout = _slot_layout(child_slot)
-            if _service_active(str(layout["chrome_unit"])) and _service_active(str(layout["xvfb_unit"])):
-                _register_child(worker_id, child_slot, device_name)
-                _load_remote_modules(child_slot)
+            runtime = _slot_runtime_ready(child_slot)
+            if runtime["ready"]:
+                try:
+                    _register_child(worker_id, child_slot, device_name)
+                    _load_remote_modules(child_slot)
+                except Exception as exc:
+                    provision_event("timeout_recovery_registry_failed", error=type(exc).__name__, runtime=runtime)
+                    return {"ok": False, "error": "worker_registry_commit_failed_after_timeout"}
+                provision_event("recovered_after_timeout", elapsed_ms=int((time.monotonic()-started)*1000), runtime=runtime)
                 return {"ok": True, "worker_id": worker_id, "worker_slot": child_slot, "recovered_after_timeout": True, "profile": layout["profile"]}
-            return {"ok": False, "error": "worker_provision_timeout"}
+            provision_event("helper_timeout", elapsed_ms=int((time.monotonic()-started)*1000), runtime=runtime)
+            return {"ok": False, "error": "worker_provision_timeout", **runtime}
         if result.returncode != 0:
-            return {"ok": False, "error": "worker_provision_failed", "helper_exit_code": int(result.returncode), "detail": (result.stderr or result.stdout or "")[-600:]}
-        _register_child(worker_id, child_slot, device_name)
-        _load_remote_modules(child_slot)
+            detail = (result.stderr or result.stdout or "")[-1200:]
+            provision_event("helper_failed", exit_code=int(result.returncode),
+                            elapsed_ms=int((time.monotonic()-started)*1000), detail=detail)
+            return {"ok": False, "error": "worker_provision_failed", "helper_exit_code": int(result.returncode), "detail": detail[-600:]}
+        provision_event("helper_succeeded", elapsed_ms=int((time.monotonic()-started)*1000),
+                        stdout=(result.stdout or "")[-500:])
+        try:
+            _register_child(worker_id, child_slot, device_name)
+            _load_remote_modules(child_slot)
+        except Exception as exc:
+            provision_event("registry_commit_failed", error=type(exc).__name__,
+                            detail=str(exc)[:400], elapsed_ms=int((time.monotonic()-started)*1000))
+            return {"ok": False, "error": "worker_registry_commit_failed"}
+        provision_event("completed", elapsed_ms=int((time.monotonic()-started)*1000))
         return {"ok": True, "worker_id": worker_id, "worker_slot": child_slot, "profile": _slot_layout(child_slot)["profile"]}
     if command == "test_proxy":
         return legacy.base._proxy_test()

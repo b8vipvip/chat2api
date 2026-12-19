@@ -523,6 +523,79 @@ def install_linux_worker_diagnostics_patch(app: FastAPI) -> FastAPI:
             logger.exception("Worker diagnostics failed worker_id=%s", worker_id, extra={"worker_id": worker_id})
             raise HTTPException(500, "Unable to collect Worker diagnostics") from exc
 
+    @app.get("/api/admin/linux-devices/{device_id}/diagnostics/logs")
+    async def download_linux_device_diagnostics(device_id: str, request: Request) -> Response:
+        admin(request)
+        installs = app.state.linux_worker_installs.list_admin()
+        device_install = next((
+            row for row in installs
+            if str((row.get("metadata") or {}).get("device_id") or row.get("install_id") or "") == device_id
+            and int((row.get("metadata") or {}).get("device_authority_revision") or 0) == 124
+            and str((row.get("metadata") or {}).get("install_kind") or "") == "device"
+        ), None)
+        if not device_install:
+            raise HTTPException(404, "Linux 设备不存在")
+        primary_id = str(device_install.get("worker_id") or "")
+        if not primary_id:
+            raise HTTPException(409, "设备尚未完成首次 Worker 注册，当前没有可采集的主 Worker")
+        related = []
+        for worker in app.state.linux_workers.list_public():
+            metadata = worker.get("metadata") if isinstance(worker.get("metadata"), dict) else {}
+            worker_id = str(worker.get("worker_id") or "")
+            if worker_id == primary_id or (str(metadata.get("device_id_v124") or "") == device_id and str(metadata.get("controller_worker_id") or "") == primary_id and int(metadata.get("device_controller_revision") or 0) == 127):
+                if not worker.get("revoked_at"): related.append(dict(worker))
+        related.sort(key=lambda row: int(((row.get("metadata") or {}).get("worker_slot") or (1 if row.get("worker_id") == primary_id else 999))))
+        if not related: raise HTTPException(404, "设备没有可导出的 Worker 记录")
+        logger.info("Linux device diagnostics requested device_id=%s workers=%d", device_id, len(related))
+        output = io.BytesIO()
+        summary = {"device_id": device_id, "device_name": str((device_install.get("metadata") or {}).get("device_name") or device_install.get("name") or "Linux 设备"), "captured_at_epoch": int(time.time()), "worker_count": len(related), "workers": []}
+        total_bytes = 0
+        with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for worker in related:
+                worker_id = str(worker.get("worker_id") or "")
+                metadata = worker.get("metadata") if isinstance(worker.get("metadata"), dict) else {}
+                slot = int(metadata.get("worker_slot") or (1 if worker_id == primary_id else 0))
+                prefix = "workers/slot-{0}-{1}".format(slot, worker_id)
+                client_id = str(worker.get("extension_client_id") or "")
+                registry_item = app.state.registry.clients.get(client_id) if client_id else None
+                item = {"worker_id": worker_id, "worker_slot": slot, "status": worker.get("status"), "last_seen_at": worker.get("last_seen_at"), "extension_client_id": client_id or None, "provision_state": metadata.get("provision_state"), "provision_last_error": metadata.get("provision_last_error"), "online": bool(client_id and client_id in app.state.registry.sockets), "extension_version": getattr(registry_item, "version", None) if registry_item else None, "connection_enabled": bool(getattr(registry_item, "connection_enabled", False)) if registry_item else False, "log_status": "not_collected"}
+                try:
+                    # The primary Agent owns the controller journal and therefore
+                    # contains the provision_worker stage markers for every child.
+                    # A not-yet-registered child has no command route of its own;
+                    # do not wait 35 seconds per pending slot during device export.
+                    can_collect = worker_id == primary_id or item["online"]
+                    if not can_collect:
+                        item["log_status"] = "bridge_offline_or_not_registered"
+                    else:
+                        command = await app.state.send_linux_worker_command(worker_id, "get_logs", {}, wait=True, timeout=35)
+                        result = command.get("result") if isinstance(command, dict) else None
+                        if not isinstance(result, dict) or result.get("ok") is not True:
+                            item["log_status"] = "command_failed"
+                            item["error"] = str((result or {}).get("error") or "Worker diagnostics command failed")[:240] if isinstance(result, dict) else "Worker diagnostics command returned no result"
+                        else:
+                            raw = str(result.get("logs") or "").encode("utf-8")
+                            remaining = max(0, MAX_DIAGNOSTICS_BYTES - total_bytes)
+                            raw = raw[-remaining:] if remaining else b""
+                            if raw:
+                                archive.writestr(prefix + "/diagnostics-full.log", raw)
+                                total_bytes += len(raw)
+                                item["log_status"] = "collected"
+                                item["log_bytes"] = len(raw)
+                            else: item["log_status"] = "empty_or_export_limit_reached"
+                    try: archive.writestr(prefix + "/server-runtime.log", _server_runtime_for_worker(app, worker_id, client_id))
+                    except Exception as runtime_error: archive.writestr(prefix + "/server-runtime-error.txt", str(type(runtime_error).__name__))
+                except Exception as exc:
+                    item["log_status"] = "collection_error"
+                    item["error"] = "{0}: {1}".format(type(exc).__name__, str(exc)[:200])
+                summary["workers"].append(item)
+                archive.writestr(prefix + "/worker-server-state.json", json.dumps(item, ensure_ascii=False, indent=2))
+            archive.writestr("device-summary.json", json.dumps(summary, ensure_ascii=False, indent=2, default=str))
+            archive.writestr("README.txt", "Per-Worker logs are collected on demand. Missing logs are recorded in device-summary.json; a pending Worker may not yet have an extension connection.")
+        payload = output.getvalue()
+        logger.info("Linux device diagnostics completed device_id=%s workers=%d bytes=%d", device_id, len(related), len(payload))
+        return Response(payload, media_type="application/zip", headers={"Content-Disposition": 'attachment; filename="chat2api-device-{0}-diagnostics.zip"'.format(device_id), "Cache-Control": "no-store"})
+
     @app.middleware("http")
     async def linux_worker_diagnostics_ui(request: Request, call_next):
         response = await call_next(request)
