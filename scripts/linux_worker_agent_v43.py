@@ -13,7 +13,10 @@ import os
 import subprocess
 from pathlib import Path
 
-import linux_worker_agent as base
+if __package__:
+    from . import linux_worker_agent as base
+else:
+    import linux_worker_agent as base
 
 
 AGENT_VERSION = "0.3.5"
