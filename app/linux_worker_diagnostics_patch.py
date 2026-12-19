@@ -359,7 +359,7 @@ def _server_runtime_for_worker(app: FastAPI, worker_id: str, client_id: str) -> 
             selected.append(row)
     if not selected:
         return "No matching server runtime entries for this Worker in the current log buffer.\n"
-    return "\n".join(json.dumps(row, ensure_ascii=False, default=str) for row in selected) + "\n"
+    return _redact_diagnostic_text("\n".join(json.dumps(row, ensure_ascii=False, default=str) for row in selected) + "\n")
 
 
 def _pairing_evidence(
