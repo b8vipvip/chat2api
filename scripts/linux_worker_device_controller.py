@@ -97,22 +97,39 @@ def _service_active(unit: str) -> bool:
 
 def _registry_rows() -> list[dict[str, Any]]:
     try:
-        payload = json.loads(REGISTRY.read_text(encoding="utf-8"))
-    except Exception:
+        raw = REGISTRY.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        # A missing registry is valid only on first boot. Other I/O failures
+        # must not be mistaken for an empty device and later overwritten.
         return []
-    rows = payload.get("workers") if isinstance(payload, dict) else []
+    try:
+        payload = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError("worker_registry_corrupt") from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("workers"), list):
+        raise ValueError("worker_registry_schema_invalid")
+
     result: list[dict[str, Any]] = []
-    for row in rows if isinstance(rows, list) else []:
+    worker_ids: set[str] = set()
+    worker_slots: set[int] = set()
+    for row in payload["workers"]:
         if not isinstance(row, dict):
-            continue
-        worker_id = str(row.get("worker_id") or "")
-        try:
-            slot = int(row.get("worker_slot") or 0)
-        except (TypeError, ValueError):
-            continue
-        if worker_id and 2 <= slot <= 32:
-            result.append({"worker_id": worker_id, "worker_slot": slot, "device_name": str(row.get("device_name") or "")[:80]})
-    return sorted(result, key=lambda item: int(item["worker_slot"]))
+            raise ValueError("worker_registry_row_invalid")
+        worker_id = row.get("worker_id")
+        slot = row.get("worker_slot")
+        if (not isinstance(worker_id, str) or not worker_id.startswith("wrk_")
+                or type(slot) is not int or not 2 <= slot <= 32):
+            raise ValueError("worker_registry_identity_invalid")
+        if worker_id in worker_ids or slot in worker_slots:
+            raise ValueError("worker_registry_duplicate_identity_or_slot")
+        worker_ids.add(worker_id)
+        worker_slots.add(slot)
+        result.append({
+            "worker_id": worker_id,
+            "worker_slot": slot,
+            "device_name": str(row.get("device_name") or "")[:80],
+        })
+    return sorted(result, key=lambda item: item["worker_slot"])
 
 
 def _save_registry(rows: list[dict[str, Any]]) -> None:
