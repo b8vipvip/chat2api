@@ -1048,10 +1048,10 @@ def desktop_rootfs_clear_snapshot(owner,task):
 
 
 def desktop_rootfs_remove_image(owner,task):
-    try:
-        return rootfs_lifecycle.remove_owned_image(owner,task)
-    except Exception:
-        return False
+    # Only a confirmed absent tag is an idempotent success. Docker outages,
+    # permission failures and ownership mismatches must remain visible so the
+    # retired-task cleanup can be retried instead of silently leaking state.
+    return rootfs_lifecycle.remove_owned_image(owner,task)
 
 
 def desktop_rootfs_snapshot(owner,session):
@@ -1931,15 +1931,20 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
             else:
                 desktop_checkpoint(owner,task,clear=True,retire=(tool=="delete_task_state"),allow_missing=True)
         finally:
-            if os.environ.get("DOT_DESKTOP_PERSISTENCE_ENABLED")=="1":
-                try:
-                    desktop_rootfs_clear_snapshot(owner,task)
-                except Exception:
-                    if tool!="delete_task_state":
-                        raise
-                desktop_rootfs_remove_image(owner,task)
-            if tool=="delete_task_state":
-                close_session(owner,sessions=DESKTOP_SESSIONS)
+            try:
+                if os.environ.get("DOT_DESKTOP_PERSISTENCE_ENABLED")=="1":
+                    try:
+                        desktop_rootfs_clear_snapshot(owner,task)
+                    except Exception:
+                        if tool!="delete_task_state":
+                            raise
+                    desktop_rootfs_remove_image(owner,task)
+            finally:
+                # A failed host-image cleanup must not leave a retired task's
+                # desktop process running. The durable tombstone remains so the
+                # caller/runtime can retry storage cleanup.
+                if tool=="delete_task_state":
+                    close_session(owner,sessions=DESKTOP_SESSIONS)
         label="Desktop task state deleted" if tool=="delete_task_state" else "Workspace checkpoint cleared"
         return {"ok":True,"data":[{"text":label,"mode":"isolated_offline_desktop"}],"frame":""}
     if tool in {"enable_autosave","disable_autosave","renew_autosave"}:

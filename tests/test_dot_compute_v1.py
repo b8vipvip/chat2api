@@ -2885,3 +2885,31 @@ def test_compute_raw_workspace_response_accepts_explicit_bounded_large_reply(tmp
             await server.wait_closed()
 
     asyncio.run(scenario())
+
+
+def test_desktop_rootfs_remove_image_does_not_hide_cleanup_failures(monkeypatch):
+    def fail(owner, task):
+        raise runner.rootfs_lifecycle.RootfsLifecycleError("docker unavailable")
+    monkeypatch.setattr(runner.rootfs_lifecycle, "remove_owned_image", fail)
+    with pytest.raises(runner.rootfs_lifecycle.RootfsLifecycleError, match="docker unavailable"):
+        runner.desktop_rootfs_remove_image("a" * 64, "b" * 36)
+
+
+def test_deleted_desktop_task_closes_session_even_if_rootfs_image_cleanup_fails(monkeypatch):
+    owner,task="a"*64,"b"*36
+    session={"task":task,"autosave":True,"autosave_cancel":None}
+    closed=[]
+    monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED","1")
+    monkeypatch.setattr(runner,"reap_sessions",lambda:None)
+    monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{owner:session})
+    monkeypatch.setattr(runner,"desktop_checkpoint",lambda *args,**kwargs:[])
+    monkeypatch.setattr(runner,"desktop_rootfs_clear_snapshot",lambda *args,**kwargs:0)
+    def fail_remove(*args,**kwargs):
+        raise runner.rootfs_lifecycle.RootfsLifecycleError("docker unavailable")
+    monkeypatch.setattr(runner,"desktop_rootfs_remove_image",fail_remove)
+    monkeypatch.setattr(runner,"close_session",lambda *args,**kwargs:closed.append(owner))
+
+    with pytest.raises(runner.rootfs_lifecycle.RootfsLifecycleError,match="docker unavailable"):
+        runner.desktop_command(owner,task,"delete_task_state",{},manual=True)
+    assert closed==[owner]

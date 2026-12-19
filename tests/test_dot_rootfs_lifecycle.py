@@ -185,3 +185,58 @@ def test_image_support_requires_explicit_rootfs_ready_label(monkeypatch):
     row["Config"]["Labels"].pop(lifecycle.ROOTFS_READY_LABEL)
     monkeypatch.setattr(lifecycle, "_inspect_image", lambda ref: row)
     assert lifecycle.image_supports_rootfs(BASE) is False
+
+
+def test_remove_owned_image_returns_false_only_for_confirmed_missing_tag(monkeypatch):
+    tag = TAG
+    calls = []
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return type("Result", (), {
+            "returncode": 1,
+            "stdout": b"",
+            "stderr": f"Error response from daemon: No such image: {tag}".encode(),
+        })()
+    monkeypatch.setattr(lifecycle.subprocess, "run", run)
+    assert lifecycle.remove_owned_image(OWNER, TASK) is False
+    assert calls == [["docker", "image", "inspect", tag]]
+
+
+def test_remove_owned_image_propagates_docker_daemon_inspection_failure(monkeypatch):
+    def run(argv, **kwargs):
+        return type("Result", (), {
+            "returncode": 1, "stdout": b"",
+            "stderr": b"Cannot connect to the Docker daemon",
+        })()
+    monkeypatch.setattr(lifecycle.subprocess, "run", run)
+    with pytest.raises(lifecycle.RootfsLifecycleError, match="inspection failed"):
+        lifecycle.remove_owned_image(OWNER, TASK)
+
+
+def test_remove_owned_image_refuses_wrong_owner_labels(monkeypatch):
+    wrong = image_row()
+    wrong["Config"]["Labels"][lifecycle.OWNER_LABEL] = "b" * 64
+    def run(argv, **kwargs):
+        import json
+        return type("Result", (), {
+            "returncode": 0, "stdout": json.dumps([wrong]).encode(), "stderr": b"",
+        })()
+    monkeypatch.setattr(lifecycle.subprocess, "run", run)
+    with pytest.raises(lifecycle.RootfsLifecycleError, match="not owned"):
+        lifecycle.remove_owned_image(OWNER, TASK)
+
+
+def test_remove_owned_image_propagates_image_remove_failure(monkeypatch):
+    calls = []
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if argv[1:3] == ["image", "inspect"]:
+            import json
+            return type("Result", (), {
+                "returncode": 0, "stdout": json.dumps([image_row()]).encode(), "stderr": b"",
+            })()
+        return type("Result", (), {"returncode": 1, "stdout": b"", "stderr": b"denied"})()
+    monkeypatch.setattr(lifecycle.subprocess, "run", run)
+    with pytest.raises(lifecycle.RootfsLifecycleError, match="could not be removed"):
+        lifecycle.remove_owned_image(OWNER, TASK)
+    assert len(calls) == 2

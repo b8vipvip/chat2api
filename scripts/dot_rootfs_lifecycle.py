@@ -102,6 +102,32 @@ def _inspect_image(image_ref: str):
     return rows[0]
 
 
+def _inspect_image_for_cleanup(image_ref: str):
+    """Return None only for an explicit missing-tag response; propagate Docker failures."""
+    try:
+        result = subprocess.run(
+            ["docker", "image", "inspect", image_ref],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RootfsLifecycleError("Docker image inspection could not complete") from exc
+    if result.returncode != 0:
+        detail = result.stderr or result.stdout or b""
+        if isinstance(detail, bytes):
+            detail = detail.decode("utf-8", "replace")
+        if re.search(r"no such image", str(detail), re.IGNORECASE):
+            return None
+        raise RootfsLifecycleError("Docker image inspection failed")
+    try:
+        rows = json.loads(result.stdout)
+    except (TypeError, ValueError) as exc:
+        raise RootfsLifecycleError("Docker image inspection returned invalid JSON") from exc
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        raise RootfsLifecycleError("Rootfs image identity is ambiguous")
+    return rows[0]
+
+
 def image_supports_rootfs(image_ref: str) -> bool:
     try:
         row = _inspect_image(image_ref)
@@ -279,9 +305,8 @@ def remove_owned_image(owner: str, task: str) -> bool:
     if not isinstance(task, str) or not TASK_RE.fullmatch(task):
         raise RootfsLifecycleError("Invalid rootfs task identity")
     tag = checkpoint.image_tag(owner, task)
-    try:
-        row = _inspect_image(tag)
-    except RootfsLifecycleError:
+    row = _inspect_image_for_cleanup(tag)
+    if row is None:
         return False
     config = row.get("Config") if isinstance(row.get("Config"), dict) else {}
     labels = config.get("Labels") if isinstance(config.get("Labels"), dict) else {}
