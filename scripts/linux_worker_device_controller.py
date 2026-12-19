@@ -116,8 +116,20 @@ def _save_registry(rows: list[dict[str, Any]]) -> None:
 
 
 def _register_child(worker_id: str, slot: int, device_name: str) -> None:
-    rows = [row for row in _registry_rows() if row["worker_id"] != worker_id and int(row["worker_slot"]) != slot]
-    rows.append({"worker_id": worker_id, "worker_slot": slot, "device_name": device_name[:80]})
+    """Idempotently register one logical Worker without stealing another slot."""
+    rows = _registry_rows()
+    same_id = next((row for row in rows if row["worker_id"] == worker_id), None)
+    slot_owner = next((row for row in rows if int(row["worker_slot"]) == int(slot)), None)
+    if same_id:
+        if int(same_id["worker_slot"]) != int(slot):
+            raise ValueError("worker_identity_slot_conflict")
+        # Refresh descriptive metadata only; repeated provisioning is safe.
+        same_id["device_name"] = device_name[:80]
+        _save_registry(rows)
+        return
+    if slot_owner:
+        raise ValueError("worker_slot_already_owned")
+    rows.append({"worker_id": worker_id, "worker_slot": int(slot), "device_name": device_name[:80]})
     _save_registry(rows)
 
 
@@ -269,9 +281,28 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
             return {"ok": False, "error": "invalid_worker_slot"}
         if not worker_id.startswith("wrk_") or not (2 <= child_slot <= 32):
             return {"ok": False, "error": "invalid_worker_identity"}
+        # Retries after a lost websocket acknowledgement must converge on the
+        # existing host registration, never replace a different Worker in slot N.
+        registered = next((row for row in _registry_rows() if row["worker_id"] == worker_id), None)
+        slot_owner = next((row for row in _registry_rows() if int(row["worker_slot"]) == child_slot), None)
+        if registered:
+            if int(registered["worker_slot"]) != child_slot:
+                return {"ok": False, "error": "worker_identity_slot_conflict"}
+            _register_child(worker_id, child_slot, device_name)
+            _load_remote_modules(child_slot)
+            return {"ok": True, "worker_id": worker_id, "worker_slot": child_slot, "already_registered": True, "profile": _slot_layout(child_slot)["profile"]}
+        if slot_owner:
+            return {"ok": False, "error": "worker_slot_already_owned", "worker_id": slot_owner["worker_id"], "worker_slot": child_slot}
         try:
             result = _run_helper("provision", child_slot, timeout=120)
         except subprocess.TimeoutExpired:
+            # If systemd completed despite the helper timeout, finish the
+            # registry commit. Otherwise keep the server-side identity pending.
+            layout = _slot_layout(child_slot)
+            if _service_active(str(layout["chrome_unit"])) and _service_active(str(layout["xvfb_unit"])):
+                _register_child(worker_id, child_slot, device_name)
+                _load_remote_modules(child_slot)
+                return {"ok": True, "worker_id": worker_id, "worker_slot": child_slot, "recovered_after_timeout": True, "profile": layout["profile"]}
             return {"ok": False, "error": "worker_provision_timeout"}
         if result.returncode != 0:
             return {"ok": False, "error": "worker_provision_failed", "helper_exit_code": int(result.returncode), "detail": (result.stderr or result.stdout or "")[-600:]}
