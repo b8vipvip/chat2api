@@ -1097,3 +1097,5 @@ def test_request_v6_upstream_403_is_request_scoped_and_never_send_unconfirmed():
     assert "active.networkUpstreamResponseStatus = status" in recovery
     assert "active.networkUpstreamResponseId = row.streamId" in recovery
     assert "active.networkUpstreamResponseAt = Date.now()" in recovery
+
+# PR branch sync marker: runtime contract tests retain both main and model-routing assertions.
