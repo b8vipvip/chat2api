@@ -514,12 +514,13 @@ def install_linux_worker_diagnostics_patch(app: FastAPI) -> FastAPI:
                 server_runtime=server_runtime,
             )
 
+            pairing_evidence = _redact_diagnostic_text(pairing_evidence)
             output = io.BytesIO()
             with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                 for filename, needles in categories.items():
                     lines = [line for line in text_log.splitlines() if any(needle in line.lower() for needle in needles)]
                     archive.writestr(filename, "\n".join(lines) + ("\n" if lines else "No matching entries in the bounded diagnostic window.\n"))
-                archive.writestr("pairing.log", _redact_diagnostic_text(pairing_evidence))
+                archive.writestr("pairing.log", pairing_evidence)
                 archive.writestr("server-extension-state.json", _redact_diagnostic_text(json.dumps(extension_state, ensure_ascii=False, indent=2, default=str)))
                 archive.writestr(
                     "worker-generation-proxy-probe.json",
