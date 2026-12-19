@@ -79,13 +79,15 @@ async function isolatedSession(){
   await tick();
   send("marker-aborted","error",{error:"signal is aborted without reason",
     error_name:"AbortError",completion_hint:true,signal_aborted:true,
-    terminal_marker_abort_order:"marker-observed-before-abort"});
+    terminal_marker_abort_order:"marker-observed-before-abort",
+    marker_to_native_abort_bucket_v1:"50-249ms"});
   for(let i=0;i<8;i++)await tick();
   const abortDiag = frames.find(f => f?.diagnostics?.network_stream_phase === "error" &&
     f?.diagnostics?.network_stream_id === "marker-aborted");
   assert.equal(abortDiag?.diagnostics?.network_stream_terminal_marker_seen,true);
   assert.equal(abortDiag?.diagnostics?.network_stream_terminal_marker_abort_order,
     "marker-observed-before-abort");
+  assert.equal(abortDiag?.diagnostics?.network_stream_marker_to_native_abort_bucket_v1,"50-249ms");
   assert.equal(abortDiag?.diagnostics?.network_stream_terminal_proof,false,
     "aborted reader may not advertise clean EOF completion");
 
@@ -111,6 +113,7 @@ async function isolatedSession(){
   send("current-old","assistant-snapshot",{text:"stale longer text",sequence:3});
   send("current-old","error",{error:"late stale AbortError",signal_aborted:true,
     terminal_marker_abort_order:"unrecognized source data",
+    marker_to_native_abort_bucket_v1:"private synthetic datum",
     parser_post_marker_state:"buffered-data"});
   for(let i=0;i<6;i++)await tick();
   assert.equal(active.networkStreamEndedWithoutTerminalAt,0);
@@ -119,6 +122,7 @@ async function isolatedSession(){
   const staleDiag = frames.filter(f=>f?.diagnostics?.network_stream_phase==="error" &&
     f?.diagnostics?.network_stream_id==="current-old").at(-1);
   assert.equal(staleDiag?.diagnostics?.network_stream_terminal_marker_abort_order,null);
+  assert.equal(Object.hasOwn(staleDiag.diagnostics,"network_stream_marker_to_native_abort_bucket_v1"),false);
   send("current-new","assistant-snapshot",{text:"new complete reply",sequence:1,
     parser_source:"json-patch"});
   await tick();
@@ -205,16 +209,16 @@ async function mainWorldSession(kind){
   assert.equal(encoder.encode("ok").length,2);
 }
 
-async function markerOrderSession(expected, abortPoint, includeMarker=true){
+async function markerOrderSession(expected, abortPoint, includeMarker=true, delay=0, bucket=null){
   const posts=[], encoder=new TextEncoder();
   const controller=new AbortController();
   const chunks=[
     {message:{author:{role:"assistant"},content:{parts:["synthetic answer"]}}},
     ...(includeMarker ? [{type:"message_stream_complete"}] : []),
   ];
-  let index=0;
+  let index=0, monotonic=100;
   const reader={async read(){
-    if(index===abortPoint) controller.abort(new Error("private synthetic reason"));
+    if(index===abortPoint) {monotonic+=delay;controller.abort(new Error("private synthetic reason"));}
     if(index<chunks.length) {
       return {done:false,value:encoder.encode("data: "+JSON.stringify(chunks[index++])+"\n\n")};
     }
@@ -223,6 +227,7 @@ async function markerOrderSession(expected, abortPoint, includeMarker=true){
   const response={ok:true,status:200,body:{},headers:{get:()=>"text/event-stream"},
     clone:()=>({body:{getReader:()=>reader}})};
   const ctx={TextDecoder,TextEncoder,structuredClone,URL,Date,Math,setTimeout,
+    performance:{now:()=>monotonic},
     location:{href:"https://chatgpt.com/"},document:{documentElement:{setAttribute(){}}},
     postMessage:m=>posts.push(m),fetch:async()=>response};
   ctx.globalThis=ctx;
@@ -233,6 +238,7 @@ async function markerOrderSession(expected, abortPoint, includeMarker=true){
   const error=posts.find(f=>f.phase==="error");
   assert.ok(error);
   assert.equal(error.terminal_marker_abort_order,expected);
+  assert.equal(error.marker_to_native_abort_bucket_v1,bucket);
   assert.equal(error.completion_hint,includeMarker);
   assert.equal(error.parser_post_marker_state, includeMarker ? "no-snapshot-or-buffered-data" : "no-marker");
   assert.equal(posts.some(f=>f.phase==="done"),false,"classified errors remain unverified");
@@ -353,7 +359,10 @@ await isolatedSession();
 for(const mode of ["missing-tail-abort","unframed-tail-abort","late-tail-abort",
   "late-tail-plus-buffer-abort","late-tail-eof"])
   await richTailAcrossResponseClone(mode);
-await markerOrderSession("marker-observed-before-abort",2);
+for (const [delay,bucket] of [[0,"lt-50ms"],[49,"lt-50ms"],[50,"50-249ms"],
+  [249,"50-249ms"],[250,"250-999ms"],[1000,"1-4s"],[5000,"5s-or-more"]]) {
+  await markerOrderSession("marker-observed-before-abort",2,true,delay,bucket);
+}
 await markerOrderSession("marker-observed-after-abort",1);
 await markerOrderSession("no-marker-observed",1,false);
 await markerOrderSession("no-native-abort",null);

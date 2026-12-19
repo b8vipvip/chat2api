@@ -253,10 +253,12 @@ def test_mode1_abort_tail_diagnostic_reaches_admin_archive_without_final_reply(t
                 evidence_key: "buffered-data",
                 "network_stream_terminal_marker_seen": True,
                 "network_stream_terminal_marker_abort_order": "marker-observed-before-abort",
+                "network_stream_marker_to_native_abort_bucket_v1": "50-249ms",
                 "network_stream_terminal_proof": False,
             })
             stream_event("old-1", "error", stale=True, **{
                 "network_stream_terminal_marker_abort_order": "no-marker-observed",
+                "network_stream_marker_to_native_abort_bucket_v1": "5s-or-more",
                 "network_stream_terminal_marker_seen": False,
                 "network_stream_terminal_proof": False,
             })
@@ -291,7 +293,9 @@ def test_mode1_abort_tail_diagnostic_reaches_admin_archive_without_final_reply(t
                 "post_marker_state": "buffered-data",
                 "marker_abort_order": "marker-observed-before-abort",
                 "marker_seen": True,
+                "marker_to_native_abort_bucket_v1": "50-249ms",
             }
+            assert "network_stream_marker_to_native_abort_bucket_v1" not in diagnostics
             assert diagnostics[anchor_key] == "normalization-mismatch"
             assert row["diagnostics"]["network_stream_terminal_proof"] is False
             assert not row["response_text"]
@@ -341,6 +345,36 @@ def test_mode1_atomic_abort_log_keeps_legacy_workers_and_new_streams_separate():
     event("legacy-1", "error", **{marker: "buffered-data"})
     assert archive[key] == {"stream_id": "current-2", "phase": "response"}
     assert archive[marker] is None
+
+
+def test_mode1_marker_abort_gap_keeps_unknown_and_conflicting_reports_out():
+    from app.broker import _merge_request_v6_dispatch_diagnostics
+
+    key = "network_stream_abort_evidence_v1"
+    sent = "network_stream_marker_to_native_abort_bucket_v1"
+    archive = {}
+    event = {
+        "network_stream_id": "accepted-1",
+        "network_stream_stale_relative_to_request": False,
+        "network_stream_event_stream": True,
+        "network_stream_http_status": 200,
+    }
+    _merge_request_v6_dispatch_diagnostics(archive, {**event,
+        "network_stream_phase": "response", sent: "lt-50ms"})
+    assert sent not in archive and "marker_to_native_abort_bucket_v1" not in archive[key]
+    for order, marker, bucket in [
+        ("marker-observed-before-abort", True, "private source"),
+        ("marker-observed-before-abort", True, ["lt-50ms"]),
+        ("marker-observed-before-abort", False, "lt-50ms"),
+        ("marker-observed-after-abort", True, "lt-50ms"),
+    ]:
+        _merge_request_v6_dispatch_diagnostics(archive, {**event,
+            "network_stream_phase": "error",
+            "network_stream_terminal_marker_abort_order": order,
+            "network_stream_terminal_marker_seen": marker,
+            sent: bucket,
+        })
+        assert sent not in archive and "marker_to_native_abort_bucket_v1" not in archive[key]
 
 
 def test_mode1_roleless_anchor_evidence_rejects_unbounded_or_mixed_stream_facts():
