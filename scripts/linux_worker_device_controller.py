@@ -40,7 +40,7 @@ try:
 except Exception:  # Keep older or partially upgraded Worker bundles diagnosable.
     collect_host_resources = None
 
-AGENT_VERSION = "0.3.13"
+AGENT_VERSION = "0.3.14"
 CONFIG = Path(os.environ.get("CHAT2API_WORKER_CONFIG", "/etc/chat2api-worker/worker.json"))
 REGISTRY = Path(os.environ.get("CHAT2API_DEVICE_WORKERS", "/var/lib/chat2api-worker/controller/workers.json"))
 CONTROLLER_HELPER = Path(os.environ.get("CHAT2API_DEVICE_CONTROLLER_HELPER", "/usr/local/sbin/chat2api-device-controller"))
@@ -189,6 +189,44 @@ def _register_child(worker_id: str, slot: int, device_name: str) -> None:
         raise ValueError("worker_slot_already_owned")
     rows.append({"worker_id": worker_id, "worker_slot": int(slot), "device_name": device_name[:80]})
     _save_registry(rows)
+
+
+def _reconcile_stale_slot_owner(worker_id: str, slot: int, device_name: str) -> dict[str, Any]:
+    """Adopt an orphaned slot identity only when no runtime still owns the slot.
+
+    The Chrome profile is deliberately preserved: it may contain the device's
+    authenticated session. Active services, a matching Chrome process, or a
+    responding CDP endpoint make the old owner non-reclaimable.
+    """
+    rows = _registry_rows()
+    owner = next((row for row in rows if int(row["worker_slot"]) == int(slot)), None)
+    if not owner:
+        return {"reclaimed": False, "reason": "slot_owner_missing"}
+    if owner["worker_id"] == worker_id:
+        return {"reclaimed": True, "already_owned": True, "previous_worker_id": owner["worker_id"]}
+
+    runtime = _slot_runtime_ready(slot)
+    runtime_in_use = any(bool(runtime.get(key)) for key in (
+        "xvfb_active", "chrome_active", "profile_process", "cdp_ready"
+    ))
+    if runtime_in_use:
+        return {
+            "reclaimed": False,
+            "reason": "slot_runtime_active",
+            "previous_worker_id": owner["worker_id"],
+            "runtime": runtime,
+        }
+
+    previous_worker_id = str(owner["worker_id"])
+    rows = [row for row in rows if int(row["worker_slot"]) != int(slot)]
+    rows.append({"worker_id": worker_id, "worker_slot": int(slot), "device_name": device_name[:80]})
+    _save_registry(rows)
+    return {
+        "reclaimed": True,
+        "previous_worker_id": previous_worker_id,
+        "runtime": runtime,
+        "profile_preserved": True,
+    }
 
 
 def _target(config: dict[str, Any], worker_id: str) -> dict[str, Any] | None:
@@ -358,13 +396,39 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
             if int(registered["worker_slot"]) != child_slot:
                 provision_event("identity_conflict", existing_slot=int(registered["worker_slot"]))
                 return {"ok": False, "error": "worker_identity_slot_conflict"}
-            _register_child(worker_id, child_slot, device_name)
-            _load_remote_modules(child_slot)
-            provision_event("already_registered", elapsed_ms=int((time.monotonic()-started)*1000))
-            return {"ok": True, "worker_id": worker_id, "worker_slot": child_slot, "already_registered": True, "profile": _slot_layout(child_slot)["profile"]}
+            runtime = _slot_runtime_ready(child_slot)
+            if runtime["ready"]:
+                _register_child(worker_id, child_slot, device_name)
+                _load_remote_modules(child_slot)
+                provision_event("already_registered", elapsed_ms=int((time.monotonic()-started)*1000), runtime=runtime)
+                return {"ok": True, "worker_id": worker_id, "worker_slot": child_slot, "already_registered": True, "profile": _slot_layout(child_slot)["profile"]}
+            # The registry may have been committed before a previous helper
+            # failure or lost acknowledgement. Do not mistake identity presence
+            # for successful provisioning; continue through the idempotent helper.
+            provision_event("registered_runtime_not_ready", runtime=runtime)
         if slot_owner:
-            provision_event("slot_conflict", existing_worker_id=slot_owner["worker_id"])
-            return {"ok": False, "error": "worker_slot_already_owned", "worker_id": slot_owner["worker_id"], "worker_slot": child_slot}
+            reconciliation = _reconcile_stale_slot_owner(worker_id, child_slot, device_name)
+            if not reconciliation.get("reclaimed"):
+                provision_event(
+                    "slot_conflict",
+                    existing_worker_id=slot_owner["worker_id"],
+                    reason=reconciliation.get("reason"),
+                    runtime=reconciliation.get("runtime"),
+                )
+                return {
+                    "ok": False,
+                    "error": "worker_slot_already_owned",
+                    "worker_id": slot_owner["worker_id"],
+                    "worker_slot": child_slot,
+                    "reason": reconciliation.get("reason"),
+                    "runtime": reconciliation.get("runtime"),
+                }
+            provision_event(
+                "stale_slot_reclaimed",
+                previous_worker_id=reconciliation.get("previous_worker_id"),
+                profile_preserved=reconciliation.get("profile_preserved", False),
+                runtime=reconciliation.get("runtime"),
+            )
         provision_event("helper_started", timeout_seconds=120)
         try:
             result = _run_helper("provision", child_slot, timeout=120)
