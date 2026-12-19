@@ -56,3 +56,42 @@ def test_admin_provisioning_keeps_uncertain_worker_identity_and_serializes_per_d
     assert '"provision_state": "provisioned"' in route
     assert "_delete_worker(workers, child_id)" not in route
     assert "已保留原 Worker 身份" in route
+
+
+def test_missing_registry_is_a_valid_empty_first_boot_state(tmp_path, monkeypatch):
+    registry = tmp_path / "workers.json"
+    monkeypatch.setattr(controller, "REGISTRY", registry)
+    assert controller._registry_rows() == []
+
+
+@pytest.mark.parametrize("raw", [
+    "{truncated",
+    '{"revision": 127}',
+    '{"revision": 127, "workers": [null]}',
+    '{"revision": 127, "workers": [{"worker_id": "wrk_bad", "worker_slot": 1}]}',
+    '{"revision": 127, "workers": [{"worker_id": "wrk_same", "worker_slot": 2}, {"worker_id": "wrk_same", "worker_slot": 3}]}',
+    '{"revision": 127, "workers": [{"worker_id": "wrk_a", "worker_slot": 2}, {"worker_id": "wrk_b", "worker_slot": 2}]}',
+])
+def test_corrupt_registry_fails_closed_without_overwriting_original(tmp_path, monkeypatch, raw):
+    registry = tmp_path / "workers.json"
+    registry.write_text(raw, encoding="utf-8")
+    monkeypatch.setattr(controller, "REGISTRY", registry)
+
+    with pytest.raises(ValueError):
+        controller._registry_rows()
+    with pytest.raises(ValueError):
+        controller._register_child("wrk_new", 4, "new-device")
+
+    assert registry.read_text(encoding="utf-8") == raw
+
+
+def test_registry_permission_or_io_error_does_not_become_empty(tmp_path, monkeypatch):
+    registry = tmp_path / "workers.json"
+    monkeypatch.setattr(controller, "REGISTRY", registry)
+
+    def denied(*args, **kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "read_text", denied)
+    with pytest.raises(PermissionError):
+        controller._registry_rows()
