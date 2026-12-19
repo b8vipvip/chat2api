@@ -29,7 +29,7 @@ else:
     import linux_worker_remote_clipboard_v45 as remote_clipboard
 
 
-AGENT_VERSION = "0.3.12"
+AGENT_VERSION = "0.3.13"
 UPGRADE_HELPER = Path(os.environ.get("CHAT2API_UPGRADE_HELPER", "/usr/local/sbin/chat2api-worker-upgrade"))
 GENERATION_PROBE_HELPER = Path(
     os.environ.get(
