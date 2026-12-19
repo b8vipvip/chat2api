@@ -74,7 +74,7 @@ const all = node => [node, ...node.children.flatMap(all)];
 const nodes = all(host);
 assert(!nodes.some(x => ["script", "iframe", "svg", "img", "object", "style"].includes(x.tag)));
 
-const literalFences = ["intro", ticks + "markdown", "literal code", ticks, "tail"].join("\n");
+const literalFences = ["intro", ticks + "markdown", "literal code", ticks, "tail", "", ""].join("\n");
 for (const [head, label] of [[ticks+"\x60markdown","markdown"], ["Python\n\n"+ticks+"\x60", "Python"]]) {
   const nestedFenceHost = new Element("root");
   renderer.renderMarkdown(nestedFenceHost, head+"\n"+literalFences+"\n"+ticks+"\x60\n\nafter");
