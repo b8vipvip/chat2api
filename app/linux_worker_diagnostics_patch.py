@@ -21,20 +21,16 @@ logger = logging.getLogger("chat2api.worker_diagnostics")
 
 
 async _SECRET_JSON_RE = re.compile(
-    r'(?i)(["\\'](?:authorization|proxy-authorization|x-worker-token|worker[_-]?token|'
-    r'api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|'
-    r'totp[_-]?secret|cookie|set-cookie)["\\']\\s*:\\s*")[^"\\r\\n]*(")'
+    r"""(?i)(["'](?:authorization|proxy-authorization|x-worker-token|worker[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|totp[_-]?secret|cookie|set-cookie)["']\\s*:\\s*")[^"\\r\\n]*(")"""
 )
 _SECRET_PLAIN_RE = re.compile(
-    r'(?i)(\\b(?:x-worker-token|worker[_-]?token|api[_-]?key|access[_-]?token|'
-    r'refresh[_-]?token|client[_-]?secret|password|totp[_-]?secret)\\b\\s*[:=]\\s*)'
-    r'[^\\s,;&]+'
+    r"(?i)(\\b(?:x-worker-token|worker[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|totp[_-]?secret)\\b\\s*[:=]\\s*)[^\\s,;&]+"
 )
-_AUTH_RE = re.compile(r'(?i)(\\b(?:authorization|proxy-authorization)\\s*:\\s*(?:bearer|basic)\\s+)[^\\s,;]+')
-_COOKIE_RE = re.compile(r'(?im)(\\b(?:cookie|set-cookie)\\s*:\\s*)[^\\r\\n]+')
-_QUERY_SECRET_RE = re.compile(r'(?i)([?&](?:access_token|refresh_token|token|api_key|signature|sig)=)[^&\\s]+')
+_AUTH_RE = re.compile(r"(?i)(\\b(?:authorization|proxy-authorization)\\s*:\\s*(?:bearer|basic)\\s+)[^\\s,;]+")
+_COOKIE_RE = re.compile(r"(?im)(\\b(?:cookie|set-cookie)\\s*:\\s*)[^\\r\\n]+")
+_QUERY_SECRET_RE = re.compile(r"(?i)([?&](?:access_token|refresh_token|token|api_key|signature|sig)=)[^&\\s]+")
 _PRIVATE_KEY_RE = re.compile(
-    r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----',
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
     re.DOTALL,
 )
 
