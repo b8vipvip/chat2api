@@ -23,12 +23,20 @@ from urllib.request import Request, urlopen
 
 import websockets
 
-import linux_worker_agent_v44 as legacy
-import native_page_tool_control
-import linux_worker_resource_tool_control
+if __package__:
+    from . import linux_worker_agent_v44 as legacy
+    from . import native_page_tool_control
+    from . import linux_worker_resource_tool_control
+else:
+    import linux_worker_agent_v44 as legacy
+    import native_page_tool_control
+    import linux_worker_resource_tool_control
 
 try:
-    from linux_worker_resource_probe import collect_host_resources
+    if __package__:
+        from .linux_worker_resource_probe import collect_host_resources
+    else:
+        from linux_worker_resource_probe import collect_host_resources
 except Exception:  # Keep older or partially upgraded Worker bundles diagnosable.
     collect_host_resources = None
 
