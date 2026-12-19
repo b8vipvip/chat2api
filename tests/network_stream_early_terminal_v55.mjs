@@ -7,7 +7,7 @@ const source = fs.readFileSync(new URL("../chrome_extension/network_stream_main_
 const encoder = new TextEncoder();
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
-async function testCase({ protocolEnd = false, assistantEndTurn = false, readerFailure = false } = {}) {
+async function testCase({ protocolEnd = false, assistantEndTurn = false, readerFailure = false, httpStatus = 200, fetchInput, fetchInit, onNativeFetch } = {}) {
   const messages = [];
   const parts = [
     'data: "v1"\n\n',
@@ -28,7 +28,7 @@ async function testCase({ protocolEnd = false, assistantEndTurn = false, readerF
     releaseLock() {}
   };
   const response = {
-    ok: true, status: 200, body: {},
+    ok: httpStatus >= 200 && httpStatus < 300, status: httpStatus, body: {},
     headers: { get: () => "text/event-stream" },
     clone: () => ({ body: { getReader: () => reader } })
   };
@@ -37,12 +37,17 @@ async function testCase({ protocolEnd = false, assistantEndTurn = false, readerF
     location: { href: "https://chatgpt.com/" },
     document: { documentElement: { setAttribute() {} } },
     postMessage: data => messages.push(data),
-    fetch: async () => response
+    fetch: async (input, init) => {
+      onNativeFetch?.(input, init);
+      return response;
+    }
   };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   vm.runInContext(source, ctx);
-  await ctx.fetch("https://chatgpt.com/backend-api/f/conversation", { method: "POST" });
+  const original = await ctx.fetch(fetchInput ?? "https://chatgpt.com/backend-api/f/conversation",
+    fetchInput ? fetchInit : { method: "POST" });
+  assert.equal(original, response, "the observer must return the same native response");
   for (let i = 0; i < 20; i++) await tick();
   return messages;
 }
@@ -74,3 +79,52 @@ assert.equal(noMarkerEof.filter(frame => frame.phase === "assistant-complete").l
   "SSE transport EOF without a model terminal signal is not successful");
 assert.ok(noMarkerEof.some(frame => frame.phase === "done" && frame.completion_hint === false));
 console.log("Early SSE proof survives clone reader error; a truncated stream is not completed");
+
+const rejected = await testCase({ httpStatus: 403 });
+const rejectedResponse = rejected.find(frame => frame.phase === "response");
+assert.equal(rejectedResponse?.status, 403);
+assert.equal(rejectedResponse?.ok, false);
+assert.equal(rejectedResponse?.event_stream, false,
+  "an upstream 403 must be observed as a rejection, never as successful SSE acceptance");
+console.log("Request-bound upstream HTTP rejection status remains observable");
+
+for (const mode of ["inherited", "undefined", "cleared", "replaced"]) {
+  const inherited = new AbortController();
+  const replacement = new AbortController();
+  const input = new Request("https://chatgpt.com/backend-api/f/conversation", {
+    method: "POST",
+    signal: inherited.signal,
+  });
+  const init = mode === "inherited" ? undefined : {
+    signal: mode === "cleared" ? null : mode === "replaced" ? replacement.signal : undefined,
+  };
+  const frames = await testCase({
+    protocolEnd: true, readerFailure: true, fetchInput: input, fetchInit: init,
+    onNativeFetch(inputArg, initArg) {
+      assert.equal(inputArg, input);
+      assert.equal(initArg, init);
+      inherited.abort();
+    },
+  });
+  const error = frames.find(f => f.phase === "error");
+  const inheritedSignalWasUsed = mode === "inherited" || mode === "undefined";
+  assert.equal(error?.native_signal_abort_observed, inheritedSignalWasUsed, mode);
+  assert.equal(error?.clone_reader_failure_kind, inheritedSignalWasUsed
+    ? "page-fetch-signal-aborted" : "clone-reader-without-native-abort", mode);
+  assert.equal(frames.some(f => f.phase === "done"), false,
+    "neither a marker nor AbortSignal classification is transport EOF");
+}
+
+let reads = 0;
+const accessThrowsAfterNativeFetch = { get signal() {
+  if (++reads > 1) throw new Error("diagnostic-only getter failure");
+  return null;
+}};
+const postFetchGetterError = await testCase({
+  fetchInput: new Request("https://chatgpt.com/backend-api/f/conversation", { method: "POST" }),
+  fetchInit: accessThrowsAfterNativeFetch, readerFailure: true,
+  onNativeFetch(_input, init) { assert.equal(init.signal, null); },
+});
+assert.ok(postFetchGetterError.some(f => f.phase === "error"),
+  "post-Fetch diagnostic property errors must not reject the native response");
+console.log("Fetch AbortSignal evidence respects inheritance and explicit overrides");

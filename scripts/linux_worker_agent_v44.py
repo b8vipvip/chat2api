@@ -19,9 +19,14 @@ import subprocess
 import time
 from pathlib import Path
 
-import linux_worker_agent as base
-import linux_worker_agent_v43  # noqa: F401 - installs the v43 initialize wrapper on base
-import linux_worker_remote_clipboard_v45 as remote_clipboard
+if __package__:
+    from . import linux_worker_agent as base
+    from . import linux_worker_agent_v43  # noqa: F401 - installs the v43 initialize wrapper on base
+    from . import linux_worker_remote_clipboard_v45 as remote_clipboard
+else:
+    import linux_worker_agent as base
+    import linux_worker_agent_v43  # noqa: F401 - installs the v43 initialize wrapper on base
+    import linux_worker_remote_clipboard_v45 as remote_clipboard
 
 
 AGENT_VERSION = "0.3.12"

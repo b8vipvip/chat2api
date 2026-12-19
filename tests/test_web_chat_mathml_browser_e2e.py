@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
 
+import pytest
 import uvicorn
 from playwright.sync_api import sync_playwright
 
@@ -190,3 +191,79 @@ def test_web_chat_mathml_and_katex_layout_in_chromium_firefox_webkit(tmp_path: P
     finally:
         server.should_exit = True
         server_thread.join(timeout=10)
+
+
+@pytest.mark.parametrize("engine_name", ["chromium", "firefox", "webkit"])
+def test_mode1_interrupted_preview_table_keyboard_and_replay(engine_name: str) -> None:
+    """Use production browser scripts and a synthetic same-origin event journal."""
+    assets = Path(__file__).resolve().parents[1] / "app"
+    origin = "http://127.0.0.1:8765"
+    requests: list[tuple[str, str]] = []
+    with sync_playwright() as playwright:
+        browser = getattr(playwright, engine_name).launch(
+            headless=True, args=["--no-sandbox"] if engine_name == "chromium" else [],
+        )
+        try:
+            page = browser.new_page(viewport={"width": 380, "height": 500})
+            page.route(
+                origin + "/fixture",
+                lambda route: route.fulfill(
+                    content_type="text/html",
+                    body='<button id="before">Before</button><main id="host" style="width:260px"></main>',
+                ),
+            )
+
+            def replay(route) -> None:
+                requests.append((route.request.method, route.request.url))
+                route.fulfill(
+                    content_type="text/event-stream",
+                    body=(
+                        'id: 8\nevent: delivery.error\ndata: null\n\n'
+                        'id: 9\nevent: delivery.stalled\ndata: {"partial_text":"preview only"}\n\n'
+                    ),
+                )
+
+            page.route(origin + "/api/user/chat/requests/**", replay)
+            page.goto(origin + "/fixture")
+            page.add_style_tag(path=str(assets / "chat_client_v1.css"))
+            page.add_script_tag(path=str(assets / "chat_native_renderer_v1.js"))
+            page.add_script_tag(path=str(assets / "chat_stream_recovery_v1.js"))
+            assert page.evaluate(
+                """() => Chat2APINativeRendererV1.renderNativeSnapshot(
+                 document.querySelector("#host"), {
+                  version:1, revision:1, finality:"live-provisional", assets:[], files:[],
+                  root:{tag:"div",children:[
+                   {tag:"table",children:[{tag:"caption",text:"Synthetic table"},
+                    {tag:"tbody",children:[{tag:"tr",children:Array.from({length:24},(_,i)=>
+                      ({tag:"td",text:"column "+i}))}]}]},
+                   {tag:"pre",children:[{tag:"code",text:"print(7)"}]}
+                  ]}
+                 }, [], null, {interruptedPreview:true})"""
+            )
+            assert "请求中断" in page.locator(".native-delivery-state").inner_text()
+            assert "最终校验中" not in page.locator(".native-delivery-state").inner_text()
+            assert page.locator("table caption").inner_text() == "Synthetic table"
+            scroller = page.locator(".native-table-scroll")
+            assert scroller.get_attribute("tabindex") == "0"
+            assert scroller.evaluate("(el) => el.scrollWidth > el.clientWidth")
+            page.locator("#before").focus()
+            page.keyboard.press("Tab")
+            assert scroller.evaluate("(el) => document.activeElement === el")
+            page.keyboard.press("ArrowRight")
+            page.wait_for_function("document.querySelector('.native-table-scroll').scrollLeft > 0")
+            page.get_by_role("button", name="自动换行").click()
+            assert page.locator("pre.native-code-wrap").count() == 1
+
+            result = page.evaluate(
+                """async () => {
+                 const seen=[];
+                 const controller=window.Chat2APIStreamRecoveryV1.create({onEvent:e=>seen.push(e.id)});
+                 const result=await controller.replay({
+                  request_id:"req_fixture_v1",assistant_message_id:"message_fixture_v1"},7);
+                 return {status:result.status,partial:result.partial_text,seen};
+                }"""
+            )
+            assert result == {"status": "stalled", "partial": "preview only", "seen": [9]}
+            assert requests == [("GET", origin + "/api/user/chat/requests/req_fixture_v1/events?after=7")]
+        finally:
+            browser.close()

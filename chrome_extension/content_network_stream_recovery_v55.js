@@ -129,6 +129,10 @@
 
   async function diagnostics(row, detail) {
     const active = activeRequest();
+    const currentStream = active?.requestId === row.requestId
+      && active.networkStreamResponseId === row.streamId;
+    const phase = String(detail.phase || "");
+    const parserState = detail.parser_post_marker_state;
     state.diagnostics += 1;
     await emit({
       type: "chat.diagnostics",
@@ -185,6 +189,22 @@
             "other","unknown","not-aborted"]
             .includes(detail.native_signal_abort_reason_kind)
             ? detail.native_signal_abort_reason_kind : "unknown",
+        network_stream_terminal_marker_abort_order:
+          ["no-native-abort","no-marker-observed","marker-observed-after-abort",
+            "marker-observed-before-abort"].includes(detail.terminal_marker_abort_order)
+            ? detail.terminal_marker_abort_order : null,
+        ...(currentStream && phase === "error" && detail.completion_hint === true &&
+          detail.terminal_marker_abort_order === "marker-observed-before-abort" &&
+          ["lt-50ms","50-249ms","250-999ms","1-4s","5s-or-more"]
+            .includes(detail.marker_to_native_abort_bucket_v1) ? {
+          network_stream_marker_to_native_abort_bucket_v1: detail.marker_to_native_abort_bucket_v1,
+        } : {}),
+        // Stale responses must not set or clear the current stream's hint.
+        ...(currentStream && /^(?:response|error)$/.test(phase) ? {
+          network_stream_parser_post_marker_state: phase === "error" &&
+            ["no-marker","snapshot","buffered-data","snapshot-and-buffered-data",
+              "no-snapshot-or-buffered-data"].includes(parserState) ? parserState : null,
+        } : {}),
         network_stream_clone_last_chunk_age_ms:
           Number.isFinite(detail.clone_last_chunk_age_ms)
             ? Number(detail.clone_last_chunk_age_ms) : null,
@@ -259,32 +279,37 @@
     if (!row) return;
     if (phase === "response") {
       const active = activeRequest();
-      if (active?.requestId === row.requestId && detail.event_stream === true) {
+      const activeRequestMatch = active?.requestId === row.requestId;
+      const status = Number(detail.status || 0);
+      if (activeRequestMatch && detail.event_stream === true && status >= 200 && status < 300) {
         active.networkStreamSeen = true;
-        // A successful response to a stream bound to THIS active request is
-        // positive send acceptance, even before a model-authored text delta.
-        // This is never a ChatGPT completion/end-turn signal.
-        const status = Number(detail.status || 0);
-        if (status >= 200 && status < 300) {
-          const previous = String(active.networkStreamResponseId || "");
-          if (previous && previous !== row.streamId) {
-            // A genuinely new same-request SSE stream owns the future
-            // completion. Late error/EOF from an older stream must not
-            // abort this newer active stream's generation after 3 seconds.
-            active.networkStreamEndedWithoutTerminalAt = 0;
-            active.networkUnverifiedStreamId = "";
-            active.networkTerminalTransportErrorAt = 0;
-            active.networkTerminalTransportErrorReason = "";
-            active.networkTerminalTransportDoneAt = 0;
-            active.networkTerminalTransportStreamId = "";
-            active.networkTerminalAt = 0;
-            active.networkTerminalText = "";
-            active.networkTerminalStreamId = "";
-          }
-          active.networkStreamResponseAt = Date.now();
-          active.networkStreamResponseStatus = status;
-          active.networkStreamResponseId = row.streamId;
+        // A successful request-owned SSE response proves acceptance, not completion.
+        const previous = String(active.networkStreamResponseId || "");
+        if (previous && previous !== row.streamId) {
+          // DOM recovery compares request-local network text before declaring
+          // a complete reply. Do not carry text from the replaced stream into
+          // the empty window before this stream has delivered its first bytes.
+          active.networkObservedText = "";
+          active.networkObservedAt = 0;
+          active.networkStreamEndedWithoutTerminalAt = 0;
+          active.networkUnverifiedStreamId = "";
+          active.networkTerminalTransportErrorAt = 0;
+          active.networkTerminalTransportErrorReason = "";
+          active.networkTerminalTransportDoneAt = 0;
+          active.networkTerminalTransportStreamId = "";
+          active.networkTerminalAt = 0;
+          active.networkTerminalText = "";
+          active.networkTerminalStreamId = "";
         }
+        active.networkStreamResponseAt = Date.now();
+        active.networkStreamResponseStatus = status;
+        active.networkStreamResponseId = row.streamId;
+      } else if (activeRequestMatch && status >= 400 && status < 500) {
+        // Keep request-scoped upstream rejection separate from successful SSE
+        // acceptance. Do not copy response bodies, which may contain private data.
+        active.networkUpstreamResponseAt = Date.now();
+        active.networkUpstreamResponseStatus = status;
+        active.networkUpstreamResponseId = row.streamId;
       }
       row.responseSeen = true;
       row.status = Number(detail.status || 0) || null;

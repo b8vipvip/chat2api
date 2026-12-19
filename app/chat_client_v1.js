@@ -36,6 +36,7 @@
     activeRequestRecord: null,
     recoveryInFlight: new Set(),
     nativeSnapshots: new Map(),
+    nativeInterruptedSnapshots: new WeakSet(),
     nativeStreams: new Map(),
     nativeSnapshotHydrationInFlight: new Set(),
     nativeSnapshotNotFound: new Set(),
@@ -2818,7 +2819,13 @@
 
   function selectedReplyMessages(messages) {
     const groups=replyVariantGroups(messages);
-    return messages.filter(row=>!groups.has(row.id)||groups.get(row.id).selected.id===row.id);
+    return messages.filter(row=>{
+      const group=groups.get(row.id);
+      if(group&&group.selected.id!==row.id)return false;
+      return row.role!=="assistant" ||
+        ((!row.pending||group?.selected.id===row.id)
+          && !["error","cancelled","stalled"].includes(row.recoveryStatus));
+    });
   }
 
   function retryUserForMessage(conversation,message) {
@@ -3119,10 +3126,13 @@
         nativeRendered = Boolean(nativeRenderer && typeof nativeRenderer.renderNativeSnapshot === "function" &&
           nativeSnapshot && nativeRenderer.renderNativeSnapshot(
             body,nativeSnapshot,messageReferences,
-            message.requestId
+            message.requestId && message.recoveryStatus !== "error"
               ? interaction => submitNativeInteraction(message.requestId,interaction)
               : null,
-            nativePlaybackOptions(conversation,message),
+            message.recoveryStatus === "error"
+              ? (!message.pending && nativeSnapshot.finality !== "verified-final"
+                ? {interruptedPreview:true} : null)
+              : nativePlaybackOptions(conversation,message),
           ));
         if (nativeRendered) {
           // Only the successfully rendered, request-owned snapshot can be
@@ -7680,7 +7690,7 @@
       const status = String(event.status || (
         eventName === "delivery.cancelled" ? "cancelled" :
         eventName === "delivery.error" ? "error" :
-        eventName === "recovery.stalled" ? "stalled" : "unknown"
+        (eventName === "delivery.stalled" || eventName === "recovery.stalled") ? "stalled" : "unknown"
       ));
       if (status === "completed" && typeof event.response_text === "string") {
         assistant.content = limitAssistantText(event.response_text);
@@ -7732,6 +7742,13 @@
       throw new StreamResponseError(event.error.message || "服务端返回流式错误");
     }
     const choice = Array.isArray(event?.choices) ? event.choices[0] : null;
+    // The trailing [DONE] closes HTTP delivery even when the Worker failed.
+    // Keep a same-request server fallback out of the successful-answer lane.
+    if (choice?.finish_reason === "stop" &&
+        event?.chat2api?.fallback?.server_generated === true &&
+        assistant.requestId && event.chat2api.request_id === assistant.requestId) {
+      assistant.replayTerminalStatus = "error";
+    }
     const eventCursor = choice?.delta?.chat2api_event_id
       ?? choice?.delta?.chat2api_tool?.chat2api_event_id
       ?? choice?.delta?.chat2api_references?.chat2api_event_id;
@@ -7976,6 +7993,14 @@
   function nativeSnapshotForMessage(message) {
     const snapshot = message.requestId ? state.nativeSnapshots.get(message.requestId) : null;
     if (!snapshot) return null;
+    if (state.nativeInterruptedSnapshots?.has(snapshot)) {
+      // The session-bound sidecar ended in an error. The previous tree can
+      // explain the interruption, but cannot replace a successful reply or
+      // start new media downloads, file actions or remote interactions.
+      return !message.pending && message.recoveryStatus === "error"
+        ? {...snapshot, assets: [], files: []}
+        : null;
+    }
     // After a text completion, an older partial native tree must not hide
     // the authoritative final text while the final native sidecar catches up.
     if (!message.pending && message.recoveryStatus === "completed" &&
@@ -8517,7 +8542,7 @@
     return {ok:true,revision:Number(result.revision || 0),persisted:result.persisted === true};
   }
 
-  function consumeNativeSseFrame(frame,requestId) {
+  function consumeNativeSseFrame(frame,requestId,onInterrupted) {
     const lines = frame.split(/\r?\n/);
     let eventName = "message";
     const data = [];
@@ -8525,7 +8550,12 @@
       if (line.startsWith("event:")) eventName = line.slice(6).trim();
       else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
     }
-    if (eventName === "native.end") return true;
+    if (eventName === "native.end") {
+      try {
+        if (data.length && JSON.parse(data.join("\n"))?.interrupted_preview === true) onInterrupted?.();
+      } catch (_) {}
+      return true;
+    }
     if (eventName !== "native.snapshot" || !data.length) return false;
     try { applyNativeSnapshot(requestId,JSON.parse(data.join("\n"))); } catch (_) {}
     return false;
@@ -8534,7 +8564,21 @@
     if (!requestId || state.nativeStreams.has(requestId)) return;
     const controller = new AbortController();
     state.nativeStreams.set(requestId,controller);
-    let reconnects = 0, ended = false;
+    let reconnects = 0, ended = false, retainedInterruptedPreview = false;
+    const owner = state.user?.user_id;
+    const storageKey = state.storageKey;
+    const retainInterruptedPreview = () => {
+      if (!owner || owner !== state.user?.user_id || storageKey !== state.storageKey ||
+          controller.signal.aborted || state.nativeStreams.get(requestId) !== controller) return;
+      const snapshot = state.nativeSnapshots.get(requestId);
+      const found = assistantMessageForRequest(requestId);
+      if (snapshot?.finality !== "live-provisional" || !found ||
+          currentConversation()?.id !== found.conversation.id) return;
+      state.nativeInterruptedSnapshots.add(snapshot);
+      markNativeSnapshotNotFound(requestId);
+      retainedInterruptedPreview = true;
+      renderMessages();
+    };
     const maxReconnects = 8;
     try {
       while (!ended && !controller.signal.aborted) {
@@ -8559,7 +8603,7 @@
             while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
               const frame = buffer.slice(0,boundary.index);
               buffer = buffer.slice(boundary.index + boundary[0].length);
-              if (consumeNativeSseFrame(frame,requestId)) { ended = true; break; }
+              if (consumeNativeSseFrame(frame,requestId,retainInterruptedPreview)) { ended = true; break; }
             }
           }
         } catch (_) {
@@ -8581,7 +8625,7 @@
       }
     } finally {
       state.nativeStreams.delete(requestId);
-      if (!controller.signal.aborted) await refreshNativeSnapshot(requestId);
+      if (!controller.signal.aborted && !retainedInterruptedPreview) await refreshNativeSnapshot(requestId);
     }
   }
 
@@ -9405,11 +9449,16 @@
         reader.releaseLock();
       }
       if (done) {
-        diagnosticOutcome = "completed";
+        // Closing the delivery stream is not proof of a completed answer.
+        // Keep explicit non-success statuses out of the durable model history.
+        const replayStatus = assistant.replayTerminalStatus;
+        const status = !replayStatus || replayStatus === "completed" ? "completed"
+          : ["cancelled","stalled"].includes(replayStatus) ? replayStatus : "error";
+        diagnosticOutcome = status === "completed" || status === "cancelled" ? status : "failed";
         assistant.pending = false;
         assistant.finishedAt=new Date().toISOString();
-        assistant.recoveryStatus = "completed";
-        if (!assistant.content.trim() && !assistant.toolEvents?.length) {
+        assistant.recoveryStatus = status;
+        if (status === "completed" && !assistant.content.trim() && !assistant.toolEvents?.length) {
           // Native-only answers may finish before their snapshot arrives.
           // Retain the request-bound message so SSE/GET can hydrate its
           // images, controls or generated files instead of losing the turn.
@@ -9810,6 +9859,7 @@
       state.nativeStreams.forEach(controller=>controller.abort());
       state.nativeStreams.clear();
       state.nativeSnapshots.clear();
+      state.nativeInterruptedSnapshots = new WeakSet();
       state.nativeSnapshotObserver?.disconnect();
       state.nativeSnapshotObserver=null;
       state.nativeSnapshotObserverRoot=null;

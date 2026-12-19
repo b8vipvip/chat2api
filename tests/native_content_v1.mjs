@@ -355,6 +355,32 @@ const tableStyleSnap=tableStyleCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
 assert.equal(tableStyleSnap.root.style.padding,"8px 8px 8px 0px");
 assert.equal(tableStyleSnap.root.style.width,"159.219px");
 assert.equal(tableStyleSnap.root.style.height,"36.5px");
+
+const captionFixture = new Element("CAPTION",[{nodeType:3,nodeValue:"Quarterly totals"}]);
+const captionTable = new Element("TABLE",[
+  captionFixture,
+  new Element("TBODY",[new Element("TR",[new Element("TD",[{nodeType:3,nodeValue:"42"}])])]),
+]);
+const captionCtx={...ctx,getComputedStyle:node=>({
+  display:"block",visibility:"visible",captionSide:node===captionFixture?"bottom":"top",
+})};
+delete captionCtx.__CHAT2API_NATIVE_CONTENT_V1__;
+runInNewContext(code,captionCtx);
+const captionSnapshot=captionCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
+  requestId:"req_native_caption",submitStartedAt:Date.now(),lastCandidateNode:captionTable,
+});
+assert.equal(captionSnapshot.root.children[0].tag,"caption");
+assert.equal(captionSnapshot.root.children[0].style.captionSide,"bottom");
+assert.equal(captionSnapshot.root.style.captionSide,undefined);
+assert.equal(captionSnapshot.root.children[1].children[0].children[0].style.captionSide,undefined);
+
+const orphanCaption=new Element("CAPTION",[{nodeType:3,nodeValue:"Not a table title"}]);
+const orphanCaptionSnapshot=captionCtx.__CHAT2API_NATIVE_CONTENT_V1__.snapshot({
+  requestId:"req_native_orphan_caption",submitStartedAt:Date.now(),lastCandidateNode:orphanCaption,
+});
+assert.equal(orphanCaptionSnapshot.root.tag,"div");
+assert.equal(orphanCaptionSnapshot.root.style.captionSide,undefined);
+
 const tableCssAttackCtx={...ctx,getComputedStyle:()=>({
   display:"table-cell",visibility:"visible",
   padding:"8px 8px 8px 0px;position:absolute",
@@ -1299,6 +1325,27 @@ await unsafeCitationCtx.__CHAT2API_NATIVE_CONTENT_V1__.capture({
 assert.equal(unsafeCitationSends.length,1);
 assert.equal(unsafeCitationSends[0].event.snapshot.root.children[0].href,undefined);
 
+
+// A visible icon-only link can lose its decorative children during capture.
+{
+  const visibleLink = new Element("A", [], {"aria-label":"Open public report"});
+  visibleLink.href = "https://example.com/report";
+  const hiddenLink = new Element("A", [], {"aria-label":"Do not show", "aria-hidden":"true"});
+  hiddenLink.href = "https://example.com/hidden";
+  const unlabeledLink = new Element("A", []);
+  unlabeledLink.href = "https://example.com/unlabeled";
+  const unsafeLink = new Element("A", [], {"aria-label":"Do not activate"});
+  unsafeLink.href = "https://127.0.0.1/report";
+  await citationCtx.__CHAT2API_NATIVE_CONTENT_V1__.capture({
+    requestId:"req_nativeiconlink123",submitStartedAt:Date.now(),
+    lastCandidateNode:new Element("DIV",[citationAnchor,visibleLink,hiddenLink,unlabeledLink,unsafeLink])
+  },false);
+  const reply = citationSends.at(-1).event.snapshot.root;
+  assert.equal(reply.children.length,2,"keep the accessible icon-only link, but not hidden, anonymous or disallowed links");
+  assert.equal(reply.children[1].text,"Open public report");
+  assert.equal(reply.children[1].href,"https://example.com/report");
+  assert.equal(reply.children[0].children[0].text,"Source report","ordinary link text is unchanged");
+}
 
 // Cross-origin iframe content is never read. Only a visible, token-free HTTPS
 // URL may be exposed as an explicit open-in-new-tab fallback.

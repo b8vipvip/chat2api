@@ -19,7 +19,10 @@ from urllib.request import urlopen
 
 from websockets.sync.client import connect as websocket_connect
 
-import linux_worker_remote_login as remote
+if __package__:
+    from . import linux_worker_remote_login as remote
+else:
+    import linux_worker_remote_login as remote
 
 
 MAX_CLIPBOARD_CHARS = 16_384

@@ -105,6 +105,15 @@ for(const [answer,network] of [
  f.active.networkObservedAt=900;
  assert.equal(f.ctx.candidate(f.active),null);
 }
+// Literal table delimiters and serialized links/fences make a rich, fully
+// visible compact DIV unlike plain text. Do not promote it using the current
+// plain compact equality, or accept a capture with a missing last block.
+{
+ const f=fixture("标题 指标 值 A|B 7 print(7) 验收 链接");
+ const complete="# 标题\n\n| 指标 | 值 |\n| --- | ---: |\n| A\\|B | 7 |\n\n```python\nprint(7)\n```\n\n> 验收\n\n[链接](https://example.com)";
+ assert.equal(f.ctx.complete(f.div,complete),false,"rich structure is not same as plain-text equality");
+ assert.equal(f.ctx.complete(f.div,complete.split("\n\n[链接]")[0]),false,"missing last block is not terminal");
+}
 assert.match(source,/rendered\.shortTextVerified\s*\?/);
 assert.match(source,/abortedReplyStableSince\(abortedRenderedCandidateSince, rendered\)/);
 assert.match(source,/shortReplyStabilityPolicy\?\.requiredStableMs\(rendered\) \?\? 8000/);

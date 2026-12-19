@@ -1221,7 +1221,20 @@ def install_web_chat_features_v1(app: Any) -> Any:
                     status = str(row.get("status") or "").lower()
                     if status in _NATIVE_TERMINAL:
                         if not (status == "completed" and pending_archive_pollable and tick < 720):
-                            yield "event: native.end\ndata: {}\n\n"
+                            terminal = {}
+                            if status == "error" and last and last[1] == "live-provisional":
+                                # This signal only preserves an already delivered preview
+                                # in this session; never serve a failed snapshot as final.
+                                refreshed = accounts.authenticate(request.cookies.get(USER_SESSION_COOKIE))
+                                if (str(row.get("api_key_id") or "") != owner
+                                        or not refreshed
+                                        or str(refreshed.get("user_id") or "") != str(user["user_id"])
+                                        or not accounts.owns_key(str(user["user_id"]), owner)):
+                                    return
+                                terminal["interrupted_preview"] = True
+                            yield "event: native.end\ndata: " + json.dumps(
+                                terminal, separators=(",", ":"),
+                            ) + "\n\n"
                             return
                 except (ValueError, OSError):
                     return

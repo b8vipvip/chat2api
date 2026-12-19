@@ -252,7 +252,7 @@
       || pointer.endsWith("/output_text");
   }
 
-  function streamParser(streamId) {
+  function streamParser(streamId, onTerminalObserved) {
     let buffer = "";
     let sequence = 0;
     let latestText = "";
@@ -261,6 +261,7 @@
     let assistantRoleSeen = false;
     let fallbackText = "";
     let terminalPosted = false;
+    let terminalSequence = 0;
     let authoritativePatchSeen = false;
 
     // A verified SSE completion must not wait for response.clone() EOF.
@@ -269,12 +270,14 @@
     function publishExplicitTerminal(source) {
       if (terminalPosted || !assistantRoleSeen || !latestText) return;
       terminalPosted = true;
+      onTerminalObserved?.();
       state.completions += 1;
+      terminalSequence = ++sequence;
       post({
         channel: CHANNEL,
         phase: "assistant-complete",
         stream_id: streamId,
-        sequence: ++sequence,
+        sequence: terminalSequence,
         text: latestText,
         chars: latestText.length,
         completion_hint: true,
@@ -420,8 +423,16 @@
       },
       peek() {
         // Read-only diagnostics. A parser snapshot never owns HTTP completion.
+        // The remainder may be any SSE data, not necessarily the assistant's
+        // tail. Never decode it as a full event or include its contents.
+        const bufferedData = /(?:^|\n)data:/.test(buffer);
+        const newerSnapshot = sequence > terminalSequence;
+        const postMarkerState = !terminalPosted ? "no-marker"
+          : newerSnapshot && bufferedData ? "snapshot-and-buffered-data"
+          : newerSnapshot ? "snapshot"
+          : bufferedData ? "buffered-data" : "no-snapshot-or-buffered-data";
         return { assistant_chars: latestText.length, assistant_role_seen: assistantRoleSeen,
-          completion_hint: terminalPosted, sequence };
+          completion_hint: terminalPosted, sequence, postMarkerState };
       },
       finish() {
         if (buffer.trim()) processEvent(buffer);
@@ -487,6 +498,12 @@
         native_pagehide_persisted: pagehidePersisted,
         native_visibility_hidden_during_stream: Boolean(
           visibilityHiddenAt && visibilityHiddenAt >= observerStartedAt),
+        // Order of observation, not proof of why the page signal aborted.
+        terminal_marker_abort_order: !(nativeSignalAbortAt || signal?.aborted)
+          ? "no-native-abort" : markerSawAbortedSignal === null
+            ? "no-marker-observed" : markerSawAbortedSignal
+              ? "marker-observed-after-abort" : "marker-observed-before-abort",
+        marker_to_native_abort_bucket_v1: markerToNativeAbortBucket(),
         clone_last_chunk_age_ms: lastChunkAt ? Date.now() - lastChunkAt : null,
         clone_reader_failure_kind: signal?.aborted || nativeSignalAbortAt
           ? "page-fetch-signal-aborted" : "clone-reader-without-native-abort",
@@ -500,6 +517,21 @@
     const observerStartedAt = Date.now();
     const signalInitiallyAborted = signal?.aborted === true;
     let nativeSignalAbortAt = signalInitiallyAborted ? observerStartedAt : 0;
+    let markerSawAbortedSignal = null;
+    let markerMonotonic = null, abortMonotonic = null;
+    const monotonicNow=()=>{
+      const now=globalThis.performance?.now?.();
+      return Number.isFinite(now) ? now : null;
+    };
+    // This is a content-free interval between two observations, never
+    // transport finality or identification of the caller that aborted.
+    const markerToNativeAbortBucket=()=>{
+      if (markerSawAbortedSignal !== false || markerMonotonic === null ||
+          abortMonotonic === null || abortMonotonic < markerMonotonic) return null;
+      const gap=abortMonotonic-markerMonotonic;
+      return gap<50 ? "lt-50ms" : gap<250 ? "50-249ms" : gap<1000 ? "250-999ms"
+        : gap<5000 ? "1-4s" : "5s-or-more";
+    };
     let pagehideAt=0, pagehidePersisted=false, visibilityHiddenAt=0;
     // Never send AbortSignal.reason itself: it can include arbitrary page
     // contents. Only allow well-known exception kinds, with an explicit
@@ -524,6 +556,7 @@
     let abortReasonKind=signalInitiallyAborted ? abortReason() : "not-aborted";
     const onNativeAbort=()=>{
       nativeSignalAbortAt ||= Date.now();
+      abortMonotonic ??= monotonicNow();
       abortVisibility=pageVisibility();
       abortReasonKind=abortReason();
     };
@@ -561,7 +594,10 @@
       return;
     }
     const decoder = decoderFactory();
-    const parser = streamParser(streamId);
+    const parser = streamParser(streamId, () => {
+      markerSawAbortedSignal = Boolean(nativeSignalAbortAt || signal?.aborted);
+      markerMonotonic = monotonicNow();
+    });
     let chunks = 0;
     let bytes = 0;
     let stage = "read";
@@ -600,6 +636,7 @@
         chunks, bytes, assistant_chars: evidence.assistant_chars,
         assistant_role_seen: evidence.assistant_role_seen,
         completion_hint: evidence.completion_hint,
+        parser_post_marker_state: evidence.postMarkerState,
       });
     } finally {
       if (!nativeEof) {
@@ -624,7 +661,14 @@
     const response = await nativeFetch(input, init);
     if (!watched) return response;
     const streamId = `${Date.now().toString(36)}-${++state.streams}`;
-    const signal = init?.signal || input?.signal || null;
+    let signal = null;
+    try {
+      // Fetch inherits Request.signal only when RequestInit.signal is absent
+      // or undefined. Explicit null deliberately clears the inherited signal.
+      // A diagnostic property access must not reject the native response.
+      const override = init?.signal;
+      signal = override === undefined ? (input?.signal ?? null) : override;
+    } catch (_) {}
     observeConversation(response, streamId, signal).catch(error => {
       // Last-resort observer failure is diagnostic-only and cannot cancel
       // the underlying ChatGPT fetch or complete the API request.

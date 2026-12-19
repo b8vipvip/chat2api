@@ -2034,8 +2034,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         # Web Chat has no sticky Worker route. Prefer any ready
                         # Worker whose Broker lease is free before attempting admission.
                         return secrets.choice(available)
-                    if eligible and not available:
-                        raise ConnectionError("All ChatGPT-ready Workers are busy with other requests.")
+                    if eligible:
+                        # Busy is not offline: the canonical Broker scheduler owns
+                        # FIFO admission and will wait for the selected Worker's
+                        # request slot. Rejecting here bypassed that queue and made
+                        # Web Chat report "no available Worker" while every Worker
+                        # was healthy but serving another request.
+                        return secrets.choice(eligible)
                 except ConnectionError:
                     raise
                 except Exception as availability_error:

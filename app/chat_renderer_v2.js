@@ -8,7 +8,6 @@
   const MAX_BLOCKS = 100;
   const MAX_MATH_CHARS = 4096;
   const TICK = String.fromCharCode(96);
-  const FENCE = TICK.repeat(3);
   const CITE_OPEN = String.fromCharCode(0xE200) + "cite" + String.fromCharCode(0xE202);
   const CITE_SEPARATOR = String.fromCharCode(0xE202);
   const CITE_CLOSE = String.fromCharCode(0xE201);
@@ -444,7 +443,34 @@
   }
 
   function tableCells(line) {
-    return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(s => s.trim());
+    const source = line.trim();
+    const cells = [""];
+    for (let index = 0; index < source.length; index += 1) {
+      const char = source[index];
+      if (char === "\\" && (source[index + 1] === "|" || source[index + 1] === "\\")) {
+        const next = source[++index];
+        cells[cells.length - 1] += next === "|" ? next : char + next;
+      } else if (char === "|") {
+        cells.push("");
+      } else {
+        cells[cells.length - 1] += char;
+      }
+    }
+    if (source.startsWith("|")) cells.shift();
+    if (source.endsWith("|") && cells[cells.length - 1] === "") cells.pop();
+    return cells.map(cell => cell.trim());
+  }
+
+  function markdownTableLayout(header, delimiter) {
+    if (!delimiter || !header.includes("|") || !/^\s*\|?\s*:?-{3,}/.test(delimiter)) return null;
+    const headers = tableCells(header);
+    const markers = tableCells(delimiter);
+    if (!headers.length || headers.length !== markers.length ||
+        markers.some(marker => !/^:?-{3,}:?$/.test(marker))) return null;
+    const alignment = markers.map(marker => marker.endsWith(":")
+      ? (marker.startsWith(":") ? "center" : "right")
+      : (marker.startsWith(":") ? "left" : ""));
+    return {headers, alignment};
   }
 
   function normalizeCodeLanguageLabel(value) {
@@ -481,16 +507,30 @@
     return !raw || /^(?:code|unknown)$/i.test(raw);
   }
 
+  function codeFence(line) {
+    const match = String(line || "").trim().match(/^(`{3,})([^`]*)$/);
+    return match ? {width: match[1].length, language: match[2].trim()} : null;
+  }
+
+  function readFencedCode(lines, index, width) {
+    const code = [];
+    while (index < lines.length) {
+      const fence = codeFence(lines[index]);
+      // A shorter fence, or a delimiter followed by text, is literal code.
+      if (fence && fence.width >= width && !fence.language) return {code, next:index + 1};
+      code.push(lines[index++]);
+    }
+    return {code, next:index};
+  }
+
   function codeLanguageLabelAhead(lines, index) {
     const language = normalizeCodeLanguageLabel(lines[index]);
     if (!language) return null;
     let fenceIndex = index + 1;
     if (fenceIndex < lines.length && !lines[fenceIndex].trim()) fenceIndex += 1;
-    const fence = String(lines[fenceIndex] || "").trim();
-    if (!fence.startsWith(FENCE)) return null;
-    const fenceLanguage = fence.slice(FENCE.length).trim();
-    if (!genericCodeLanguage(fenceLanguage)) return null;
-    return {language, fenceIndex};
+    const fence = codeFence(lines[fenceIndex]);
+    if (!fence || !genericCodeLanguage(fence.language)) return null;
+    return {language, fenceIndex, width:fence.width};
   }
 
   function codeBlock(host, language, lines) {
@@ -659,20 +699,16 @@
       if (!line.trim()) { i++; continue; }
       const promotedLanguage = codeLanguageLabelAhead(lines, i);
       if (promotedLanguage) {
-        i = promotedLanguage.fenceIndex + 1;
-        const code = [];
-        while (i < lines.length && !lines[i].trim().startsWith(FENCE)) code.push(lines[i++]);
-        if (i < lines.length) i++;
+        const {code, next} = readFencedCode(lines, promotedLanguage.fenceIndex + 1, promotedLanguage.width);
+        i = next;
         codeBlock(host, promotedLanguage.language, code);
         continue;
       }
-      if (line.trim().startsWith(FENCE)) {
-        const language = line.trim().slice(FENCE.length).trim();
-        const code = [];
-        i++;
-        while (i < lines.length && !lines[i].trim().startsWith(FENCE)) code.push(lines[i++]);
-        if (i < lines.length) i++;
-        codeBlock(host, language, code);
+      const fence = codeFence(line);
+      if (fence) {
+        const {code, next} = readFencedCode(lines, i + 1, fence.width);
+        i = next;
+        codeBlock(host, fence.language, code);
         continue;
       }
       const trimmed = line.trim();
@@ -717,15 +753,17 @@
         i = renderList(host,lines,i,references);
         continue;
       }
-      if (line.includes("|") && i + 1 < lines.length &&
-          /^\s*\|?\s*:?-{3,}/.test(lines[i + 1])) {
-        const headers = tableCells(line);
+      const tableLayout = markdownTableLayout(line, lines[i + 1]);
+      if (tableLayout) {
+        const {headers, alignment} = tableLayout;
         i += 2;
         const table = node("table");
         const thead = node("thead");
         const headerRow = node("tr");
-        headers.forEach(value => {
+        headers.forEach((value, index) => {
           const th = node("th");
+          th.setAttribute("scope", "col");
+          if (alignment[index]) th.style.textAlign = alignment[index];
           inline(th, value, references);
           headerRow.appendChild(th);
         });
@@ -737,6 +775,7 @@
           const tr = node("tr");
           headers.forEach((_, index) => {
             const cell = node("td");
+            if (alignment[index]) cell.style.textAlign = alignment[index];
             inline(cell, values[index] || "", references);
             tr.appendChild(cell);
           });
@@ -748,7 +787,7 @@
       }
       const body = [];
       while (i < lines.length && lines[i].trim()) {
-        if (body.length && (lines[i].trim().startsWith(FENCE) ||
+        if (body.length && (codeFence(lines[i]) ||
             lines[i].trim() === "$$" || lines[i].trim() === "\\[" ||
             /^\$\$[\s\S]+\$\$/.test(lines[i].trim()) ||
             /^\\\[[\s\S]+\\\]$/.test(lines[i].trim()) ||

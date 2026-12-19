@@ -8,7 +8,9 @@
   "use strict";
   const KIND = "chat2api.native.editor.read-v297";
   const PROBE_ATTR = "data-chat2api-native-code-probe-v297";
-  const REQUEST = /^req_[a-f0-9]{32}$/;
+  // Mode 1 uses a hyphenated UUID; older API requests use compact IDs.
+  // This changes the ID shape only, not the trusted host, frame, or probe.
+  const REQUEST = /^req_(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/;
   const TOKEN = /^[a-f0-9]{32}$/;
   const HOSTS = new Set(["chatgpt.com", "www.chatgpt.com", "chat.openai.com"]);
   function trustedTab(tab) {
