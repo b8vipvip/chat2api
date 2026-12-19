@@ -480,6 +480,48 @@ def _safe_request_v6_dispatch_stage_entry(value: Any, stage: str) -> dict[str, A
     return result
 
 
+def _merge_network_stream_abort_evidence(target: dict[str, Any], update: dict[str, Any]) -> None:
+    """Keep the latest accepted stream and its abort observations together."""
+    key = "network_stream_abort_evidence_v1"
+    marker_key = "network_stream_parser_post_marker_state"
+    update.pop(key, None)  # Only the Broker creates this record.
+    stream_id = update.get("network_stream_id")
+    evidence = target.get(key)
+    current_id = evidence.get("stream_id") if isinstance(evidence, dict) else None
+    current = (
+        isinstance(stream_id, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", stream_id) is not None
+        and update.get("network_stream_stale_relative_to_request") is False
+        and update.get("network_stream_event_stream") is True
+    )
+    phase = update.get("network_stream_phase")
+    status = update.get("network_stream_http_status")
+    if current and phase == "response" and type(status) is int and 200 <= status < 300:
+        if current_id != stream_id:
+            target[key] = {"stream_id": stream_id, "phase": "response"}
+    elif current and phase == "error" and current_id == stream_id:
+        order = update.get("network_stream_terminal_marker_abort_order")
+        marker_seen = update.get("network_stream_terminal_marker_seen")
+        target[key] = {
+            "stream_id": stream_id,
+            "phase": "error",
+            "post_marker_state": update.get(marker_key),  # None for older Workers.
+            "marker_abort_order": order if isinstance(order, str) and order in {
+                "no-native-abort", "no-marker-observed", "marker-observed-after-abort",
+                "marker-observed-before-abort",
+            } else None,
+            "marker_seen": marker_seen if type(marker_seen) is bool else None,
+        }
+    # Keep the legacy flat field aligned with the flat stream ID.
+    evidence = target.get(key)
+    if "network_stream_id" in update and (
+        isinstance(evidence, dict) or update.get("network_stream_stale_relative_to_request") is True
+    ):
+        update[marker_key] = (
+            evidence.get("post_marker_state")
+            if isinstance(evidence, dict) and current and evidence.get("stream_id") == stream_id else None
+        )
+
+
 def _merge_request_v6_dispatch_diagnostics(
     target: dict[str, Any], incoming: dict[str, Any],
 ) -> None:
@@ -491,6 +533,8 @@ def _merge_request_v6_dispatch_diagnostics(
     update = dict(incoming)
     update.pop(evidence_key, None)
     update.pop(elapsed_key, None)
+    # Only the scoped terminal-error path can publish this observation.
+    update.pop("response_recovery_roleless_last_anchor_state_v1", None)
     marker_key = "network_stream_parser_post_marker_state"
     if marker_key in update:
         # The archive accepts bounded state only, never raw Worker buffer data.
@@ -500,6 +544,7 @@ def _merge_request_v6_dispatch_diagnostics(
             "no-snapshot-or-buffered-data",
         }:
             update[marker_key] = None
+    _merge_network_stream_abort_evidence(target, update)
     target.update(update)
 
     if isinstance(incoming_evidence, dict):
@@ -607,6 +652,16 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
         # Keep the producer's fixed completion-marker classification in failure
         # logs. This is diagnostic only: it cannot confirm transport EOF or
         # authorize a completed reply after AbortError.
+        if event.get("type") == "chat.error" and raw_code == "network_stream_unverified_terminal":
+            key = "response_recovery_roleless_last_anchor_state_v1"
+            state = raw_diagnostics.get(key)
+            latest_stream = raw_diagnostics.get("network_stream_id")
+            if (isinstance(state, str) and state in {
+                "unavailable", "matched", "normalization-mismatch", "compact-mismatch",
+                "unusable-anchors", "missing-first-anchor", "missing-last-anchor", "missing-both-anchors",
+            } and isinstance(latest_stream, str) and latest_stream
+                    and latest_stream == raw_diagnostics.get("network_unverified_stream_id")):
+                result[key] = state
         marker_source = raw_diagnostics.get("network_terminal_evidence_source")
         if isinstance(marker_source, str) and marker_source in {
             "sse-protocol-complete", "sse-done-marker",

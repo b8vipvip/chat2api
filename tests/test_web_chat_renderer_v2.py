@@ -73,6 +73,21 @@ renderer.renderMarkdown(host,
 const all = node => [node, ...node.children.flatMap(all)];
 const nodes = all(host);
 assert(!nodes.some(x => ["script", "iframe", "svg", "img", "object", "style"].includes(x.tag)));
+
+const literalFences = ["intro", ticks + "markdown", "literal code", ticks, "tail"].join("\n");
+for (const [head, label] of [[ticks+"\x60markdown","markdown"], ["Python\n\n"+ticks+"\x60", "Python"]]) {
+  const nestedFenceHost = new Element("root");
+  renderer.renderMarkdown(nestedFenceHost, head+"\n"+literalFences+"\n"+ticks+"\x60\n\nafter");
+  const [card, next] = nestedFenceHost.children;
+  assert.equal(nestedFenceHost.children.length,2);
+  assert.equal(card.children[0].children[0].textContent,label);
+  assert.equal(card.children[1].textContent,literalFences);
+  assert.equal(next.textContent,"after");
+}
+const fencedAttributeHost = new Element("root");
+renderer.renderMarkdown(fencedAttributeHost, ticks+"txt\n"+ticks+"not a closer\nbody\n"+ticks+"\x60  \n\nnext");
+assert.equal(fencedAttributeHost.children[0].children[1].textContent,ticks+"not a closer\nbody");
+assert.equal(fencedAttributeHost.children[1].textContent,"next");
 const pythonCodeHost = new Element("root");
 renderer.renderMarkdown(pythonCodeHost,"Python\n\n" + ticks + "code\nx = 1\n" + ticks);
 const pythonNodes = all(pythonCodeHost);

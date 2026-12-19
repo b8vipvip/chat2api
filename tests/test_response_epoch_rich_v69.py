@@ -184,11 +184,16 @@ def test_tool_argument_json_cannot_be_final_and_rich_markup_stays_grouped():
     assert 'const FILE_ANCHORS = "a[href],button[data-download-url]' in rich
     assert "recognizedFile(button)" in rich
     assert "let inline = \"\";" in rich
-    assert "inline += inlineMarkdown(child);" in rich
+    # Keep one inline run without dropping the code spans recognized by the
+    # capture serializer. Passing the collector does not make prose literal.
+    assert "inline += inlineMarkdown(child, literal);" in rich
+    assert "const markdown = blockMarkdown(node, 0, spans)" in rich
+    assert "text: normalizeCapturedMarkdown(clone)" in rich
     assert ".map(cell => inlineChildren(cell)" in rich
     # Exercise the real JS serializer and parser helpers (not only static tokens).
     result = subprocess.run(
-        ["node", "tests/rich_multimodal_handoff_v195.mjs"],
+        ["node", "--test", "tests/rich_multimodal_handoff_v195.mjs",
+         "tests/rich_response_code_editor_v296.mjs"],
         cwd=ROOT, capture_output=True, text=True, timeout=20,
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -294,3 +299,24 @@ def test_r06_diagnostic_delivery_cannot_become_a_pre_send_latency_gate():
     assert 'await diagnostic(active, "dispatch-stage"' not in helper
     assert 'reportDispatchStage(active, startedElapsed)' in helper
     assert 'reportDispatchStage(active, dispatchElapsedMs(active, completedAt))' in helper
+
+
+def test_roleless_anchor_observation_is_error_only_and_cannot_authorize_completion():
+    owner = read("chrome_extension/content_request_v6.js")
+    key = "response_recovery_roleless_last_anchor_state_v1"
+    assert owner.count(key) == 1
+    guard = owner.index("if (unverifiedNetworkFailureReady(active, Date.now(), upstreamStillWorking(),")
+    event_end = owner.index("        return;\n      }", guard)
+    event = owner[guard:event_end]
+    assert 'type: "chat.error"' in event
+    assert 'error_code: "network_stream_unverified_terminal"' in event
+    assert key + ": latestRolelessAnchorStateForFailure(active, current)" in event
+    assert 'type: "chat.completed"' not in event
+    lookup_start = owner.index("  function latestRolelessAnchorStateForFailure(")
+    lookup_end = owner.index("  function verifiedRolelessRichAbortCandidate(", lookup_start)
+    lookup = owner[lookup_start:lookup_end]
+    assert "evidence.streamId !== active.networkStreamResponseId" in lookup
+    assert "evidence.streamId !== active.networkUnverifiedStreamId" in lookup
+    assert "evidence.node !== current?.latest" in lookup
+    assert "!current.latest?.isConnected" in lookup
+    assert '&& rolelessAnchorState === "matched"' in owner
