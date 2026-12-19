@@ -21,14 +21,14 @@ logger = logging.getLogger("chat2api.worker_diagnostics")
 
 
 async _SECRET_JSON_RE = re.compile(
-    r"""(?i)(["'](?:authorization|proxy-authorization|x-worker-token|worker[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|totp[_-]?secret|cookie|set-cookie)["']\\s*:\\s*")[^"\\r\\n]*(")"""
+    r"""(?i)(["'](?:authorization|proxy-authorization|x-worker-token|worker[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|totp[_-]?secret|cookie|set-cookie)["']\s*:\s*")[^"\r\n]*(")"""
 )
 _SECRET_PLAIN_RE = re.compile(
-    r"(?i)(\\b(?:x-worker-token|worker[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|totp[_-]?secret)\\b\\s*[:=]\\s*)[^\\s,;&]+"
+    r"(?i)(\b(?:x-worker-token|worker[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|totp[_-]?secret)\b\s*[:=]\s*)[^\s,;&]+"
 )
-_AUTH_RE = re.compile(r"(?i)(\\b(?:authorization|proxy-authorization)\\s*:\\s*(?:bearer|basic)\\s+)[^\\s,;]+")
-_COOKIE_RE = re.compile(r"(?im)(\\b(?:cookie|set-cookie)\\s*:\\s*)[^\\r\\n]+")
-_QUERY_SECRET_RE = re.compile(r"(?i)([?&](?:access_token|refresh_token|token|api_key|signature|sig)=)[^&\\s]+")
+_AUTH_RE = re.compile(r"(?i)(\b(?:authorization|proxy-authorization)\s*:\s*(?:bearer|basic)\s+)[^\s,;]+")
+_COOKIE_RE = re.compile(r"(?im)(\b(?:cookie|set-cookie)\s*:\s*)[^\r\n]+")
+_QUERY_SECRET_RE = re.compile(r"(?i)([?&](?:access_token|refresh_token|token|api_key|signature|sig)=)[^&\s]+")
 _PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
     re.DOTALL,
@@ -39,11 +39,11 @@ def _redact_diagnostic_text(value: str) -> str:
     """Remove credentials and session material before logs leave the Worker/device."""
     text = str(value or "")
     text = _PRIVATE_KEY_RE.sub("[REDACTED PRIVATE KEY]", text)
-    text = _AUTH_RE.sub(r"\\1[REDACTED]", text)
-    text = _COOKIE_RE.sub(r"\\1[REDACTED]", text)
-    text = _SECRET_JSON_RE.sub(r"\\1[REDACTED]\\2", text)
-    text = _SECRET_PLAIN_RE.sub(r"\\1[REDACTED]", text)
-    text = _QUERY_SECRET_RE.sub(r"\\1[REDACTED]", text)
+    text = _AUTH_RE.sub(r"\1[REDACTED]", text)
+    text = _COOKIE_RE.sub(r"\1[REDACTED]", text)
+    text = _SECRET_JSON_RE.sub(r"\1[REDACTED]\2", text)
+    text = _SECRET_PLAIN_RE.sub(r"\1[REDACTED]", text)
+    text = _QUERY_SECRET_RE.sub(r"\1[REDACTED]", text)
     return text
 
 
