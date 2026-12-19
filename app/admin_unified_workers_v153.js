@@ -453,6 +453,7 @@
       const id=esc(group.linux.device_id);
       actions+='<button type="button" class="action good" data-device-add-worker="'+id+'"'+
         (workers.some(w=>!w.revoked_at)?"":' disabled title="请先完成 Linux 设备安装"')+'>增加 Worker</button>'+
+        '<button type="button" class="action" data-device-diagnostics="'+id+'">诊断日志</button>'+
         '<button type="button" class="action" data-device-upgrade="'+id+'">更新</button>';
     }else if(primary?.client_id){
       actions+='<button type="button" class="action" data-windows-device-update="'+esc(primary.client_id)+'">更新</button>';
@@ -699,6 +700,20 @@
     el("unifiedRefreshV160").addEventListener("click",()=>refresh().catch(e=>{el("unifiedDeviceSummaryV160").textContent=e.message;}));
     el("unifiedProxyV160").addEventListener("click",()=>el("proxyManagerV124")?.click());
     root.addEventListener("click",event=>{
+      const diagnostics=event.target.closest("[data-device-diagnostics]");
+      if(diagnostics){
+        event.preventDefault();
+        const id=String(diagnostics.dataset.deviceDiagnostics||"");
+        if(!id)return;
+        const original=diagnostics.textContent;diagnostics.disabled=true;diagnostics.textContent="生成中…";
+        fetch("/api/admin/linux-devices/"+encodeURIComponent(id)+"/diagnostics/logs",{credentials:"same-origin",cache:"no-store"}).then(async response=>{
+          if(!response.ok){let detail="";try{const payload=await response.json();detail=String(payload.detail||"");}catch(_){detail=await response.text();}throw new Error(detail||("HTTP "+response.status));}
+          const blob=await response.blob(),url=URL.createObjectURL(blob),a=document.createElement("a");
+          a.href=url;a.download="chat2api-device-"+id+"-diagnostics.zip";document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);
+          diagnostics.textContent="已下载";setTimeout(()=>{if(diagnostics.isConnected){diagnostics.disabled=false;diagnostics.textContent=original;}},1600);
+        }).catch(error=>{diagnostics.disabled=false;diagnostics.textContent=original;alert("设备诊断日志导出失败："+(error.message||error));});
+        return;
+      }
       const deletion=event.target.closest("[data-unified-delete-device]");
       if(deletion){
         event.preventDefault();
