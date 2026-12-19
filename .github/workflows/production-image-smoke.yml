@@ -195,7 +195,7 @@ jobs:
           assert "Runtime.evaluate" in pairer and "extension_pairing_code" in pairer
           assert "worker.heartbeat" in controller and "target_worker_id" in controller
           assert "provision_worker" in controller and "shared_proxy_via_primary_only" in controller
-          assert "AGENT_VERSION = \"0.3.12\"" in controller
+          assert "AGENT_VERSION = \"0.3.13\"" in controller
           assert "\"device_controller_revision\": 130" in controller
           assert "resource_diagnostic_cancel" in controller
           assert "resource_diagnostic_cancel" in resource_tool_control
