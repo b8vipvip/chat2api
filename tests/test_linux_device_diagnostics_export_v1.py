@@ -72,3 +72,7 @@ def test_diagnostic_export_redacts_credentials_before_archiving():
         assert secret not in cleaned
     assert "[REDACTED]" in cleaned
     assert "safe=1" in cleaned
+    patch = (ROOT / "app" / "linux_worker_diagnostics_patch.py").read_text(encoding="utf-8")
+    assert 'archive.writestr("server-extension-state.json", _redact_diagnostic_text(' in patch
+    assert 'archive.writestr("device-summary.json", _redact_diagnostic_text(' in patch
+    assert 'archive.writestr("pairing.log", _redact_diagnostic_text(' in patch
