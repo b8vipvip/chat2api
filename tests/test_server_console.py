@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
+from app.worker_text_model_management_v146_patch import install_worker_text_model_management_v146_patch
 
 
 def settings(tmp_path: Path) -> Settings:
@@ -43,6 +44,8 @@ def pair_extension(client: TestClient) -> tuple[str, str]:
             "metadata": {
                 "chatgpt_login_state": "ready",
                 "chatgpt_login_composer_ready": True,
+                "model_validation_state": "discovered",
+                "model_observed_choices": [{"id": "gpt-6-sol", "selectable": True}],
             },
         },
     )
@@ -99,9 +102,15 @@ def test_managed_api_key_lifecycle_secret_recovery_and_admin_boundary(tmp_path: 
 
 
 def test_request_record_is_attributed_to_managed_key_and_filterable(tmp_path: Path) -> None:
-    with TestClient(create_app(settings(tmp_path))) as client:
+    app = install_worker_text_model_management_v146_patch(create_app(settings(tmp_path)))
+    with TestClient(app) as client:
         key, api_token = create_managed_key(client, "Integration Test")
         client_id, extension_token = pair_extension(client)
+        configured = client.patch(
+            "/api/admin/text-model-minimum", headers=admin_headers(),
+            json={"model_id": "gpt-6-sol"},
+        )
+        assert configured.status_code == 200, configured.text
 
         with client.websocket_connect(f"/ws/extensions/{client_id}?token={extension_token}") as websocket:
             websocket.receive_json()

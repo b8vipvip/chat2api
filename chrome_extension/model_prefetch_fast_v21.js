@@ -14,6 +14,13 @@
 
   async function maybeFastPrefetch(message) {
     if (message?.type !== "chat.request") return null;
+    // Server-managed requests must not touch a picker even during Worker
+    // startup, before the model library has initialized.
+    const options = message.options || {};
+    if (requestedModel(message) === "default" || options.server_default_model ||
+        options.model_authority?.source === "server-model-management-default") {
+      return {skipped:true,reason:"server-default-no-ui"};
+    }
     // v148: the manually discovered picker authority must be the sole writer.
     // The legacy fast preselector opens a second menu before preflight and
     // can mutate/close the exact picker that v145 then needs to verify.
@@ -90,8 +97,8 @@
     // This wrapper is intentionally loaded before conversation_dispatch.js. During a
     // routed request, conversation_dispatch has already assigned state.currentTab,
     // so resolveTargetTab() below resolves to that exact routed tab without claiming
-    // another warm window. The canonical model router still performs passive proof
-    // afterwards; this step only tries to make that proof a zero-op.
+    // another warm window. This optimization is legacy-only: server-managed
+    // requests bypass the picker entirely.
     try {
       await maybeFastPrefetch(message);
     } catch (_) {

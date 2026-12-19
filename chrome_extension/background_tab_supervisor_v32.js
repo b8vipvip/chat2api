@@ -20,6 +20,9 @@
     reconcileInFlight: null,
     baseChatTabs: typeof globalThis.chatTabs === "function" ? globalThis.chatTabs : null,
     lastSnapshot: null,
+    recentCloseEvents: [],
+    closeHistoryLoaded: false,
+    closeEventSequence: 0,
   };
   globalThis[KEY] = state;
   const createManagedWindow = (options, reason) => typeof globalThis.chat2apiCreateWindowStaggered === "function"
@@ -74,6 +77,32 @@
     return FALLBACK_TARGET;
   }
 
+  function routeOwner(tabId, windowId = null) {
+    const router = globalThis.__CHAT2API_CONVERSATION_ROUTING_V1__;
+    const matches = item => item?.tab_id === tabId || item?.tabId === tabId
+      || (Number.isInteger(windowId) && (item?.window_id === windowId || item?.windowId === windowId));
+    for (const [requestId, request] of router?.activeRequests?.entries?.() || []) {
+      if (matches(request)) return { kind: "active-request", requestId: String(requestId) };
+    }
+    for (const route of Object.values(router?.routes || {})) {
+      if (matches(route)) return { kind: "route", requestId: route.inflight_request_id || null };
+    }
+    for (const [requestId, request] of globalThis.__CHAT2API_CONVERSATION_WORKERS_V24__?.requestRoutes?.entries?.() || []) {
+      if (matches(request)) return { kind: "request", requestId: String(requestId) };
+    }
+    return null;
+  }
+
+  function rememberClose(tabId, windowId, reason, outcome, owner = null) {
+    state.closeEventSequence += 1;
+    state.recentCloseEvents.push({
+      tab_id: tabId, window_id: Number.isInteger(windowId) ? windowId : null,
+      reason, outcome, owner_kind: owner?.kind || null,
+      request_id: owner?.requestId || null, at_ms: Date.now(),
+    });
+    if (state.recentCloseEvents.length > 64) state.recentCloseEvents.splice(0, state.recentCloseEvents.length - 64);
+  }
+
   async function ownership() {
     const stored = await chrome.storage.local.get({
       [INIT_TAB_KEY]: null,
@@ -119,6 +148,14 @@
         lastActive: Number(route?.last_active_at || 0),
         priority: 30,
       });
+    }
+
+    // A newly assigned request can temporarily have an activeRequests entry
+    // before its route object is persisted. Protect it independently.
+    for (const request of router?.activeRequests?.values?.() || []) {
+      if (Number.isInteger(request?.tab_id)) {
+        addOwned(workerTabs, request.tab_id, "request", { active: true, priority: 100, lastActive: Date.now() });
+      }
     }
 
     const warm = globalThis.__CHAT2API_CONVERSATION_WARM_POOL_V2__;
@@ -191,19 +228,49 @@
     globalThis.chatTabs = wrapped;
   }
 
-  async function removeTabs(tabIds) {
+  async function removeTabs(tabIds, reason) {
     const unique = [...new Set(tabIds.filter(Number.isInteger))];
-    if (!unique.length) return 0;
+    let closed = 0;
     for (const tabId of unique) {
-      try { await chrome.tabs.remove(tabId); } catch (_) {}
-      state.createdAt.delete(tabId);
+      const tab = await liveTab(tabId);
+      if (!tab) continue;
+      // Reconciliation's original snapshot can be stale by the time a prior
+      // close completes. Re-read ownership before *each* destructive action,
+      // then synchronously check the current route/active lease immediately
+      // before invoking Chrome. An acquired tab is no longer an orphan/spare.
+      const fresh = await ownership();
+      const route = routeOwner(tabId, tab.windowId);
+      const row = fresh.workerTabs.get(tabId);
+      const diagnostic = globalThis.__CHAT2API_NATIVE_PAGE_DIAG_TAB_IDS_V1__?.has?.(tabId);
+      const isSpare = ["reserve", "warm", "external-warm"].includes(row?.kind);
+      const skip = route || diagnostic || fresh.protectedTabs.has(tabId)
+        || (reason === "orphan-reclaim" ? Boolean(row) : !isSpare || row.active);
+      if (skip) {
+        rememberClose(tabId, tab.windowId, reason, "skipped-new-owner", route || row);
+        continue;
+      }
+      try {
+        await chrome.tabs.remove(tabId);
+        closed += 1;
+        state.createdAt.delete(tabId);
+        rememberClose(tabId, tab.windowId, reason, "closed", row);
+      } catch (_) {
+        rememberClose(tabId, tab.windowId, reason, "remove-failed", row);
+      }
     }
-    return unique.length;
+    return closed;
   }
 
   async function reconcileNow() {
     if (state.reconcileInFlight) return state.reconcileInFlight;
     state.reconcileInFlight = (async () => {
+      if (!state.closeHistoryLoaded) {
+        const saved = await chrome.storage.local.get({ chat2apiTabSupervisorV32: null }).catch(() => ({}));
+        const previous = saved?.chat2apiTabSupervisorV32?.recent_close_events;
+        if (Array.isArray(previous)) state.recentCloseEvents = previous.slice(-64);
+        state.closeHistoryLoaded = true;
+      }
+      const beforeCloseEvents = state.closeEventSequence;
       const init = await ensureInitializationTab();
       await patchChatTabs();
       const current = await ownership();
@@ -224,7 +291,7 @@
       }
 
       let closedOrphans = 0;
-      if (now - state.startedAt >= STARTUP_GRACE_MS) closedOrphans = await removeTabs(orphanIds);
+      if (now - state.startedAt >= STARTUP_GRACE_MS) closedOrphans = await removeTabs(orphanIds, "orphan-reclaim");
 
       const target = await targetLimit();
       const surviving = [...current.workerTabs.values()].filter(row => liveIds.has(row.tab_id));
@@ -238,9 +305,9 @@
       let closedOverflow = 0;
       if (excess > 0) {
         const candidates = spareSurviving
-          .filter(row => !row.active && row.tab_id !== current.loginTabId && row.tab_id !== init.id)
+          .filter(row => !row.active && !current.protectedTabs.has(row.tab_id) && row.tab_id !== init.id)
           .sort((a, b) => a.priority - b.priority || Number(a.last_active_at || 0) - Number(b.last_active_at || 0));
-        closedOverflow = await removeTabs(candidates.slice(0, excess).map(row => row.tab_id));
+        closedOverflow = await removeTabs(candidates.slice(0, excess).map(row => row.tab_id), "spare-overflow");
       }
 
       const snapshot = {
@@ -257,11 +324,12 @@
         protected_interactive_tabs: [...current.protectedTabs].filter(tabId => tabId !== init.id && tabId !== current.loginTabId && !current.workerTabs.has(tabId)).length,
         orphan_tabs_closed: closedOrphans,
         overflow_tabs_closed: closedOverflow,
+        recent_close_events: state.recentCloseEvents.slice(),
         checked_at_ms: Date.now(),
       };
       state.lastSnapshot = snapshot;
       await chrome.storage.local.set({ chat2apiTabSupervisorV32: snapshot }).catch(() => {});
-      if ((closedOrphans || closedOverflow) && typeof sendExtensionStatus === "function" && typeof socketReady === "function" && socketReady()) {
+      if (state.closeEventSequence !== beforeCloseEvents && typeof sendExtensionStatus === "function" && typeof socketReady === "function" && socketReady()) {
         setTimeout(() => sendExtensionStatus(false).catch(() => {}), 350);
       }
       return snapshot;

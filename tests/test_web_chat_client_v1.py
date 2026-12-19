@@ -541,8 +541,10 @@ def test_web_chat_returns_assistant_fallback_when_all_workers_are_offline(tmp_pa
         "web_chat_enabled": True,
         "api_key_id": shared["key_id"],
     })
+    # A real configured default is required before exercising Worker admission.
     app.state.worker_text_model_management_v146_snapshot = lambda: {
-        "data": [], "disabled": [], "legacy_minimum_model": "gpt-5.6-sol",
+        "data": [{"id": "gpt-5.6-sol", "enabled": True, "custom": False}],
+        "disabled": [], "default_model": "gpt-5.6-sol",
     }
     origin = {"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"}
     request_id = "req_worker_unavailable_12345678"
@@ -600,8 +602,9 @@ def test_web_chat_returns_assistant_fallback_when_all_workers_are_offline(tmp_pa
         assert row["diagnostics"]["web_chat_fallback_kind"] == "worker_unavailable"
 
 
+@pytest.mark.parametrize("busy_source", ["broker", "registry"])
 def test_web_chat_skips_busy_worker_when_another_worker_is_idle(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, busy_source: str,
 ) -> None:
     from app.broker import RequestState
 
@@ -616,14 +619,19 @@ def test_web_chat_skips_busy_worker_when_another_worker_is_idle(
         "web_chat_enabled": True,
         "api_key_id": shared["key_id"],
     })
+    # A real configured default is required before exercising Worker admission.
     app.state.worker_text_model_management_v146_snapshot = lambda: {
-        "data": [], "disabled": [], "legacy_minimum_model": "gpt-5.6-sol",
+        "data": [{"id": "gpt-5.6-sol", "enabled": True, "custom": False}],
+        "disabled": [], "default_model": "gpt-5.6-sol",
     }
     selected: list[str] = []
     app.state.registry.online_client_ids = lambda: ["busy-worker", "idle-worker"]
     app.state.registry.chatgpt_routing_ready = lambda client_id: True
     app.state.registry.rate_limit_remaining_seconds = lambda client_id: 0.0
-    app.state.broker.client_requests["busy-worker"] = "req_already_running_12345678"
+    if busy_source == "broker":
+        app.state.broker.client_requests["busy-worker"] = "req_already_running_12345678"
+    else:
+        app.state.registry.busy_clients = {"busy-worker"}
 
     async def reserve(request_id: str, client_id: str):
         selected.append(client_id)
@@ -684,8 +692,10 @@ def test_web_chat_busy_worker_falls_back_and_does_not_pin_user_to_worker(
         "web_chat_enabled": True,
         "api_key_id": shared["key_id"],
     })
+    # A real configured default is required before exercising Worker admission.
     app.state.worker_text_model_management_v146_snapshot = lambda: {
-        "data": [], "disabled": [], "legacy_minimum_model": "gpt-5.6-sol",
+        "data": [{"id": "gpt-5.6-sol", "enabled": True, "custom": False}],
+        "disabled": [], "default_model": "gpt-5.6-sol",
     }
     observed_routes: list[tuple[str | None, str | None]] = []
 

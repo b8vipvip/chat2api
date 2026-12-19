@@ -36,15 +36,16 @@ def test_manifest_loads_canonical_model_and_multimodal_controllers() -> None:
     assert not any("dictation" in name for name in scripts)
 
 
-def test_request_router_preflights_then_selects_worker_validated_model() -> None:
+def test_request_router_preflights_then_uses_server_default_without_ui() -> None:
     source = (EXTENSION / "model_routing_v2.js").read_text(encoding="utf-8")
     assert "chat2api.request.preflight" in source
     assert "content_request_v5.js" in source
-    assert "__CHAT2API_MODEL_SWITCH_V149__" in source
-    assert "authority.safeSelect(tabId, model)" in source
-    assert "chat2api.reasoning.prepare.v7" in source
-    assert "validatedLibrary" in source
-    assert "resolveRequestedModel" in source
+    assert "server-default-no-ui" in source
+    assert "authority.safeSelect(tabId, model)" not in source
+    assert "chat2api.reasoning.prepare.v7" not in source
+    assert "safeConfirmBeforeRequest" not in source
+    assert "selectValidatedModel" not in source
+    assert "resolveRequestedModel" not in source
     assert 'model: "chatgpt-web"' in source
     assert 'type: "chat.diagnostics"' in source
     assert "chat2api.attach.prepare.v4" in source
@@ -52,10 +53,10 @@ def test_request_router_preflights_then_selects_worker_validated_model() -> None
     assert "TEXT_MODELS" not in source
     handler = source[source.index("handleServerMessage = async function handleDynamicModelRouting"):]
     preflight_at = handler.index("preflightRequest(tab.id, message)")
-    model_at = handler.index("selectValidatedModel(tab.id, requestedModel)")
-    reasoning_at = handler.index("prepareReasoning(tab.id, requestedReasoning)")
     attachments_at = handler.index("prepareAttachments(tab.id, message.attachments || [])")
-    assert preflight_at < model_at < reasoning_at < attachments_at
+    assert preflight_at < attachments_at
+    assert "selectValidatedModel" not in handler
+    assert "prepareReasoning" not in handler
 
 
 def test_model_validation_selects_and_verifies_live_picker_choices() -> None:
@@ -168,8 +169,15 @@ def test_api_default_text_model_is_canonical_and_dynamic_router_has_no_static_al
     assert 'model: str = "gpt-5.6-sol"' in source
     assert 'reasoning_effort: str | None' in source
     router = (EXTENSION / "model_routing_v2.js").read_text(encoding="utf-8")
-    assert '"page-default-no-ui"' in router
-    assert 'requestedModel = defaultModelRequested ? "default"' in router
+    assert '"server-default-no-ui"' in router
     assert "Unsupported text model" not in router
-    assert "Requested model was not discovered on this Worker" in router
+    assert "selectValidatedModel" not in router
+    assert "safeConfirmBeforeRequest" not in router
+    # Discovery/status can read cached administrator-synchronized choices.
+    # The request execution handler must not consult them or preselect a model.
+    handler = router[router.index("handleServerMessage = async function handleDynamicModelRouting"):]
     assert "validatedLibrary" in router
+    assert "validatedLibrary" not in handler
+    assert "model_authority" in handler
+    assert 'model_selection_strategy: "server-default-no-ui"' in handler
+    assert "model_selection_validated: false" in handler

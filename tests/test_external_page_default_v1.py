@@ -100,12 +100,13 @@ def test_server_selected_default_fallback_is_the_model_sent_to_the_browser_worke
 
     root = Path(__file__).resolve().parents[1]
     main = (root / "app" / "main.py").read_text(encoding="utf-8")
-    sender = (root / "app" / "v13_patch.py").read_text(encoding="utf-8")
-    assert 'dispatch_options["_chat2api_server_routing_model"] = effective_model' in main
-    assert '"model": effective_model' in main
-    assert 'routing_model = _server_routing_model(target, options)' in sender
-    assert 'options["model"] = routing_model' in sender
-    assert 'free_route(client_id, routing_model)' in sender
+    responses = (root / "app" / "responses_v108_patch.py").read_text(encoding="utf-8")
+    assert '"model": "default"' in main
+    assert '"server_default_model": effective_model' in main
+    assert '"_chat2api_server_routing_model": "default"' in main
+    assert 'model_transport_id(effective_model) or effective_model' in main
+    assert '"model": "default"' in responses
+    assert 'model_transport_id(effective_model) or effective_model' in responses
 
 
 

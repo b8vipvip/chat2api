@@ -193,6 +193,14 @@ def test_mode1_abort_tail_diagnostic_reaches_admin_archive_without_final_reply(t
     from concurrent.futures import ThreadPoolExecutor
 
     app = _app(tmp_path)
+    # The new server-authoritative model router intentionally refuses to
+    # dispatch the API alias "default" unless an enabled discovered default
+    # exists. Give this archive-focused integration test a deterministic
+    # server model catalog so it exercises the intended Worker/Broker path.
+    app.state.worker_text_model_management_v146_snapshot = lambda: {
+        "default_model": "gpt-5.5-mini",
+        "data": [{"id": "gpt-5.5-mini", "enabled": True, "custom": False}],
+    }
     monkeypatch.setattr(main_module, "same_origin_admin_request", lambda _request: True)
 
     async def resolve_principal(_request, requested_user_key_id=None):

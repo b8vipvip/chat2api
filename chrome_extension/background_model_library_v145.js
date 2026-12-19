@@ -364,11 +364,11 @@
     return state.discoveryRunning;
   }
 
-  function scheduleObservedSync(trigger, delayMs = 1400) {
-    setTimeout(() => {
-      syncObservedChoices(trigger).catch(error =>
-        console.warn("chat2api automatic ChatGPT model catalog sync", error));
-    }, Math.max(0, delayMs));
+  function scheduleObservedSync(_trigger, _delayMs = 1400) {
+    // Model picker reads are now an explicit administrator task only.
+    // Worker startup, tab navigation/activation and periodic alarms must not
+    // inspect ChatGPT's model menu during ordinary request execution.
+    return Promise.resolve({ok:true, skipped:true, reason:"admin-model-sync-only"});
   }
 
   function schedule(trigger, delayMs = 700) {
@@ -391,10 +391,8 @@
       validation_revision: REVISION,
     };
   };
-  sendExtensionStatus = async function sendValidatedExtensionStatusV145(forceModelDiscovery = false) {
-    const result = await publishStatus(false);
-    void syncObservedChoices(forceModelDiscovery ? "forced-worker-status" : "worker-status");
-    return result;
+  sendExtensionStatus = async function sendValidatedExtensionStatusV145(_forceModelDiscovery = false) {
+    return publishStatus(false);
   };
 
   state.validateNow = validateNow;
@@ -402,11 +400,10 @@
   state.syncObservedChoices = syncObservedChoices;
   state.validationFresh = validationFresh;
 
-  // Read-only picker discovery keeps the visible Web Chat catalog aligned with
-  // the connected ChatGPT account. It never selects or switches a model.
-  const publishAndSync = trigger => {
+  // Automatic lifecycle hooks are status-only. Picker discovery is performed
+  // only after an administrator explicitly starts a model synchronization task.
+  const publishAndSync = _trigger => {
     publishStatus(false).catch(() => {});
-    scheduleObservedSync(trigger);
   };
 
   const MODEL_CATALOG_REFRESH_ALARM = "chat2api-model-catalog-refresh-v145";

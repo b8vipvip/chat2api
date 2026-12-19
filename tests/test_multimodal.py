@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
+from app.worker_text_model_management_v146_patch import install_worker_text_model_management_v146_patch
 from app.attachment_download_v82_patch import install_attachment_download_v82_patch
 from PIL import Image
 
@@ -41,7 +42,7 @@ def admin_headers() -> dict[str, str]:
     return {"Authorization": "Bearer master-key"}
 
 
-def pair(client: TestClient) -> tuple[str, str]:
+def pair(client: TestClient, *, configure_default: bool = False) -> tuple[str, str]:
     response = client.post(
         "/api/extensions/register",
         headers={"X-Pairing-Code": "pair-code"},
@@ -60,6 +61,14 @@ def pair(client: TestClient) -> tuple[str, str]:
             "chatgpt_login_composer_ready": True,
         }
     )
+    if configure_default:
+        item.metadata.update({
+            "model_validation_state": "discovered",
+            "model_observed_choices": [{"id": "gpt-6-sol", "selectable": True}],
+        })
+        configured = client.patch("/api/admin/text-model-minimum", headers=admin_headers(),
+                                  json={"model_id": "gpt-6-sol"})
+        assert configured.status_code == 200, configured.text
     return client_id, body["token"]
 
 
@@ -79,11 +88,11 @@ def upload(client: TestClient, name: str, mime: str, payload: bytes, purpose: st
 
 
 def test_file_upload_is_forwarded_to_chat_and_downloadable_by_extension(tmp_path: Path) -> None:
-    app = create_app(settings(tmp_path))
+    app = install_worker_text_model_management_v146_patch(create_app(settings(tmp_path)))
     install_attachment_download_v82_patch(app)
     with TestClient(app) as client:
         image = upload(client, "vision.png", "image/png", b"fake-png-payload", "vision")
-        client_id, token = pair(client)
+        client_id, token = pair(client, configure_default=True)
 
         unrelated = upload(client, "other.png", "image/png", b"other-payload", "vision")
 
@@ -105,6 +114,9 @@ def test_file_upload_is_forwarded_to_chat_and_downloadable_by_extension(tmp_path
             with ThreadPoolExecutor(max_workers=1) as pool:
                 future = pool.submit(request)
                 message = websocket.receive_json()
+                assert message["options"]["model"] == "default"
+                assert message["options"]["server_default_model"] == "gpt-6-sol"
+                assert message["options"]["model_authority"]["transport_model"] == "gpt-6-sol-wm"
                 assert message["type"] == "chat.request"
                 assert message["attachments"][0]["file_id"] == image["id"]
                 assert message["attachments"][0]["mime_type"] == "image/png"
@@ -215,8 +227,8 @@ def test_worker_attachment_grant_requires_a_live_nonterminal_broker_lease(tmp_pa
 
 
 def test_inline_data_url_image_is_materialized_as_attachment(tmp_path: Path) -> None:
-    with TestClient(create_app(settings(tmp_path))) as client:
-        client_id, token = pair(client)
+    with TestClient(install_worker_text_model_management_v146_patch(create_app(settings(tmp_path)))) as client:
+        client_id, token = pair(client, configure_default=True)
         data_url = "data:image/png;base64," + base64.b64encode(_png_bytes()).decode("ascii")
         with client.websocket_connect(f"/ws/extensions/{client_id}?token={token}") as websocket:
             websocket.receive_json()
@@ -242,6 +254,9 @@ def test_inline_data_url_image_is_materialized_as_attachment(tmp_path: Path) -> 
             with ThreadPoolExecutor(max_workers=1) as pool:
                 future = pool.submit(request)
                 message = websocket.receive_json()
+                assert message["options"]["model"] == "default"
+                assert message["options"]["server_default_model"] == "gpt-6-sol"
+                assert message["options"]["model_authority"]["transport_model"] == "gpt-6-sol-wm"
                 assert len(message["attachments"]) == 1
                 assert message["attachments"][0]["file_id"].startswith("file_")
                 websocket.send_json({"type": "chat.completed", "request_id": message["request_id"], "text": "ok"})
@@ -374,7 +389,7 @@ def test_admin_request_media_rejects_file_owned_by_another_api_key(tmp_path: Pat
 
 
 def test_master_api_can_attach_another_key_owned_file_with_request_scoped_worker_grant(tmp_path: Path) -> None:
-    app = create_app(settings(tmp_path))
+    app = install_worker_text_model_management_v146_patch(create_app(settings(tmp_path)))
     install_attachment_download_v82_patch(app)
 
     async def seed_managed_file():
@@ -391,7 +406,7 @@ def test_master_api_can_attach_another_key_owned_file_with_request_scoped_worker
     item = asyncio.run(seed_managed_file())
 
     with TestClient(app) as client:
-        client_id, token = pair(client)
+        client_id, token = pair(client, configure_default=True)
         with client.websocket_connect(f"/ws/extensions/{client_id}?token={token}") as websocket:
             websocket.receive_json()
 
@@ -410,6 +425,9 @@ def test_master_api_can_attach_another_key_owned_file_with_request_scoped_worker
             with ThreadPoolExecutor(max_workers=1) as pool:
                 future = pool.submit(request)
                 message = websocket.receive_json()
+                assert message["options"]["model"] == "default"
+                assert message["options"]["server_default_model"] == "gpt-6-sol"
+                assert message["options"]["model_authority"]["transport_model"] == "gpt-6-sol-wm"
                 assert message["type"] == "chat.request"
                 assert message["attachments"][0]["file_id"] == item.file_id
                 assert message["attachments"][0]["request_id"] == message["request_id"]
@@ -437,9 +455,9 @@ def test_master_api_can_attach_another_key_owned_file_with_request_scoped_worker
 
 
 def test_image_url_file_id_is_forwarded_as_a_scoped_attachment(tmp_path: Path) -> None:
-    with TestClient(create_app(settings(tmp_path))) as client:
+    with TestClient(install_worker_text_model_management_v146_patch(create_app(settings(tmp_path)))) as client:
         image = upload(client, "web-chat-image.png", "image/png", _png_bytes(), "vision")
-        client_id, token = pair(client)
+        client_id, token = pair(client, configure_default=True)
         with client.websocket_connect(f"/ws/extensions/{client_id}?token={token}") as websocket:
             websocket.receive_json()
 
@@ -465,6 +483,9 @@ def test_image_url_file_id_is_forwarded_as_a_scoped_attachment(tmp_path: Path) -
             with ThreadPoolExecutor(max_workers=1) as pool:
                 future = pool.submit(request)
                 message = websocket.receive_json()
+                assert message["options"]["model"] == "default"
+                assert message["options"]["server_default_model"] == "gpt-6-sol"
+                assert message["options"]["model_authority"]["transport_model"] == "gpt-6-sol-wm"
                 assert message["type"] == "chat.request"
                 assert message["attachments"][0]["file_id"] == image["id"]
                 assert message["attachments"][0]["mime_type"] == "image/png"

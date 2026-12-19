@@ -43,15 +43,21 @@ def test_free_account_detector_is_passive_and_loaded() -> None:
     assert entry.index('"background_account_v20.js"') < entry.index('"background_model_library_v145.js"')
 
 
-def test_browser_router_uses_fresh_worker_validated_model_library_for_all_accounts() -> None:
+def test_browser_router_preserves_server_default_for_all_accounts() -> None:
     source = (EXTENSION / "model_routing_v2.js").read_text(encoding="utf-8")
     assert "LIBRARY_REVISION = 145" in source
     assert "validatedLibrary" in source
-    assert "resolveRequestedModel" in source
-    assert "__CHAT2API_MODEL_SWITCH_V149__" in source
-    assert "authority.safeSelect(tabId, model)" in source
-    assert "Worker has no manually discovered text models" in source
-    assert "Requested model was not discovered on this Worker" in source
+    # The library remains available for administrator synchronization, but
+    # real requests must not inspect eligibility or select a model in the UI.
+    handler = source[source.index("handleServerMessage = async function handleDynamicModelRouting"):]
+    assert "resolveRequestedModel" not in handler
+    assert "__CHAT2API_MODEL_SWITCH_V149__" not in handler
+    assert "safeSelect" not in handler
+    assert "chat2apiDetectAccountProfileV20" not in handler
+    assert "model_authority" in handler
+    assert 'model_selection_strategy: "server-default-no-ui"' in handler
+    assert "model_selection_validated: false" in handler
+    assert "effective_model: null" in handler
     assert 'const TEXT_MODELS = ["gpt-5.6-sol", "gpt-5.5"]' not in source
     assert 'const MINI_MODEL = "gpt-5.5-mini"' not in source
     assert "free-account-default-mini-no-ui-selection" not in source

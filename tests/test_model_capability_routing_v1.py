@@ -109,12 +109,23 @@ def test_unknown_linux_worker_with_structured_gpt55_catalog_routes_mini_vision()
 
 
 
-def test_web_chat_default_ignores_explicit_worker_and_api_key_affinity() -> None:
+def test_web_chat_default_ignores_explicit_worker_and_api_key_affinity(monkeypatch) -> None:
     app, registry = _app({
         "ext_windows": ("paid", ["gpt-5.6-sol"]),
         "ext_linux": ("paid", ["gpt-5.6-sol"]),
     })
     registry.api_key_routes["key_test"] = "ext_linux"
+    # Idle workers form an unbiased pool, so either healthy worker may win.
+    # Control only the final random choice and assert the entire eligible pool,
+    # rather than treating a legitimate random selection as a routing bug.
+    selections: list[tuple[str, ...]] = []
+
+    def choose(values):
+        candidates = tuple(values)
+        selections.append(candidates)
+        return candidates[0]
+
+    monkeypatch.setattr("app.model_capability_routing_patch.secrets.choice", choose)
     with TestClient(app) as client:
         response = client.post("/api/user/chat/completions", json={
             "model": "default", "client_id": "ext_linux",
@@ -122,7 +133,9 @@ def test_web_chat_default_ignores_explicit_worker_and_api_key_affinity() -> None
         })
     assert response.status_code == 200, response.text
     assert response.json()["client_id"] == "ext_windows"
+    assert selections == [("ext_windows", "ext_linux")]
     assert registry.api_key_routes["key_test"] == "ext_linux"
+    assert registry.remembered == []
 
 
 def test_web_chat_concrete_model_ignores_api_key_worker_affinity(monkeypatch) -> None:

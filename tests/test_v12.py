@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
+from app.worker_text_model_management_v146_patch import install_worker_text_model_management_v146_patch
 from app.voice_patch import install_voice_patch
 from app.v7_patch import install_v7_patch
 from app.v8_patch import install_v8_patch
@@ -34,7 +35,7 @@ def headers(token: str = "master-key") -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def app_v12(tmp_path: Path):
+def app_v12(tmp_path: Path, *, managed_default: bool = False):
     app = create_app(settings(tmp_path))
     install_voice_patch(app)
     install_v7_patch(app)
@@ -43,6 +44,8 @@ def app_v12(tmp_path: Path):
     install_v10_patch(app)
     install_v11_patch(app)
     install_v12_patch(app)
+    if managed_default:
+        install_worker_text_model_management_v146_patch(app)
     return app
 
 
@@ -50,10 +53,14 @@ def pair_extension(client: TestClient) -> tuple[str, str]:
     response = client.post(
         "/api/extensions/register",
         headers={"X-Pairing-Code": "pair-code"},
-        json={"name": "Chrome", "version": "0.7.0", "metadata": {"chatgpt_login_state": "ready", "chatgpt_login_composer_ready": True}},
+        json={"name": "Chrome", "version": "0.7.0", "metadata": {"chatgpt_login_state": "ready", "chatgpt_login_composer_ready": True, "model_validation_state": "discovered",
+              "model_observed_choices": [{"id": "gpt-6-sol", "selectable": True}]}},
     )
     assert response.status_code == 200
     body = response.json()
+    configured = client.patch("/api/admin/text-model-minimum", headers=headers(),
+                              json={"model_id": "gpt-6-sol"})
+    assert configured.status_code == 200, configured.text
     return body["client_id"], body["token"]
 
 
@@ -83,7 +90,7 @@ def test_v12_version_capabilities_and_console_script(tmp_path: Path) -> None:
 
 
 def test_chat_request_sends_non_secret_stable_master_key_identity(tmp_path: Path) -> None:
-    with TestClient(app_v12(tmp_path)) as client:
+    with TestClient(app_v12(tmp_path, managed_default=True)) as client:
         client_id, extension_token = pair_extension(client)
         with client.websocket_connect(f"/ws/extensions/{client_id}?token={extension_token}") as websocket:
             websocket.receive_json()
@@ -98,16 +105,20 @@ def test_chat_request_sends_non_secret_stable_master_key_identity(tmp_path: Path
             with ThreadPoolExecutor(max_workers=1) as pool:
                 future = pool.submit(request)
                 message = websocket.receive_json()
+                complete_chat(websocket, message["request_id"])
+                assert message["options"]["model"] == "default"
+                assert message["options"]["server_requested_model"] == "default"
+                assert message["options"]["server_default_model"] == "gpt-6-sol"
+                assert message["options"]["model_authority"]["transport_model"] == "gpt-6-sol-wm"
                 assert message["type"] == "chat.request"
                 assert message["routing"] == {"api_key_id": "master", "api_key_kind": "master"}
                 assert "master-key" not in json.dumps(message)
-                complete_chat(websocket, message["request_id"])
                 response = future.result(timeout=5)
         assert response.status_code == 200
 
 
 def test_managed_key_request_routes_by_key_id_not_secret(tmp_path: Path) -> None:
-    with TestClient(app_v12(tmp_path)) as client:
+    with TestClient(app_v12(tmp_path, managed_default=True)) as client:
         created = client.post(
             "/api/admin/keys",
             headers=headers(),
@@ -130,10 +141,14 @@ def test_managed_key_request_routes_by_key_id_not_secret(tmp_path: Path) -> None
             with ThreadPoolExecutor(max_workers=1) as pool:
                 future = pool.submit(request)
                 message = websocket.receive_json()
+                complete_chat(websocket, message["request_id"])
+                assert message["options"]["model"] == "default"
+                assert message["options"]["server_requested_model"] == "default"
+                assert message["options"]["server_default_model"] == "gpt-6-sol"
+                assert message["options"]["model_authority"]["transport_model"] == "gpt-6-sol-wm"
                 assert message["routing"]["api_key_id"] == key_id
                 assert message["routing"]["api_key_kind"] == "managed"
                 assert token not in json.dumps(message)
-                complete_chat(websocket, message["request_id"])
                 response = future.result(timeout=5)
         assert response.status_code == 200
 
