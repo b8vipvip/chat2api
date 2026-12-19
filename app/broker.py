@@ -485,6 +485,8 @@ def _merge_network_stream_abort_evidence(target: dict[str, Any], update: dict[st
     key = "network_stream_abort_evidence_v1"
     marker_key = "network_stream_parser_post_marker_state"
     update.pop(key, None)  # Only the Broker creates this record.
+    # No flat field: an older stream must not change the accepted interval.
+    gap = update.pop("network_stream_marker_to_native_abort_bucket_v1", None)
     stream_id = update.get("network_stream_id")
     evidence = target.get(key)
     current_id = evidence.get("stream_id") if isinstance(evidence, dict) else None
@@ -511,6 +513,11 @@ def _merge_network_stream_abort_evidence(target: dict[str, Any], update: dict[st
             } else None,
             "marker_seen": marker_seen if type(marker_seen) is bool else None,
         }
+        if (marker_seen is True and order == "marker-observed-before-abort"
+                and isinstance(gap, str) and gap in {
+                    "lt-50ms", "50-249ms", "250-999ms", "1-4s", "5s-or-more",
+                }):
+            target[key]["marker_to_native_abort_bucket_v1"] = gap
     # Keep the legacy flat field aligned with the flat stream ID.
     evidence = target.get(key)
     if "network_stream_id" in update and (

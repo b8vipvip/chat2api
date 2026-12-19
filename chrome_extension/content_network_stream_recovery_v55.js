@@ -193,6 +193,12 @@
           ["no-native-abort","no-marker-observed","marker-observed-after-abort",
             "marker-observed-before-abort"].includes(detail.terminal_marker_abort_order)
             ? detail.terminal_marker_abort_order : null,
+        ...(currentStream && phase === "error" && detail.completion_hint === true &&
+          detail.terminal_marker_abort_order === "marker-observed-before-abort" &&
+          ["lt-50ms","50-249ms","250-999ms","1-4s","5s-or-more"]
+            .includes(detail.marker_to_native_abort_bucket_v1) ? {
+          network_stream_marker_to_native_abort_bucket_v1: detail.marker_to_native_abort_bucket_v1,
+        } : {}),
         // Stale responses must not set or clear the current stream's hint.
         ...(currentStream && /^(?:response|error)$/.test(phase) ? {
           network_stream_parser_post_marker_state: phase === "error" &&

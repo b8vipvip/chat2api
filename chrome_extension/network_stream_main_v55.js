@@ -503,6 +503,7 @@
           ? "no-native-abort" : markerSawAbortedSignal === null
             ? "no-marker-observed" : markerSawAbortedSignal
               ? "marker-observed-after-abort" : "marker-observed-before-abort",
+        marker_to_native_abort_bucket_v1: markerToNativeAbortBucket(),
         clone_last_chunk_age_ms: lastChunkAt ? Date.now() - lastChunkAt : null,
         clone_reader_failure_kind: signal?.aborted || nativeSignalAbortAt
           ? "page-fetch-signal-aborted" : "clone-reader-without-native-abort",
@@ -517,6 +518,20 @@
     const signalInitiallyAborted = signal?.aborted === true;
     let nativeSignalAbortAt = signalInitiallyAborted ? observerStartedAt : 0;
     let markerSawAbortedSignal = null;
+    let markerMonotonic = null, abortMonotonic = null;
+    const monotonicNow=()=>{
+      const now=globalThis.performance?.now?.();
+      return Number.isFinite(now) ? now : null;
+    };
+    // This is a content-free interval between two observations, never
+    // transport finality or identification of the caller that aborted.
+    const markerToNativeAbortBucket=()=>{
+      if (markerSawAbortedSignal !== false || markerMonotonic === null ||
+          abortMonotonic === null || abortMonotonic < markerMonotonic) return null;
+      const gap=abortMonotonic-markerMonotonic;
+      return gap<50 ? "lt-50ms" : gap<250 ? "50-249ms" : gap<1000 ? "250-999ms"
+        : gap<5000 ? "1-4s" : "5s-or-more";
+    };
     let pagehideAt=0, pagehidePersisted=false, visibilityHiddenAt=0;
     // Never send AbortSignal.reason itself: it can include arbitrary page
     // contents. Only allow well-known exception kinds, with an explicit
@@ -541,6 +556,7 @@
     let abortReasonKind=signalInitiallyAborted ? abortReason() : "not-aborted";
     const onNativeAbort=()=>{
       nativeSignalAbortAt ||= Date.now();
+      abortMonotonic ??= monotonicNow();
       abortVisibility=pageVisibility();
       abortReasonKind=abortReason();
     };
@@ -580,6 +596,7 @@
     const decoder = decoderFactory();
     const parser = streamParser(streamId, () => {
       markerSawAbortedSignal = Boolean(nativeSignalAbortAt || signal?.aborted);
+      markerMonotonic = monotonicNow();
     });
     let chunks = 0;
     let bytes = 0;
