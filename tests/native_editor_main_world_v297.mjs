@@ -48,6 +48,26 @@ assert.equal(value.source,"codemirror-state-v297");
 assert.equal(value.text,docValue);
 assert.equal(value.length,docValue.length);
 assert.equal(executions,1);
+// Mode 1 Web Chat forwards its canonical hyphenated request ID verbatim.
+const webChatId="req_02345678-91ab-4cde-8f01-23456789abcd";
+const webChat=await call({...request,request_id:webChatId});
+assert.equal(webChat.ok,true,"the signed-in Web Chat ID must reach the same editor probe");
+assert.equal(webChat.text,docValue);
+assert.equal(executions,2);
+for(const [msg,sender] of [
+  [{...request,request_id:webChatId,probe:"invalid"},trusted],
+  [{...request,request_id:webChatId.slice(0,-1)},trusted],
+  [{...request,request_id:webChatId.replace("-4cde","4cde-")},trusted],
+  [{...request,request_id:webChatId.toUpperCase()},trusted],
+  [{...request,request_id:webChatId},{...trusted,frameId:1}],
+  [{...request,request_id:webChatId},{...trusted,tab:{id:42,url:"http://chatgpt.com/"}}],
+  [{...request,request_id:webChatId},{...trusted,tab:{id:42,url:"https://chatgpt.com.example.test/"}}],
+]){
+  const result=await call(msg,sender);
+  assert.equal(result.ok,false);
+  assert.equal(result.reason,"untrusted-request-origin");
+}
+assert.equal(executions,2,"rejected requests must never invoke MAIN-world scripting");
 // Regression: the 2026-11-08 real request had editor-document-size because
 // the exact .cm-content.cmView.view attachment was not always populated.
 editorAttachment="scroller";

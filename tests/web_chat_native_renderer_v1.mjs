@@ -14,6 +14,13 @@ class FakeElement {
       remove:name=>{this.className=String(this.className||"").split(/\s+/).filter(item=>item&&item!==name).join(" ");},
     };
   }
+  get textContent() {
+    return String(this._textContent || "") + this.childNodes.map(child=>String(child?.textContent || "")).join("");
+  }
+  set textContent(value) {
+    this.childNodes=[];
+    this._textContent=String(value);
+  }
   appendChild(node) { if(node && typeof node==="object"){node.remove?.();node.parentElement=this;} this.childNodes.push(node); return node; }
   append(...nodes) { for(const node of nodes)this.appendChild(node); }
   remove() { if(this.parentElement){const parent=this.parentElement;parent.childNodes=parent.childNodes.filter(child=>child!==this);this.parentElement=null;} }
@@ -81,6 +88,22 @@ const window = {
 vm.runInNewContext(source, {window, URL, document});
 const renderer = window.Chat2APINativeRendererV1;
 assert(renderer && renderer.validateSnapshot);
+{
+  const host = new FakeElement("div");
+  const preview = {version:1, revision:1, finality:"live-provisional", assets:[], files:[],
+    root:{tag:"div", children:[{tag:"p", text:"Synthetic partial reply"}]}};
+  assert.equal(renderer.renderNativeSnapshot(host,preview),true);
+  assert.match(host.querySelector(".native-delivery-state").textContent,/最终校验中/);
+  assert.equal(renderer.renderNativeSnapshot(host,preview,[],null,{interruptedPreview:true}),true);
+  assert.equal(host.querySelectorAll(".native-delivery-state").length,1);
+  assert.match(host.querySelector(".native-delivery-state").textContent,/请求中断.*未确认完整/);
+  assert.doesNotMatch(host.querySelector(".native-delivery-state").textContent,/最终校验中/);
+  assert.match(host.querySelector(".native-rich-root").textContent,/Synthetic partial reply/);
+  assert.equal(renderer.renderNativeSnapshot(host,{...preview, finality:"verified-final"},[],null,
+    {interruptedPreview:true}),true);
+  assert.match(host.querySelector(".native-delivery-state").textContent,/终态快照已校验/);
+}
+
 assert.match(source,/createElementNS/);
 assert.doesNotMatch(source,/\.innerHTML\s*=/);
 
@@ -888,6 +911,51 @@ const interactiveContext = {
 };
 vm.runInNewContext(interactiveRendererSource,interactiveContext);
 const interactiveRenderer=interactiveWindow.Chat2APINativeRendererV1;
+
+// Code-card toolbar actions and the preformatted body must collapse into one
+// native code card rather than rendering an outer shell plus a second inner card.
+const codeCardSnapshot = {
+  version:1,revision:41,finality:"verified-final",assets:[],files:[],
+  root:{tag:"div",children:[
+    {tag:"span",text:"SQL"},
+    {tag:"button",interaction_id:"nc_41_1",control:{kind:"action",label:"自动换行",disabled:false}},
+    {tag:"button",control:{kind:"copy",label:"复制代码",text:"SELECT 1;"}},
+    {tag:"pre",children:[{tag:"code",text:"SELECT 1;"}]},
+  ]},
+};
+assert.equal(interactiveRenderer.validateSnapshot(codeCardSnapshot),true);
+const codeCardHost=new FakeElement("host");
+assert.equal(interactiveRenderer.renderNativeSnapshot(codeCardHost,codeCardSnapshot,[],async()=>({ok:true})),true);
+assert.equal(findAll(codeCardHost,node=>String(node.className||"").split(/\s+/).includes("native-code-block")).length,1);
+assert.equal(findAll(codeCardHost,node=>node.tagName==="pre").length,1);
+// Preserve native form semantics: clicking option text inside a label must
+// activate its nested radio input, and fieldset/legend keep the quiz card boundary.
+const quizCard = {
+  version:1,revision:40,finality:"verified-final",assets:[],files:[],
+  root:{tag:"fieldset",style:{borderColor:"#d7dee8",borderWidth:"1px",borderStyle:"solid",borderRadius:"10px",padding:"12px"},
+    children:[
+      {tag:"legend",text:"问题：选择正确答案"},
+      {tag:"label",children:[
+        {tag:"input",interaction_id:"nc_40_1",control:{kind:"radio",label:"选项 A",disabled:false,checked:false,group:"quiz"}},
+        {tag:"span",text:"A. 第一项"},
+      ]},
+      {tag:"label",children:[
+        {tag:"input",interaction_id:"nc_40_2",control:{kind:"radio",label:"选项 B",disabled:false,checked:true,group:"quiz"}},
+        {tag:"span",text:"B. 第二项"},
+      ]},
+      {tag:"button",control:{kind:"action",label:"提交答案",disabled:true},interaction_id:"nc_40_3"},
+    ]},
+};
+assert.equal(renderer.validateSnapshot(quizCard),true);
+const quizHost=new FakeElement("host");
+assert.equal(interactiveRenderer.renderNativeSnapshot(quizHost,quizCard,[],async()=>({ok:true})),true);
+assert.equal(findTag(quizHost,"fieldset").tagName,"fieldset");
+assert.equal(findTag(quizHost,"legend").textContent,"问题：选择正确答案");
+assert.equal(findAll(quizHost,node=>node.tagName==="label").length,2);
+assert.equal(findAll(quizHost,node=>node.tagName==="input"&&node.type==="radio").length,2);
+assert.equal(findTag(quizHost,"button").disabled,true);
+
+
 assert.equal(interactiveRenderer.renderNativeSnapshot(interactiveHost,interactive),true);
 assert.match(interactiveHost.childNodes[0].textContent,/本地预览/);
 const renderedDetails=findTag(interactiveHost,"details");
@@ -1271,6 +1339,8 @@ assert.equal(themedRoot.childNodes[5].style.color,"rgb(13, 13, 13)",
 const tableContainer=themedRoot.childNodes[1];
 assert.equal(tableContainer.style.marginLeft,undefined);
 assert.equal(tableContainer.childNodes[0].className,"native-table-scroll");
+assert.equal(tableContainer.childNodes[0].getAttribute("tabindex"),"0",
+  "native scrollable tables must be reachable from the keyboard");
 assert.equal(findTag(themeHost,"table").style.width,undefined);
 assert.equal(findTag(themeHost,"td").style.whiteSpace,undefined);
 assert.equal(findTag(themeHost,"td").style.color,undefined,
@@ -1280,6 +1350,32 @@ assert.equal(findTag(themeHost,"button").style.backgroundColor,"#ffffff",
   "explicit native control backgrounds must be preserved");
 assert.equal(JSON.stringify(themeSnapshot),beforeThemeRender,"rendering must not mutate archive evidence");
 
+
+
+const captionSnapshot={version:1,revision:11,finality:"verified-final",assets:[],files:[],root:{tag:"div",children:[
+  {tag:"table",children:[
+    {tag:"caption",text:"Quarterly totals",style:{captionSide:"bottom",textAlign:"left"}},
+    {tag:"tbody",children:[{tag:"tr",children:[{tag:"td",text:"42",style:{textAlign:"right"}}]}]},
+  ]},
+]}};
+const captionHost=new FakeElement("div");
+assert.equal(renderer.renderNativeSnapshot(captionHost,captionSnapshot),true);
+const captionTable=findTag(captionHost,"table");
+assert.equal(captionTable.parentElement.className,"native-table-scroll");
+assert.equal(captionTable.childNodes[0].tagName,"caption");
+assert.equal(captionTable.childNodes[0].textContent,"Quarterly totals");
+assert.equal(captionTable.childNodes[0].style.captionSide,"bottom");
+assert.equal(findTag(captionHost,"td").style.textAlign,"right");
+for(const mutate of [
+  snap=>snap.root.children.push({tag:"caption",text:"outside"}),
+  snap=>snap.root.children[0].children.push({tag:"caption",text:"second"}),
+  snap=>{snap.root.children[0].style={captionSide:"bottom"};},
+  snap=>{snap.root.children[0].children[0].style.captionSide="unexpected";},
+]) {
+  const invalidCaption=JSON.parse(JSON.stringify(captionSnapshot));
+  mutate(invalidCaption);
+  assert.equal(renderer.renderNativeSnapshot(new FakeElement("div"),invalidCaption),false);
+}
 
 // Regression: a 768px reply contained a 1558px Worker full-bleed flex
 // wrapper and an empty decoration sibling. The table itself was 768px.
@@ -1351,7 +1447,7 @@ assert.equal(componentSourceCards.length,0,
 assert.equal(findAll(componentHost,n=>n.className==="native-math-scroll").length,1);
 const highlightedCode=findTag(componentHost,"code");
 assert(findAll(highlightedCode,n=>n.className==="native-code-keyword").length>=1);
-function exactText(node){return node.nodeType===3?node.textContent:(node.childNodes||[]).map(exactText).join("");}
+function exactText(node){return node.nodeType===3?node.textContent:String(node._textContent||"")+(node.childNodes||[]).map(exactText).join("");}
 assert.equal(exactText(highlightedCode),"const x = 42; // comment\nreturn x;");
 
 
@@ -1388,7 +1484,7 @@ const nativeCodeActions=findAll(nativeCodeToolbar,node=>node.className==="native
 assert.deepEqual(nativeCodeActions.childNodes.map(node=>node.textContent),["自动换行","复制代码"]);
 assert.equal(findTag(nativeCodeCard,"pre").className,"native-code-pre");
 assert.match(stylesheet,/native-code-toolbar\{display:flex;flex-direction:row/);
-assert.match(stylesheet,/native-code-actions\{display:flex;flex:0 0 auto;flex-direction:row/);
+assert.match(stylesheet,/native-code-actions\{display:flex;flex:0 1 auto;flex-direction:row;flex-wrap:wrap;max-width:100%/);
 assert.match(stylesheet,/native-code-pre\.native-code-wrap/);
 
 const extendedLanguageHost=new FakeElement("div");
@@ -1546,7 +1642,7 @@ const stressSnapshot={version:1,revision:17,finality:"verified-final",assets:[],
 const stressHost=new FakeElement("div");
 assert(renderer.renderNativeSnapshot(stressHost,stressSnapshot));
 assert.equal(findAll(stressHost,node=>node.tagName==="p").length,5000);
-assert.equal(exactText(stressHost),stressExpected);
+assert.equal(exactText(stressHost.childNodes[1]),stressExpected);
 const tooManySiblings={version:1,revision:18,finality:"verified-final",assets:[],files:[],
   root:{tag:"div",children:Array.from({length:8193},()=>({tag:"p",text:"x"}))}};
 assert.equal(renderer.validateSnapshot(tooManySiblings),false);

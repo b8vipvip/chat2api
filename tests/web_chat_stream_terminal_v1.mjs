@@ -151,6 +151,7 @@ async function send(chunks, close = true, onCancel = () => {}, scenario = {}) {
     replies: conversation.messages.filter(({role}) => role === "assistant").map(({content}) => content),
     locked: body.locked,
     ...(scenario.history ? {completionHistory} : {}),
+    ...(scenario.captureTerminalStatus ? {terminalStatus:conversation.messages.at(-1)?.recoveryStatus} : {}),
     ...(scenario.networkFailure || pluginScenario ? {
       pending:conversation.messages.find(row=>row.role==="assistant")?.pending,
       status:conversation.messages.find(row=>row.role==="assistant")?.recoveryStatus,
@@ -173,6 +174,52 @@ test("send uses only the selected earlier reply in the completion history", asyn
     ["user","earlier question"], ["assistant","selected answer"], ["user",[{type:"text",text:"test question"}]],
   ]);
   assert.deepEqual(result.replies, ["selected answer","unselected retry","new answer"]);
+});
+
+test("a server fallback closes delivery without claiming assistant completion", async () => {
+  const trailer = (requestId, serverGenerated = true) => "data: " + JSON.stringify({
+    choices:[{delta:{},finish_reason:"stop"}],
+    chat2api:{request_id:requestId,fallback:{kind:"worker_failed",server_generated:serverGenerated}}
+  });
+  const run = async frame => send([delta("请求中断，请重试")+"\n\n"+frame+"\n\n"+terminal+"\n\n"],
+    true,()=>{},{captureTerminalStatus:true});
+  const failed = await run(trailer("req_request_test"));
+  assert.equal(failed.terminalStatus,"error");
+  assert.deepEqual(failed.replies,["请求中断，请重试"]);
+  assert.equal((await run(trailer("req_another_test"))).terminalStatus,"completed");
+  assert.equal((await run(trailer("req_request_test",false))).terminalStatus,"completed");
+});
+
+test("retains authoritative cancel and stall states when the live stream ends", async () => {
+  for (const [name, payload, status] of [
+    ["delivery.cancelled", {partial_text:"partial"}, "cancelled"],
+    ["delivery.stalled", {partial_text:"partial"}, "stalled"],
+    ["recovery.stalled", {partial_text:"partial", status:"stalled"}, "stalled"],
+    ["recovery.terminal", {partial_text:"partial", status:"error"}, "error"],
+    ["recovery.terminal", {partial_text:"partial", status:"unexpected"}, "error"],
+    ["recovery.terminal", {response_text:"verified", status:"completed"}, "completed"],
+  ]) {
+    const frame = "event: " + name + "\ndata: " + JSON.stringify(payload) + "\n\n";
+    const result = await send([frame + terminal + "\n\n"], true, () => {},
+      {captureTerminalStatus:true});
+    assert.equal(result.terminalStatus, status, name);
+    assert.deepEqual(result.replies, [status === "completed" ? "verified" : "partial"]);
+  }
+});
+
+test("failed or unfinished assistant rows are not forwarded in the next model context", async () => {
+  const history = [
+    {id:"prior-user",role:"user",content:"previous question"},
+    {id:"failed",role:"assistant",content:"请重试 · incomplete preview",recoveryStatus:"error"},
+    {id:"stalled",role:"assistant",content:"unfinished work",recoveryStatus:"stalled"},
+    {id:"cancelled",role:"assistant",content:"cancelled work",recoveryStatus:"cancelled"},
+    {id:"complete",role:"assistant",content:"verified answer",recoveryStatus:"completed"},
+  ];
+  const result = await send([delta("new answer")+"\n\n"+terminal+"\n\n"],true,()=>{},{history});
+  assert.deepEqual(result.completionHistory.map(({role,content})=>[role,content]),[
+    ["user","previous question"],["assistant","verified answer"],["user",[{type:"text",text:"test question"}]],
+  ]);
+  assert.ok(result.replies.includes("请重试 · incomplete preview"),"failed replies stay visible in local history");
 });
 
 test("provides a fallback for in-band server errors and preserves delivered content", async () => {
@@ -1015,4 +1062,62 @@ test("local cache keeps the active long reply first within a bounded global text
   assert.deepEqual(older.messages,[]);
   const storedChars=payload.flatMap(row=>row.messages).reduce((sum,message)=>sum+message.content.length,0);
   assert.ok(storedChars<=1200000,"local cache must stay inside the global text budget");
+});
+
+test("retains only an already received, read-only native preview after an authorized interruption", async () => {
+  const start = source.indexOf("  function consumeNativeSseFrame(");
+  const end = source.indexOf("  async function refreshDynamicNativeCanvasFrames(", start);
+  const viewStart = source.indexOf("  function nativeSnapshotForMessage(");
+  const viewEnd = source.indexOf("  function mergeNativeSnapshot(", viewStart);
+  const requestId = "req_mode1_preview_fixture";
+  const encoder = new TextEncoder();
+
+  async function exercise({proof = true, oldStatus = "error", laterStatus = oldStatus, switchAccount = false,
+                          httpStatus = 200, received = true} = {}) {
+    const message = {requestId,pending:oldStatus !== "error",recoveryStatus:oldStatus,content:"fallback notice"};
+    const conversation = {id:"current",messages:[message]};
+    const state = {user:{user_id:"owner"},storageKey:"owner-scope",nativeStreams:new Map(),
+      nativeSnapshots:new Map(),nativeInterruptedSnapshots:new WeakSet()};
+    const tree = {version:1,revision:1,finality:"live-provisional",root:{tag:"table"},assets:["asset"],files:["file"]};
+    let refreshes = 0, misses = 0;
+    const context = vm.createContext({
+      state,AbortController,TextDecoder,TextEncoder,ReadableStream,encodeURIComponent,
+      currentConversation:()=>conversation,assistantMessageForRequest:id=>id===requestId?{message,conversation}:null,
+      renderMessages(){}, markNativeSnapshotNotFound(){misses += 1;},
+      applyNativeSnapshot(id,value){state.nativeSnapshots.set(id,value);},
+      refreshNativeSnapshot:async () => {refreshes += 1;state.nativeSnapshots.delete(requestId);return false;},
+      fetch:async () => {
+        if (httpStatus !== 200) return {status:httpStatus,ok:false};
+        const body = new ReadableStream({start(c){
+          if (received) c.enqueue(encoder.encode("event: native.snapshot\ndata: "+JSON.stringify(tree)+"\n\n"));
+          c.enqueue(encoder.encode("event: native.end\ndata: "+JSON.stringify(proof?{interrupted_preview:true}:{})+"\n\n"));
+          if(switchAccount)state.storageKey="owner-replaced";
+          c.close();
+        }});
+        return {status:200,ok:true,body};
+      },
+      window:{setTimeout(f){f();}},
+    });
+    const methods = vm.runInNewContext(source.slice(viewStart,viewEnd)+source.slice(start,end)+
+      "\n({streamNativeContent,nativeSnapshotForMessage})",context);
+    await methods.streamNativeContent(requestId);
+    const before = methods.nativeSnapshotForMessage(message);
+    message.pending = false;
+    message.recoveryStatus = laterStatus;
+    const after = methods.nativeSnapshotForMessage(message);
+    return {refreshes,misses,before:before?.root?.tag||null,after:after?.root?.tag||null,
+      assets:after?.assets?.length??null,files:after?.files?.length??null,finality:after?.finality??null};
+  }
+  assert.deepEqual(await exercise(),{refreshes:0,misses:1,before:"table",after:"table",
+    assets:0,files:0,finality:"live-provisional"});
+  const reordered = await exercise({oldStatus:"generating",laterStatus:"error"});
+  assert.equal(reordered.before,null);
+  assert.equal(reordered.after,"table");
+  assert.equal((await exercise({laterStatus:"completed"})).after,null);
+  for(const options of [{proof:false},{switchAccount:true},{httpStatus:404},{received:false}]) {
+    const result = await exercise(options);
+    assert.equal(result.after,null);
+    assert.equal(result.refreshes,1);
+    assert.equal(result.misses,0);
+  }
 });

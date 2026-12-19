@@ -176,6 +176,35 @@ def test_user_native_content_adapter_enforces_key_owner_and_preserves_validated_
         assert events.headers["cache-control"] == "private, no-store"
         assert "cookie" in {value.strip().lower() for value in events.headers["vary"].split(",")}
 
+        # The owner may keep a preview already received on this exact stream,
+        # but a terminal failure never permits a new rich snapshot download.
+        partial_id = "req_nativeinterrupted1234"
+        partial_row = {
+            "request_id": partial_id, "api_key_id": owner_key_id,
+            "shared_api_key_id": shared_key["key_id"], "web_chat_mode": True,
+            "status": "running",
+        }
+        asyncio.run(app.state.telemetry.upsert(partial_row))
+
+        async def failing_loader(request_id, owner, *, watch_pending_archive=False, preserve_native_tree=False):
+            assert request_id == partial_id and owner == owner_key_id
+            if not watch_pending_archive:
+                return None
+            await app.state.telemetry.upsert({**partial_row, "status": "error"})
+            return {**native_snapshot, "finality": "live-provisional"}
+
+        app.state.native_response_snapshot = failing_loader
+        endpoint = f"/api/user/chat/requests/{partial_id}/native-content"
+        client.cookies.set(USER_SESSION_COOKIE, other_cookie)
+        foreign = client.get(endpoint + "/events")
+        assert foreign.status_code == 404 and "interrupted_preview" not in foreign.text
+        client.cookies.set(USER_SESSION_COOKIE, owner_cookie)
+        interrupted = client.get(endpoint + "/events")
+        assert interrupted.status_code == 200, interrupted.text
+        assert '"finality":"live-provisional"' in interrupted.text
+        assert 'event: native.end\ndata: {"interrupted_preview":true}' in interrupted.text
+        assert client.get(endpoint).status_code == 404
+
 
 def test_mode1_chat_ingress_uses_session_and_server_shared_key(tmp_path: Path) -> None:
     settings = Settings(

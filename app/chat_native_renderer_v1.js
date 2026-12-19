@@ -153,7 +153,7 @@
       sourceChipPortalObserver=null;
     }
   }
-  const HTML_TAGS = new Set(["div","p","span","strong","em","h1","h2","h3","h4","ul","ol","li","blockquote","pre","code","table","thead","tbody","tr","td","th","figure","figcaption","img","hr","br","a","details","summary","input","select","option","button"]);
+  const HTML_TAGS = new Set(["div","p","span","strong","em","h1","h2","h3","h4","ul","ol","li","blockquote","pre","code","table","caption","thead","tbody","tr","td","th","figure","figcaption","img","hr","br","a","details","summary","input","select","option","button","label","fieldset","legend"]);
   const MATH_TAGS = new Set(["math","semantics","mrow","mi","mo","mn","msub","mfrac","mtext","annotation","mover","munder","munderover","msup","msubsup","msqrt","mroot","mspace","mstyle","mtable","mtr","mtd","mmultiscripts","mphantom","menclose","mpadded","merror","ms","mfenced","mprescripts","none","mstack","mlongdiv","msgroup","msrow","mscarries","mscarry","msline"]);
   const MATH_GLOBAL_ATTRS = new Set(["mathvariant","mathsize","mathcolor","mathbackground","displaystyle","scriptlevel","dir"]);
   const MATH_ATTRS_BY_TAG = {
@@ -934,6 +934,7 @@
     if (INSET_STYLES.has(key) && INSET_LENGTH.test(value) && value.length <= 16) return true;
     if (SAFE_STYLES[key]) return false;
     if (key === "padding") return value.length <= 64 && PADDING.test(value);
+    if (key === "captionSide" && tag === "caption") return ["top","bottom"].includes(value);
     if (key === "borderSpacing" && tag === "table") return value.length <= 36 && BORDER_SPACING.test(value);
     if (key === "gridTemplateColumns") return value.length <= 120 && GRID_COLUMNS.test(value);
     if (key === "aspectRatio") return value.length <= 64 && ASPECT_RATIO.test(value);
@@ -1291,6 +1292,7 @@
     if (["input","option","button"].includes(tag) && value.children !== undefined) return false;
     if (tag==="option" && (typeof value.text!=="string" || !value.text.trim())) return false;
     if (tag==="summary" && parentTag!=="details") return false;
+    if (tag==="caption" && parentTag!=="table") return false;
     if (tag==="option" && parentTag!=="select") return false;
     if (value.href !== undefined && (tag !== "a" || !safeExternalLinkUrl(value.href))) return false;
     if (Object.prototype.hasOwnProperty.call(value,"attrs")) {
@@ -1340,6 +1342,7 @@
       if(tag==="div" && value.control?.kind==="treegridrow" &&
           (!value.children.length || value.children.length>256 ||
             value.children.some(child=>child?.tag!=="button" || child?.control?.kind!=="treegridcell")))return false;
+      if (tag==="table" && value.children.filter(child=>child?.tag==="caption").length>1) return false;
       if (tag==="details" && (value.children.filter(child=>child?.tag==="summary").length>1 || (value.children.some(child=>child?.tag==="summary") && value.children[0]?.tag!=="summary"))) return false;
       for (const child of value.children) if (!validateNode(child,depth+1,tag,counts,childTabGroup,childListboxGroup,childListboxDisabled,childListboxMultiselectable,childDialogSourceId)) return false;
       if(tag==="div" && value.control?.kind==="tree"){
@@ -1860,7 +1863,7 @@
     if(node.tag==="pre")return children.some(part=>part.interactive)?null:{pre:node};
     if(node.tag==="button" && (node.control?.kind==="copy" ||
        (node.control?.kind==="action" &&
-        /^(?:scroll to (?:the )?(?:bottom|top)|滚动到(?:底部|顶部)|回到顶部)$/i.test(String(node.control.label || "").trim()))))
+        /^(?:scroll to (?:the )?(?:bottom|top)|滚动到(?:底部|顶部)|回到顶部|enable word wrap|disable word wrap|自动换行|取消换行)$/i.test(String(node.control.label || "").trim()))))
       return {toolbar:true};
     if(!plainWrapper && !(node.tag==="p" && !node.control && !node.interaction_id))return null;
     let label=(node.text || "").trim(), pre=null, toolbar=false;
@@ -2660,6 +2663,7 @@
     if (tag==="table") {
       const wrapper=document.createElement("div");
       wrapper.className="native-table-scroll";
+      wrapper.setAttribute("tabindex","0");
       wrapper.appendChild(element);
       return wrapper;
     }
@@ -2834,7 +2838,12 @@
     try {
       const state = document.createElement("div");
       state.className = "native-delivery-state";
-      state.textContent = (snapshot.finality === "verified-final" ? "ChatGPT 原生内容 · 终态快照已校验" : "ChatGPT 原生内容 · 实时更新，最终校验中") +
+      const deliveryStatus = snapshot.finality === "verified-final"
+        ? "ChatGPT 原生内容 · 终态快照已校验"
+        : options?.interruptedPreview === true
+          ? "请求中断 · 下方是未确认完整的回复预览"
+          : "ChatGPT 原生内容 · 实时更新，最终校验中";
+      state.textContent = deliveryStatus +
         (hasLocalOnlyControls(snapshot.root,onInteraction) ? " · 部分控件仅在本地预览" : "");
       const references = normalizeSourceReferences(sourceReferences);
       const inlineReferenceUrls=new Set();

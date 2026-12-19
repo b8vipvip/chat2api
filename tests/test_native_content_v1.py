@@ -1771,3 +1771,28 @@ def test_native_dialog_text_input_is_bounded_and_scoped_to_verified_portal():
     outside["root"]["children"].append(text_input)
     with pytest.raises(ValueError, match="outside its verified dialog"):
         validate_native_snapshot(outside)
+
+
+def test_native_table_caption_stays_under_its_table_with_safe_placement():
+    payload = snapshot()
+    caption = {"tag": "caption", "text": "Quarterly totals", "style": {"captionSide": "bottom"}}
+    table = {"tag": "table", "children": [
+        caption, {"tag": "tbody", "children": [{"tag": "tr", "children": [{"tag": "td", "text": "42"}]}]},
+    ]}
+    payload["root"]["children"] = [table]
+    assert validate_native_snapshot(payload)["root"]["children"][0]["children"][0] == caption
+    caption["style"]["captionSide"] = "unexpected"
+    with pytest.raises(ValueError, match="Unsupported CSS property"):
+        validate_native_snapshot(payload)
+    caption["style"]["captionSide"] = "top"
+    table["style"] = {"captionSide": "top"}
+    with pytest.raises(ValueError, match="Unsupported CSS property"):
+        validate_native_snapshot(payload)
+    del table["style"]
+    table["children"].append(dict(caption))
+    with pytest.raises(ValueError, match="at most one caption"):
+        validate_native_snapshot(payload)
+    table["children"].pop()
+    payload["root"]["children"].append(caption)
+    with pytest.raises(ValueError, match="directly to a table"):
+        validate_native_snapshot(payload)

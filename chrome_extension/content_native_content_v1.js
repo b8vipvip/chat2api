@@ -25,7 +25,7 @@
     }
   }
   const nativeControlCaptureContexts = new Map();
-  const tags = new Set("div p span strong em h1 h2 h3 h4 ul ol li blockquote pre code table thead tbody tr td th figure figcaption img hr br a details summary input select option button".split(" "));
+  const tags = new Set("div p span strong em h1 h2 h3 h4 ul ol li blockquote pre code table caption thead tbody tr td th figure figcaption img hr br a details summary input select option button label fieldset legend".split(" "));
   // Do not serialize MathML as HTML div/span descendants; its parent structure
   // and unit labels require the MathML namespace through the server and UI.
   const mathTags = new Set("math semantics mrow mi mo mn msub mfrac mtext annotation mover munder munderover msup msubsup msqrt mroot mspace mstyle mtable mtr mtd mmultiscripts mphantom menclose mpadded merror ms mfenced mprescripts none mstack mlongdiv msgroup msrow mscarries mscarry msline".split(" "));
@@ -150,7 +150,7 @@
   const cssList = [...new Set([
     "display","position","top","right","bottom","left",
     "gridTemplateColumns","flexDirection","flexWrap","gridAutoFlow",
-    "justifyContent","alignItems","alignContent","justifyItems","objectFit","objectPosition","aspectRatio","textAlign",
+    "justifyContent","alignItems","alignContent","justifyItems","objectFit","objectPosition","aspectRatio","textAlign","captionSide",
     "gridRowStart","gridRowEnd","gridColumnStart","gridColumnEnd","flexGrow","flexShrink","flexBasis","order",
     "color","backgroundColor","borderColor","fontWeight",
     "fontSize","lineHeight","whiteSpace","wordBreak","overflowWrap",
@@ -226,6 +226,8 @@
           allowedLength.has(key) && value.length <= 16 && length.test(value) ||
           insetStyleKeys.has(key) && value.length <= 16 && insetLength.test(value) ||
           key === "padding" && value.length <= 64 && paddingShorthand.test(value) ||
+          key === "captionSide" && element.tagName?.toLowerCase()==="caption" && element.parentElement?.tagName?.toLowerCase()==="table"
+            && ["top","bottom"].includes(value) ||
           key === "borderSpacing" && element.tagName?.toLowerCase()==="table"
             && value.length <= 36 && borderSpacing.test(value) ||
           ["color","backgroundColor","borderColor"].includes(key) && value.length <= 96 && (color.test(value)||modernColor.test(value)) ||
@@ -1701,7 +1703,7 @@
         : legacyMathDiv ? (mathTextOnly ? "mtext" : "mrow")
         : mathElement ? (mathTextOnly ? "mtext" : "mrow")
         : inMath ? "mtext"
-        : tags.has(tag) ? tag : "div";
+        : tags.has(tag) && (tag!=="caption" || element.parentElement?.tagName?.toLowerCase()==="table") ? tag : "div";
       // ChatGPT may render a generated code block through an editor view,
       // with its visible lines under contenteditable=true. The ordinary
       // sanitizer deliberately excludes editable inputs, which silently
@@ -1828,9 +1830,25 @@
         const value = build(child, depth + 1, inMath || mathElement, inSvg || svgElement, inCode || tag==="pre" || tag==="code");
         if (value) children.push(value);
       }
+      const href = mapped === "a"
+        ? safeExternalLinkUrl(element.href || element.getAttribute?.("href") || "")
+        : "";
+      // A small decorative icon can be omitted by the SVG capture rules,
+      // leaving no children. Retain the link's own accessible name as inert
+      // text in the tree, but never infer a URL or fetch one.
+      let iconLinkLabel = "";
+      if (href && !children.length && nativeElementVisible(element)) {
+        const label = element.getAttribute?.("aria-label");
+        if (safeOptionText(label,160)) iconLinkLabel = label.trim();
+        if (chars + iconLinkLabel.length > textBudget) {
+          active.nativeStructuralFailure = "link-label-budget";
+          truncated = true;
+          return null;
+        }
+      }
       // Empty table cells are structural: deleting them shifts all subsequent
       // columns. These are present in real ChatGPT rich tables, not blank UI.
-      if (!children.length && !["hr","br","td","th"].includes(mapped) &&
+      if (!children.length && !iconLinkLabel && !["hr","br","td","th"].includes(mapped) &&
           !(svgElement && ["path","line","rect","circle","ellipse","polyline","polygon"].includes(mapped))) return null;
       nodes += 1;
       const result = {tag:mapped,style:safeStyle(element)};
@@ -1846,9 +1864,10 @@
         const mathAttrs=safeMathAttributes(element);
         if(Object.keys(mathAttrs).length)result.math_attrs=mathAttrs;
       }
-      if (mapped === "a") {
-        const href = safeExternalLinkUrl(element.href || element.getAttribute?.("href") || "");
-        if (href) result.href = href;
+      if (href) result.href = href;
+      if (iconLinkLabel) {
+        result.text = iconLinkLabel;
+        chars += iconLinkLabel.length;
       }
       if (mapped==="td" || mapped==="th") {
         // Preserve browser-normalized table spans, not arbitrary DOM attrs.

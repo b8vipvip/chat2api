@@ -35,7 +35,7 @@ assert.ok(monitor.includes("!generating && !upstreamStillWorking()"),
   "active generation must never complete from a static DOM");
 assert.ok(monitor.includes("rendered.finishAction?.isConnected"),
   "same-request finish toolbar must exist");
-assert.ok(monitor.includes("rolelessRichCaptureComplete(rendered.node, finalText)"),
+assert.ok(monitor.includes('&& rolelessAnchorState === "matched"'),
   "rich reply must pass first/last block integrity check");
 assert.ok(monitor.includes("response_recovery_rich_tail_complete:"),
   "rich serialization failures need read-only evidence");

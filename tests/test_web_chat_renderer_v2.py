@@ -35,6 +35,7 @@ class Element {
     this.tag = tag;
     this._value = String(value);
     this.children = [];
+    this.style = {};
   }
   set textContent(value) { this._value = String(value); this.children = []; }
   get textContent() { return this._value + this.children.map(x => x.textContent).join(""); }
@@ -72,6 +73,21 @@ renderer.renderMarkdown(host,
 const all = node => [node, ...node.children.flatMap(all)];
 const nodes = all(host);
 assert(!nodes.some(x => ["script", "iframe", "svg", "img", "object", "style"].includes(x.tag)));
+
+const literalFences = ["intro", ticks + "markdown", "literal code", ticks, "tail", "", ""].join("\n");
+for (const [head, label] of [[ticks+"\x60markdown","markdown"], ["Python\n\n"+ticks+"\x60", "Python"]]) {
+  const nestedFenceHost = new Element("root");
+  renderer.renderMarkdown(nestedFenceHost, head+"\n"+literalFences+"\n"+ticks+"\x60\n\nafter");
+  const [card, next] = nestedFenceHost.children;
+  assert.equal(nestedFenceHost.children.length,2);
+  assert.equal(card.children[0].children[0].textContent,label);
+  assert.equal(card.children[1].textContent,literalFences);
+  assert.equal(next.textContent,"after");
+}
+const fencedAttributeHost = new Element("root");
+renderer.renderMarkdown(fencedAttributeHost, ticks+"txt\n"+ticks+"not a closer\nbody\n"+ticks+"\x60  \n\nnext");
+assert.equal(fencedAttributeHost.children[0].children[1].textContent,ticks+"not a closer\nbody");
+assert.equal(fencedAttributeHost.children[1].textContent,"next");
 const pythonCodeHost = new Element("root");
 renderer.renderMarkdown(pythonCodeHost,"Python\n\n" + ticks + "code\nx = 1\n" + ticks);
 const pythonNodes = all(pythonCodeHost);
@@ -283,6 +299,29 @@ const empty = new Element("root");
 renderer.renderMarkdown(empty, "");
 renderer.renderRichBlocks(empty, null);
 console.log("renderer-harness-passed");
+const alignedTable = new Element("root");
+renderer.renderMarkdown(alignedTable,
+  "| Name | Branch \\| note | Total |\n| :--- | :---: | ---: |\n| A \\| B | `left\\|right` | 42 |");
+const table = alignedTable.children[0];
+assert.equal(table.tag, "table");
+const header = table.children[0].children[0].children;
+const row = table.children[1].children[0].children;
+assert.deepEqual(header.map(cell => cell.textContent), ["Name", "Branch | note", "Total"]);
+assert.deepEqual(row.map(cell => cell.textContent), ["A | B", "left|right", "42"]);
+assert.deepEqual(header.map(cell => cell.style.textAlign), ["left", "center", "right"]);
+assert.deepEqual(row.map(cell => cell.style.textAlign), ["left", "center", "right"]);
+assert(header.every(cell => cell.scope === "col"));
+
+const noOuterPipes = new Element("root");
+renderer.renderMarkdown(noOuterPipes, "Name | Note\n--- | ---\nA | tail\\|");
+const trailingCell = noOuterPipes.children[0].children[1].children[0].children[1];
+assert.equal(trailingCell.textContent, "tail|");
+assert.equal(trailingCell.style.textAlign, undefined);
+
+const invalidTable = new Element("root");
+renderer.renderMarkdown(invalidTable, "Title | Label\n--- | words\n1 | 2");
+assert(!invalidTable.children.some(child => child.tag === "table"));
+
 """
     result = subprocess.run(
         ["node", "-e", harness, str(RENDERER)],

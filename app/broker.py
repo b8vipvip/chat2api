@@ -414,7 +414,7 @@ def _terminal_provenance(event: dict[str, Any]) -> dict[str, Any]:
     if isinstance(evidence, dict):
         safe_evidence: dict[str, dict[str, Any]] = {}
         for stage_name in _REQUEST_V6_DISPATCH_STAGES:
-            safe_entry = _safe_request_v6_dispatch_stage_entry(evidence.get(stage_name))
+            safe_entry = _safe_request_v6_dispatch_stage_entry(evidence.get(stage_name), stage_name)
             if safe_entry is not None:
                 safe_evidence[stage_name] = safe_entry
         if safe_evidence:
@@ -444,7 +444,7 @@ _REQUEST_V6_DISPATCH_STAGES = (
 )
 
 
-def _safe_request_v6_dispatch_stage_entry(value: Any) -> dict[str, Any] | None:
+def _safe_request_v6_dispatch_stage_entry(value: Any, stage: str) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
     status = value.get("status")
@@ -463,7 +463,70 @@ def _safe_request_v6_dispatch_stage_entry(value: Any) -> dict[str, Any] | None:
     error_type = value.get("error_type")
     if isinstance(error_type, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.]{0,59}", error_type):
         result["error_type"] = error_type
+    if stage == "wait_for_composer" and status in {"completed", "failed"}:
+        wait = value.get("composer_wait_v1")
+        if isinstance(wait, dict):
+            safe_wait = {}
+            for key in (
+                "same_tab_lease_ms", "coordinator_rpc_ms", "profile_gate_observed_ms",
+                "writer_observed_ms", "awaiting_submit_observed_ms",
+                "cleanup_observed_ms", "unspecified_owner_observed_ms",
+            ):
+                duration = wait.get(key)
+                if type(duration) is int and 0 <= duration <= 300000:
+                    safe_wait[key] = duration
+            if safe_wait:
+                result["composer_wait_v1"] = safe_wait
     return result
+
+
+def _merge_network_stream_abort_evidence(target: dict[str, Any], update: dict[str, Any]) -> None:
+    """Keep the latest accepted stream and its abort observations together."""
+    key = "network_stream_abort_evidence_v1"
+    marker_key = "network_stream_parser_post_marker_state"
+    update.pop(key, None)  # Only the Broker creates this record.
+    # No flat field: an older stream must not change the accepted interval.
+    gap = update.pop("network_stream_marker_to_native_abort_bucket_v1", None)
+    stream_id = update.get("network_stream_id")
+    evidence = target.get(key)
+    current_id = evidence.get("stream_id") if isinstance(evidence, dict) else None
+    current = (
+        isinstance(stream_id, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", stream_id) is not None
+        and update.get("network_stream_stale_relative_to_request") is False
+        and update.get("network_stream_event_stream") is True
+    )
+    phase = update.get("network_stream_phase")
+    status = update.get("network_stream_http_status")
+    if current and phase == "response" and type(status) is int and 200 <= status < 300:
+        if current_id != stream_id:
+            target[key] = {"stream_id": stream_id, "phase": "response"}
+    elif current and phase == "error" and current_id == stream_id:
+        order = update.get("network_stream_terminal_marker_abort_order")
+        marker_seen = update.get("network_stream_terminal_marker_seen")
+        target[key] = {
+            "stream_id": stream_id,
+            "phase": "error",
+            "post_marker_state": update.get(marker_key),  # None for older Workers.
+            "marker_abort_order": order if isinstance(order, str) and order in {
+                "no-native-abort", "no-marker-observed", "marker-observed-after-abort",
+                "marker-observed-before-abort",
+            } else None,
+            "marker_seen": marker_seen if type(marker_seen) is bool else None,
+        }
+        if (marker_seen is True and order == "marker-observed-before-abort"
+                and isinstance(gap, str) and gap in {
+                    "lt-50ms", "50-249ms", "250-999ms", "1-4s", "5s-or-more",
+                }):
+            target[key]["marker_to_native_abort_bucket_v1"] = gap
+    # Keep the legacy flat field aligned with the flat stream ID.
+    evidence = target.get(key)
+    if "network_stream_id" in update and (
+        isinstance(evidence, dict) or update.get("network_stream_stale_relative_to_request") is True
+    ):
+        update[marker_key] = (
+            evidence.get("post_marker_state")
+            if isinstance(evidence, dict) and current and evidence.get("stream_id") == stream_id else None
+        )
 
 
 def _merge_request_v6_dispatch_diagnostics(
@@ -477,6 +540,18 @@ def _merge_request_v6_dispatch_diagnostics(
     update = dict(incoming)
     update.pop(evidence_key, None)
     update.pop(elapsed_key, None)
+    # Only the scoped terminal-error path can publish this observation.
+    update.pop("response_recovery_roleless_last_anchor_state_v1", None)
+    marker_key = "network_stream_parser_post_marker_state"
+    if marker_key in update:
+        # The archive accepts bounded state only, never raw Worker buffer data.
+        marker_state = update[marker_key]
+        if not isinstance(marker_state, str) or marker_state not in {
+            "no-marker", "snapshot", "buffered-data", "snapshot-and-buffered-data",
+            "no-snapshot-or-buffered-data",
+        }:
+            update[marker_key] = None
+    _merge_network_stream_abort_evidence(target, update)
     target.update(update)
 
     if isinstance(incoming_evidence, dict):
@@ -484,11 +559,11 @@ def _merge_request_v6_dispatch_diagnostics(
         merged: dict[str, dict[str, Any]] = {}
         if isinstance(current_evidence, dict):
             for stage_name in _REQUEST_V6_DISPATCH_STAGES:
-                safe = _safe_request_v6_dispatch_stage_entry(current_evidence.get(stage_name))
+                safe = _safe_request_v6_dispatch_stage_entry(current_evidence.get(stage_name), stage_name)
                 if safe is not None:
                     merged[stage_name] = safe
         for stage_name in _REQUEST_V6_DISPATCH_STAGES:
-            next_entry = _safe_request_v6_dispatch_stage_entry(incoming_evidence.get(stage_name))
+            next_entry = _safe_request_v6_dispatch_stage_entry(incoming_evidence.get(stage_name), stage_name)
             if next_entry is None:
                 continue
             previous = merged.get(stage_name)
@@ -581,6 +656,25 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
                     continue
                 if math.isfinite(numeric) and 0 <= numeric <= 900000:
                     result[key] = round(numeric, 1)
+        # Keep the producer's fixed completion-marker classification in failure
+        # logs. This is diagnostic only: it cannot confirm transport EOF or
+        # authorize a completed reply after AbortError.
+        if event.get("type") == "chat.error" and raw_code == "network_stream_unverified_terminal":
+            key = "response_recovery_roleless_last_anchor_state_v1"
+            state = raw_diagnostics.get(key)
+            latest_stream = raw_diagnostics.get("network_stream_id")
+            if (isinstance(state, str) and state in {
+                "unavailable", "matched", "normalization-mismatch", "compact-mismatch",
+                "unusable-anchors", "missing-first-anchor", "missing-last-anchor", "missing-both-anchors",
+            } and isinstance(latest_stream, str) and latest_stream
+                    and latest_stream == raw_diagnostics.get("network_unverified_stream_id")):
+                result[key] = state
+        marker_source = raw_diagnostics.get("network_terminal_evidence_source")
+        if isinstance(marker_source, str) and marker_source in {
+            "sse-protocol-complete", "sse-done-marker",
+            "assistant-end-turn-patch", "sse-eof-confirmed-explicit-marker",
+        }:
+            result["network_terminal_evidence_source"] = marker_source
         string_keys = (
             "response_integrity_guard",
             "response_boundary_guard",
@@ -645,29 +739,10 @@ def _worker_dispatch_failure_provenance(event: dict[str, Any]) -> dict[str, Any]
     evidence = raw.get("request_v6_dispatch_stage_evidence_v1")
     if isinstance(evidence, dict):
         safe_evidence: dict[str, dict[str, Any]] = {}
-        # Iterate only the known stages. Do not scan an untrusted
-        # Worker-supplied mapping with an arbitrary number of keys.
         for stage_name in _REQUEST_V6_DISPATCH_STAGES:
-            entry = evidence.get(stage_name)
-            if not isinstance(entry, dict):
-                continue
-            status = entry.get("status")
-            if not isinstance(status, str) or status not in {"started", "completed", "failed", "skipped"}:
-                continue
-            safe_entry: dict[str, Any] = {"status": status}
-            for key in ("started_elapsed_ms", "duration_ms", "completed_elapsed_ms"):
-                value = entry.get(key)
-                if isinstance(value, (int, float)) and not isinstance(value, bool):
-                    try:
-                        numeric = float(value)
-                    except (OverflowError, ValueError):
-                        continue
-                    if math.isfinite(numeric) and 0 <= numeric <= 900000:
-                        safe_entry[key] = round(numeric, 1)
-            error_type = entry.get("error_type")
-            if isinstance(error_type, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.]{0,59}", error_type):
-                safe_entry["error_type"] = error_type
-            safe_evidence[stage_name] = safe_entry
+            safe_entry = _safe_request_v6_dispatch_stage_entry(evidence.get(stage_name), stage_name)
+            if safe_entry is not None:
+                safe_evidence[stage_name] = safe_entry
         if safe_evidence:
             result["request_v6_dispatch_stage_evidence_v1"] = safe_evidence
     return result
