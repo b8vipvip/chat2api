@@ -152,12 +152,12 @@ def test_free_page_default_mapping_is_separate_from_picker_evidence(tmp_path):
         assert initial["data"][0]["id"] == "default"
         assert initial["data"][0]["verified_by"] == []
         assert initial["data"][0]["routable_by"] == [], "no mapping means the page-default route is not callable"
-        assert client.patch("/api/admin/text-model-minimum", json={"model_id":"gpt-6"}).status_code == 200
+        assert client.patch("/api/admin/text-model-minimum", json={"model_id":"gpt-6"}).status_code == 400
         data = client.get("/api/admin/text-models").json()
-        assert data["legacy_minimum_model"] == "gpt-6"
-        assert data["data"][0]["default_mapping"] == "gpt-6"
-        assert data["data"][0]["routable_by"] == ["ext_free"]
+        assert data.get("default_model") is None
+        assert data.get("legacy_minimum_model") is None
         assert [x["id"] for x in data["data"]] == ["default"]
+        assert data["data"][0]["routable_by"] == []
         app.state.registry.clients["ext_free"].metadata["account_plan_confirmed"] = False
         unconfirmed = client.get("/api/admin/text-models").json()
         assert [x["id"] for x in unconfirmed["data"]] == [], "heuristic Free detection must not create a default mapping route"

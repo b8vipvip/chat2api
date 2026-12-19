@@ -278,7 +278,14 @@ def install_model_observability_v144_patch(app: FastAPI) -> FastAPI:
             if authority:
                 options = dict(message.get("options") or {})
                 free_route = getattr(registry, "is_free_default_route", None)
-                options["free_default_route"] = bool(callable(free_route) and free_route(client_id, authority["routed_model"]))
+                # A server-managed default is a concrete transport target for
+                # every text request. The historical Free page alias remains
+                # available to legacy dispatches, but cannot override this
+                # request-scoped server authority or silently select another model.
+                options["free_default_route"] = bool(
+                    target.get("server_default_mapping") is not True
+                    and callable(free_route) and free_route(client_id, authority["routed_model"])
+                )
                 if options["free_default_route"]:
                     authority = {**authority, "strict": False, "default_page_route": True,
                                  "transport_model": None}

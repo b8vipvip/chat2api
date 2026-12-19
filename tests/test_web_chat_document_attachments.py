@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
+from app.worker_text_model_management_v146_patch import install_worker_text_model_management_v146_patch
 from app.user_console_v104_patch import install_user_console_v104_patch
 
 
@@ -59,7 +60,15 @@ def _pair(client: TestClient) -> tuple[str, str]:
     assert response.status_code == 200, response.text
     body = response.json()
     item = client.app.state.registry.clients[body["client_id"]]
-    item.metadata.update({"chatgpt_login_state": "ready", "chatgpt_login_composer_ready": True})
+    item.metadata.update({
+        "chatgpt_login_state": "ready",
+        "chatgpt_login_composer_ready": True,
+        "model_validation_state": "discovered",
+        "model_observed_choices": [{"id": "gpt-6-sol", "selectable": True}],
+    })
+    configured = client.patch("/api/admin/text-model-minimum", headers=_admin_headers(),
+                              json={"model_id": "gpt-6-sol"})
+    assert configured.status_code == 200, configured.text
     return body["client_id"], body["token"]
 
 
@@ -83,7 +92,7 @@ def _upload_document(client: TestClient, filename: str, mime_type: str, payload:
 
 def test_chat_completion_file_content_part_is_forwarded_to_worker(tmp_path: Path) -> None:
     payload = b"Quarterly revenue increased by 12 percent."
-    with TestClient(create_app(_settings(tmp_path))) as client:
+    with TestClient(install_worker_text_model_management_v146_patch(create_app(_settings(tmp_path)))) as client:
         document = _upload_document(client, "quarterly-summary.txt", "text/plain", payload)
         client_id, token = _pair(client)
         with client.websocket_connect(f"/ws/extensions/{client_id}?token={token}") as websocket:
@@ -115,6 +124,9 @@ def test_chat_completion_file_content_part_is_forwarded_to_worker(tmp_path: Path
             with ThreadPoolExecutor(max_workers=1) as pool:
                 future = pool.submit(request)
                 message = websocket.receive_json()
+                assert message["options"]["model"] == "default"
+                assert message["options"]["server_default_model"] == "gpt-6-sol"
+                assert message["options"]["model_authority"]["transport_model"] == "gpt-6-sol-wm"
                 assert message["type"] == "chat.request"
                 assert message["attachments"][0]["file_id"] == document["id"]
                 assert message["attachments"][0]["filename"] == "quarterly-summary.txt"

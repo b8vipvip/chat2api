@@ -2,6 +2,13 @@ FROM python:3.12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends xvfb openbox xdotool scrot xterm mousepad pcmanfm x11-apps fonts-liberation \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir pillow==11.3.0
+RUN install -d -o 65532 -g 65532 -m 0700 \
+    /home/dot /home/dot/workspace /home/dot/runtime /home/dot/cache /home/dot/.config \
+    /home/dot/workspace/.ssh /home/dot/workspace/.gnupg \
+    /home/dot/workspace/.local/share/keyrings /home/dot/workspace/.local/share/kwallet \
+    /home/dot/workspace/.cache /home/dot/shell-history
+LABEL chat2api.dot.rootfs-ready="1"
 COPY desktop.py /opt/dot/desktop.py
 USER 65532:65532
+ENV HOME=/home/dot/workspace
 ENTRYPOINT ["python3","-I","-B","/opt/dot/desktop.py"]

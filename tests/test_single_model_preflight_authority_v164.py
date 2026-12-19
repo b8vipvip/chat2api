@@ -19,11 +19,13 @@ def test_only_outer_dispatch_publishes_model_preflight_terminal():
     assert 'state.failRequest = failRequest' in route
 
 
-def test_reasoning_error_keeps_structured_stage_and_code():
+def test_server_default_routing_does_not_probe_reasoning_controls():
     model = source("chrome_extension/model_routing_v2.js")
-    assert 'failure.stage = "worker-reasoning-control"' in model
-    assert 'response?.code || "reasoning_selection_failed"' in model
-    assert "failure.verification = response?.diagnostics?.verification" in model
+    handler = model[model.index("handleServerMessage = async function handleDynamicModelRouting"):]
+    assert "prepareReasoning" not in handler
+    assert "chat2api.reasoning.prepare.v7" not in handler
+    assert "reasoning_default_unverified: true" in handler
+    assert "logical_requested_reasoning: null" in handler
 
 
 def test_model_and_reasoning_use_same_ui_picker_and_adapter_evidence():

@@ -6,6 +6,7 @@ const source = fs.readFileSync(new URL("../chrome_extension/model_routing_v2.js"
 
 async function runCase({account="free", confidence="high", picker=false, requested="gpt-5.6-sol", freeDefaultRoute=true, reasoning=null, planConfirmed=true, composerReady=true, proofTab=4}={}) {
   const frames=[], outgoing=[];
+  let accountProbeCalls=0;
   const storage={
     models: [], modelValidationState: "failed", modelValidationRevision: 145,
     accountType: account,
@@ -21,10 +22,9 @@ async function runCase({account="free", confidence="high", picker=false, request
     sendExtensionStatus: async()=>{},
     resolveTargetTab: async()=>({id:4}),
     ensureContent: async()=>{},
-    chat2apiDetectAccountProfileV20:async(force,tab)=>{
-      assert.equal(force,true);assert.equal(tab.id,4);
-      return {account_type:account,confidence,model_control_present:picker,
-        plan_confirmed:planConfirmed,composer_ready:composerReady,tab_id:proofTab};
+    chat2apiDetectAccountProfileV20:async()=>{
+      accountProbeCalls++;
+      throw new Error("real requests must not probe account/model-picker state");
     },
     trySendSocket: async msg=>{frames.push(msg);return true;},
     chrome: {
@@ -57,47 +57,51 @@ async function runCase({account="free", confidence="high", picker=false, request
   try {
     await ctx.handleServerMessage({
       type:"chat.request",request_id:"req_test",
-      prompt:"ping",options:{model:requested,free_default_route:freeDefaultRoute,...(reasoning?{reasoning_effort:reasoning}:{})},
+      prompt:"ping",options:{
+        model:requested,server_requested_model:requested,server_default_model:"gpt-6-sol",
+        model_authority:{requested_model:requested,routed_model:"gpt-6-sol",transport_model:"gpt-6-sol-wm",source:"server-model-management-default"},
+        free_default_route:freeDefaultRoute,...(reasoning?{reasoning_effort:reasoning}:{}),
+      },
     });
   } catch(error) { failure=error; }
-  return{frames,outgoing,storage,failure};
+  return{frames,outgoing,storage,failure,accountProbeCalls};
 }
 
 const free=await runCase();
 assert.equal(free.outgoing.length,1,"Free composer should receive the request without a picker");
 assert.equal(free.outgoing[0].options.model,"chatgpt-web");
 assert.equal(free.outgoing[0].options.requested_model,"gpt-5.6-sol");
+assert.equal(free.outgoing[0].options.model_authority.routed_model,"gpt-6-sol");
+assert.equal(free.outgoing[0].options.model_authority.transport_model,"gpt-6-sol-wm");
 assert.equal(free.outgoing[0].options.effective_model,null,
-  "An unverified default must not be reported as the served model");
+  "The Worker must not claim the ChatGPT page's selected model was verified");
 assert.equal(free.outgoing[0].options.chat2api_diagnostics.model_selection_validated,false);
-assert.equal(free.outgoing[0].options.chat2api_diagnostics.model_library_authority,
-  "free-default-compatibility-unverified");
+assert.equal(free.outgoing[0].options.chat2api_diagnostics.model_library_authority,"server-default-no-ui");
+assert.equal(free.accountProbeCalls,0);
 assert.ok(!free.frames.some(x=>x.type==="chat.error"));
-const paid=await runCase({account:"paid"});
-assert.equal(paid.outgoing.length,0);
-assert.ok(paid.failure,"invalid paid mini route throws to the sole dispatch terminal owner");
-assert.ok(!paid.frames.some(x=>x.type==="chat.error"));
-const noProof=await runCase({confidence:"low"});
-assert.equal(noProof.outgoing.length,0);
-const withPicker=await runCase({picker:true});
-assert.equal(withPicker.outgoing.length,0);
-const nonDefault=await runCase({requested:"gpt-5.5",freeDefaultRoute:false});
-assert.equal(nonDefault.outgoing.length,0,
-  "Free default compatibility cannot bypass verified-model requirements for gpt-5.5");
-const noServerRoute=await runCase({freeDefaultRoute:false});
-assert.equal(noServerRoute.outgoing.length,0,"No Free default bypass without server model authority");
-const newDefault=await runCase({requested:"gpt-6"});
-assert.equal(newDefault.outgoing.length,1,"The server-selected default is dynamic, not hardcoded Mini");
+
+for (const options of [
+  {account:"paid"},
+  {confidence:"low"},
+  {picker:true},
+  {requested:"gpt-5.5",freeDefaultRoute:false},
+  {freeDefaultRoute:false},
+  {planConfirmed:false},
+  {composerReady:false},
+  {proofTab:9},
+]) {
+  const result=await runCase(options);
+  assert.equal(result.outgoing.length,1,"every server-mapped text request executes without account/picker probing");
+  assert.equal(result.failure,null);
+  assert.equal(result.accountProbeCalls,0);
+  assert.equal(result.outgoing[0].options.chat2api_diagnostics.model_selection_strategy,"server-default-no-ui");
+}
+
 const untrustedEffort=await runCase({reasoning:"medium"});
-assert.equal(untrustedEffort.outgoing.length,1,"Unrecognized reasoning UI must not block a ready default request");
+assert.equal(untrustedEffort.outgoing.length,1,"reasoning strength never blocks a ready default request");
 assert.equal(untrustedEffort.outgoing[0].options.reasoning_effort,undefined);
 assert.equal(untrustedEffort.outgoing[0].options.effective_reasoning,null);
-assert.equal(untrustedEffort.outgoing[0].options.chat2api_diagnostics.logical_requested_reasoning,"medium");
+assert.equal(untrustedEffort.outgoing[0].options.chat2api_diagnostics.logical_requested_reasoning,null);
 assert.equal(untrustedEffort.outgoing[0].options.chat2api_diagnostics.reasoning_default_unverified,true);
-console.log("Configured Free default: no picker, no fabricated model/effort verification, server-owned eligibility");
-
-for(const options of [{planConfirmed:false},{composerReady:false},{proofTab:9}]){
-  const result=await runCase(options);
-  assert.equal(result.outgoing.length,0);
-  assert.equal(result.failure.code,"worker_free_default_evidence_unready");
-}
+assert.equal(untrustedEffort.accountProbeCalls,0);
+console.log("Server-default request execution skips account, model-picker and reasoning UI probes");

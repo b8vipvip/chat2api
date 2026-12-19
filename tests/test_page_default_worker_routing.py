@@ -18,65 +18,37 @@ async def exercise_page_default():
         async def send_json(self, message):
             if message["type"] == "chat.request":
                 dispatched.append(message)
-                await app.state.broker.publish(
-                    message["request_id"], {"type": "chat.completed", "text": "pong"}
-                )
 
-    client_id, _ = await registry.register("Free worker", "Chrome", "0.22.295", {})
+    client_id, _ = await registry.register("Unconfigured worker", "Chrome", "0.22.295", {})
     socket = WorkerSocket()
     await registry.attach(client_id, socket)
     await registry.touch(client_id, {
-        "account_type": "free",
+        "account_type": "paid",
         "account_detection_confidence": "high",
-        "account_model_control_present": False,
+        "account_plan_confirmed": True,
         "chatgpt_login_state": "ready",
         "chatgpt_login_composer_ready": True,
         "model_validation_state": "pending",
         "model_validation_revision": 145,
-        "models": [{"id": "gpt-5.5-mini", "free_default": True}],
+        "models": [],
+        "model_observed_choices": [],
     }, websocket=socket)
-    assert registry.client_models(client_id) == []
-    assert not registry.supports_model(client_id, "auto")
-    assert not registry.supports_model(client_id, "chatgpt-web")
     key, token = await app.state.api_keys.create("routing test")
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver",
         headers={"Authorization": "Bearer " + token},
     ) as client:
-        chat = {"messages": [{"role": "user", "content": "ping"}], "model": "default"}
-        reply = await client.post("/v1/chat/completions", json=chat)
-        assert reply.status_code == 200, reply.text
-        assert reply.json()["choices"][0]["message"]["content"] == "pong"
-        reply = await client.post("/v1/responses", json={
-            "input": "ping", "model": "default", "client_id": client_id,
-        })
-        assert reply.status_code == 200, reply.text
-        assert reply.json()["output"][0]["content"][0]["text"] == "pong"
-        assert len(dispatched) == 2
-        for message in dispatched:
-            options = message["options"]
-            assert options["model"] == "default"
-            assert not options.get("reasoning_effort")
-            assert not options.get("free_default_route")
-            authority = options["model_authority"]
-            assert authority["default_page_route"] and not authority["strict"]
-            assert authority["transport_model"] is None
-        reply = await client.post("/v1/chat/completions", json={**chat, "model": "gpt-6-astra"})
-        assert reply.status_code == 400, reply.text
-        assert reply.json()["error"]["code"] == "model_not_available"
-        assert "advertises requested model gpt-6-astra" in reply.json()["error"]["message"]
-
-        await registry.touch(client_id, {"chatgpt_login_composer_ready": False}, websocket=socket)
-        reply = await client.post("/v1/chat/completions", json={**chat, "client_id": client_id})
-        assert reply.status_code != 200 and "ready" in reply.text, reply.text
-        await registry.touch(client_id, {"chatgpt_login_composer_ready": True}, websocket=socket)
-        app.state.model_entitlements.upsert("key", key["key_id"], "allow", ["gpt-6-astra"])
-        reply = await client.post("/v1/chat/completions", json=chat)
-        assert reply.status_code == 403, reply.text
-        assert len(dispatched) == 2
+        for path, body in (
+            ("/v1/chat/completions", {"messages": [{"role": "user", "content": "ping"}], "model": "default"}),
+            ("/v1/responses", {"input": "ping", "model": "default"}),
+        ):
+            reply = await client.post(path, json=body)
+            assert reply.status_code == 503, reply.text
+            assert reply.json()["error"]["code"] == "default_model_not_configured"
+        assert dispatched == []
 
 
-def test_default_routes_without_a_catalog_in_the_production_app(tmp_path):
+def test_unconfigured_default_fails_closed_in_the_production_app(tmp_path):
     # The entrypoint installs process-global wrappers and holds a data-dir lock.
     root = Path(__file__).resolve().parents[1]
     subprocess.run(
@@ -85,7 +57,7 @@ def test_default_routes_without_a_catalog_in_the_production_app(tmp_path):
     )
 
 
-def test_page_default_does_not_conflict_with_the_observed_concrete_model():
+def test_server_default_authority_keeps_logical_and_transport_model_separate():
     from app.model_observability_v144_patch import _authority, _trace
 
     trace = _trace(_authority({"model": "default"}), {

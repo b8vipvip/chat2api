@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
+from app.worker_text_model_management_v146_patch import install_worker_text_model_management_v146_patch
 
 
 def make_settings(tmp_path: Path) -> Settings:
@@ -29,15 +30,23 @@ def pair(client: TestClient) -> tuple[str, str]:
             "metadata": {
                 "chatgpt_login_state": "ready",
                 "chatgpt_login_composer_ready": True,
+                "model_validation_state": "discovered",
+                "model_observed_choices": [{"id": "gpt-6-sol", "selectable": True}],
             },
         },
     )
     assert response.status_code == 200
+    configured = client.patch(
+        "/api/admin/text-model-minimum",
+        headers={"Authorization": "Bearer test-key"},
+        json={"model_id": "gpt-6-sol"},
+    )
+    assert configured.status_code == 200, configured.text
     return response.json()["client_id"], response.json()["token"]
 
 
 def test_non_stream_bridge_round_trip(tmp_path: Path) -> None:
-    with TestClient(create_app(make_settings(tmp_path))) as client:
+    with TestClient(install_worker_text_model_management_v146_patch(create_app(make_settings(tmp_path)))) as client:
         client_id, token = pair(client)
         with client.websocket_connect(f"/ws/extensions/{client_id}?token={token}") as websocket:
             assert websocket.receive_json()["type"] == "server.hello"
@@ -55,6 +64,10 @@ def test_non_stream_bridge_round_trip(tmp_path: Path) -> None:
                 request = websocket.receive_json()
                 assert request["type"] == "chat.request"
                 assert request["prompt"] == "[User]\nhello"
+                assert request["options"]["model"] == "default"
+                assert request["options"]["server_requested_model"] == "chatgpt-web"
+                assert request["options"]["server_default_model"] == "gpt-6-sol"
+                assert request["options"]["model_authority"]["transport_model"] == "gpt-6-sol-wm"
                 websocket.send_json({"type": "chat.delta", "request_id": request["request_id"], "delta": "Hi"})
                 websocket.send_json({"type": "chat.completed", "request_id": request["request_id"], "text": "Hi there"})
                 response = future.result(timeout=5)
@@ -70,7 +83,7 @@ def test_non_stream_bridge_round_trip(tmp_path: Path) -> None:
     ],
 )
 def test_stream_bridge_round_trip(tmp_path: Path, provisional: list[str], final_answer: str) -> None:
-    with TestClient(create_app(make_settings(tmp_path))) as client:
+    with TestClient(install_worker_text_model_management_v146_patch(create_app(make_settings(tmp_path)))) as client:
         client_id, token = pair(client)
         with client.websocket_connect(f"/ws/extensions/{client_id}?token={token}") as websocket:
             websocket.receive_json()
@@ -92,6 +105,9 @@ def test_stream_bridge_round_trip(tmp_path: Path, provisional: list[str], final_
             with ThreadPoolExecutor(max_workers=1) as pool:
                 future = pool.submit(make_stream_request)
                 request = websocket.receive_json()
+                assert request["type"] == "chat.request"
+                assert request["options"]["model"] == "default"
+                assert request["options"]["server_default_model"] == "gpt-6-sol"
                 for provisional_delta in provisional:
                     websocket.send_json({
                         "type": "chat.delta",

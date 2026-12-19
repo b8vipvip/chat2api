@@ -241,7 +241,10 @@ def install_v13_patch(app: FastAPI) -> FastAPI:
                 # authority used by the server scheduler; the browser must not
                 # infer it from a retired hardcoded Mini model ID.
                 free_route = getattr(registry, "is_free_default_route", None)
-                options["free_default_route"] = bool(free_route(client_id, routing_model)) if callable(free_route) else False
+                options["free_default_route"] = bool(
+                    target.get("server_default_mapping") is not True
+                    and callable(free_route) and free_route(client_id, routing_model)
+                )
                 if target.get("reasoning_level"):
                     options["reasoning_level"] = target["reasoning_level"]
                     options["reasoning_effort"] = target["reasoning_effort"]

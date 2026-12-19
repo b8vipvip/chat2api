@@ -170,6 +170,6 @@ def test_responses_default_fallback_is_forwarded_as_server_authorized_worker_rou
     # v13 runs under the original request context; the trusted marker must win.
     assert _server_routing_model({"model": "gpt-5.6-sol"}, dict(options)) == "default"
 
-    unchanged = _worker_dispatch_options("gpt-5.6-sol", "gpt-5.6-sol", 300, [])
-    assert unchanged["model"] == "gpt-5.6-sol"
-    assert "_chat2api_server_routing_model" not in unchanged
+    unchanged = _worker_dispatch_options("gpt-5.6-sol", "default", 300, [])
+    assert unchanged["model"] == "default"
+    assert unchanged["_chat2api_server_routing_model"] == "default"

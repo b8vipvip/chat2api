@@ -159,10 +159,10 @@ def test_extension_validates_dynamic_models_and_keeps_adaptive_reasoning() -> No
     scripts = manifest["content_scripts"][1]["js"]
     bootstrap = (EXTENSION / "content_bootstrap.js").read_text(encoding="utf-8")
 
-    assert "validatedLibrary" in router
-    assert "selectValidatedModel" in router
-    assert "prepareReasoning(tab.id, requestedReasoning)" in router
-    assert router.index("selectValidatedModel(tab.id, requestedModel)") < router.index("chrome.tabs.sendMessage(tab.id")
+    assert "model_library_authority: \"server-default-no-ui\"" in router
+    assert "selectValidatedModel" not in router
+    assert "safeConfirmBeforeRequest" not in router
+    assert "prepareReasoning" not in router
     assert "selectAndVerify" in validator
     assert "canonicalModelId" in validator
     assert 'message?.type === "chat2api.model.select.v145"' in validator

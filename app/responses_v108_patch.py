@@ -18,6 +18,7 @@ from .responses_multimodal_input_v183 import needs_multimodal, resolve_responses
 from .media_handoff import StreamMediaMarkerGate
 from .token_usage import usage_for
 from .telemetry import DuplicateRequestIdentity
+from .model_catalog import model_transport_id
 
 
 PATCH_REVISION = 108
@@ -375,22 +376,34 @@ def _worker_dispatch_options(
 ) -> dict[str, Any]:
     """Carry server-authorized model fallback through the v13 Worker send boundary."""
     options: dict[str, Any] = {
-        "auto_switch_text": True,
+        "auto_switch_text": False,
         "timeout_seconds": timeout,
-        "model": effective_model,
+        "model": "default",
+        "server_requested_model": requested_model,
+        "server_default_model": effective_model,
+        "model_authority": {
+            "requested_model": requested_model,
+            "routed_model": effective_model,
+            "transport_model": model_transport_id(effective_model) or effective_model,
+            "source": "server-model-management-default",
+        },
+        "reasoning_effort": "default",
         "response_protocol": "responses-v108",
         "native_tools": native_tools,
+        # Server-owned execution instruction; never accept this marker from
+        # an external caller.
+        "_chat2api_server_routing_model": "default",
     }
-    if effective_model != requested_model:
-        # v13's send wrapper must not restore the original request model from
-        # context after Responses has already selected a compatible page default.
-        options["_chat2api_server_routing_model"] = effective_model
     return options
 
 
 async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], principal: ApiPrincipal, prompt: str, native_tools: list[str], *, request_id_override: str | None = None, attachments: list[dict[str, object]] | None = None):
     registry = app.state.registry
     broker = app.state.broker
+    # Lightweight registries used by embedded/test apps may not expose the
+    # production busy-client set. Keep the dispatch contract consistent.
+    if not hasattr(registry, "busy_clients"):
+        registry.busy_clients = set()
     requested = str(body.get("client_id") or request.headers.get("x-chat2api-client") or "").strip() or None
     raw_id = str(request_id_override or request.headers.get("x-chat2api-request-id") or "").strip()
     request_id = raw_id if re.fullmatch(r"[A-Za-z0-9_-]{6,120}", raw_id) else "resp_req_" + uuid.uuid4().hex
@@ -398,32 +411,48 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
     requested_model = str(body.get("model") or "gpt-5.6-sol")
     effective_model = requested_model
     registry.set_routing_key(principal.key_id)
-    from .external_page_default_v1 import select_external_text_worker
+    from .model_capability_routing_patch import model_target_context
+    from .model_catalog import normalize_concrete_model_id, model_transport_id
+
+    management_snapshot = getattr(app.state, "worker_text_model_management_v146_snapshot", None)
+    snapshot = management_snapshot() if callable(management_snapshot) else None
+    if snapshot is None:
+        # Compatibility for explicitly assembled legacy/test apps without the
+        # model-management subsystem. Production entry always installs it.
+        configured = normalize_concrete_model_id(requested_model)
+        enabled = bool(configured)
+    else:
+        configured = normalize_concrete_model_id(
+            snapshot.get("default_model") or snapshot.get("legacy_minimum_model")
+        ) if isinstance(snapshot, dict) else None
+        enabled = any(
+            isinstance(row, dict) and row.get("id") == configured and row.get("enabled") is True
+            and row.get("custom") is not True
+            for row in (snapshot.get("data") or [])
+        ) if configured else False
+    if not configured or not enabled:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "default_model_not_configured",
+                "message": "No enabled discovered Worker model is configured as the server default in Model Management.",
+            },
+        )
 
     async def resolve_worker():
         return registry.resolve_client(requested)
 
     try:
-        client_id, effective_model = await select_external_text_worker(
-            lambda: resolve_worker(),
-            path=str(request.scope.get("path") or "/v1/responses"),
-            model=requested_model,
-            pinned=bool(requested),
-            internal=bool(
-                internal_repair
-                or request.scope.get("chat2api_mode1_web_chat") is True
+        with model_target_context(
+            "default",
+            needs_multimodal=bool(attachments) or needs_multimodal(body),
+            web_chat_request=bool(
+                request.scope.get("chat2api_mode1_web_chat") is True
                 or request.scope.get("chat2api_plugin_execution") is True
             ),
-            allow_internal_fallback=bool(
-                not internal_repair
-                and (
-                    request.scope.get("chat2api_mode1_web_chat") is True
-                    or request.scope.get("chat2api_plugin_execution") is True
-                )
-            ),
-            snapshot=getattr(app.state, "worker_text_model_management_v146_snapshot", None),
-            needs_multimodal=bool(attachments) or needs_multimodal(body),
-        )
+        ):
+            client_id = await resolve_worker()
+        effective_model = configured
     except (KeyError, ConnectionError) as error:
         raise HTTPException(
             status_code=503,
@@ -433,15 +462,14 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
             },
             headers={"Retry-After": "2"},
         ) from error
-    model_route_fallback = None
-    if effective_model != requested_model:
-        model_route_fallback = {
-            "reason": "model_not_available",
-            "requested_model": requested_model,
-            "routing_model": effective_model,
-            "fallback_source": "server_model_management" if effective_model != "default" else "worker_page_default",
-            "served_model_verified": False,
-        }
+    # Alias mapping is the normal routing contract, not an unavailable-model fallback.
+    model_route_mapping = {
+        "reason": "server_default_model_mapping",
+        "requested_model": requested_model,
+        "routing_model": effective_model,
+        "worker_picker_selection": "skipped",
+        "served_model_verified": False,
+    }
     if not internal_repair and app.state.telemetry.get(request_id):
         raise HTTPException(
             status_code=409,
@@ -531,8 +559,7 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
             attempts.append(request_id)
         trace["worker_client_id"] = client_id
         trace["routing_model"] = effective_model
-        if model_route_fallback:
-            trace["model_route_fallback"] = model_route_fallback
+        trace["model_route_mapping"] = model_route_mapping
     timeout = max(5, min(int(body.get("timeout") or app.state.settings.request_timeout_seconds), 3600))
     # A bounded tool-bridge correction is an internal browser attempt, not a
     # second billable Responses HTTP request. Initialize its own complete
@@ -591,7 +618,7 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
                 "timings": state.timings(),
                 "diagnostics": {
                     "responses_v108_dispatch": True,
-                    **({"model_route_fallback": model_route_fallback} if model_route_fallback else {}),
+                    "model_route_mapping": model_route_mapping,
                 },
                 "error": None,
             }, create_only=True)
@@ -622,8 +649,8 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
             release_wallet_admission_hold("request_admission_telemetry_persistence_failed")
             await broker.release(request_id)
             raise
-    if model_route_fallback and isinstance(getattr(state, "diagnostics", None), dict):
-        state.diagnostics["model_route_fallback"] = model_route_fallback
+    if isinstance(getattr(state, "diagnostics", None), dict):
+        state.diagnostics["model_route_mapping"] = model_route_mapping
     registry.busy_clients.add(client_id)
     try:
         # The trusted internal tool-protocol repair is part of the parent
@@ -634,13 +661,22 @@ async def _dispatch(app: FastAPI, request: Request, body: dict[str, Any], princi
             await asyncio.to_thread(
                 authorize_wallet_dispatch, app, request_id, principal,
             )
-        await app.state.chat_request_service.dispatch(
-            client_id,
-            request_id=request_id,
-            prompt=prompt,
-            attachments=scoped_attachments,
-            options=_worker_dispatch_options(requested_model, effective_model, timeout, native_tools),
-        )
+        with model_target_context(
+            effective_model,
+            needs_multimodal=bool(scoped_attachments) or needs_multimodal(body),
+            requested_model=requested_model, server_default_mapping=True,
+            web_chat_request=bool(
+                request.scope.get("chat2api_mode1_web_chat") is True
+                or request.scope.get("chat2api_plugin_execution") is True
+            ),
+        ):
+            await app.state.chat_request_service.dispatch(
+                client_id,
+                request_id=request_id,
+                prompt=prompt,
+                attachments=scoped_attachments,
+                options=_worker_dispatch_options(requested_model, effective_model, timeout, native_tools),
+            )
     except Exception as error:
         registry.busy_clients.discard(client_id)
         # A failed socket send is terminal for this dispatch attempt. Mark the

@@ -6,7 +6,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_live_chatgpt_picker_selection_v148():
+def test_admin_chatgpt_picker_selection_v148_vm():
     if not shutil.which("node"):
         pytest.skip("Node.js is unavailable")
     result = subprocess.run(
@@ -32,11 +32,12 @@ def test_unclickable_observed_model_cannot_be_offered_for_routing():
     assert 'if item["selectable"]' in source
     assert 'if model in disabled or not row["selectable"]' in source
     assert 'raw.selectable === false' in browser
-    assert 'model_selection_evidence:' in browser
-    assert 'model_selection_after:' in browser
+    assert 'model_selection_validated: false' in browser
+    assert 'model_selection_proof_stage: "server-default-no-picker"' in browser
+    assert 'effective_model: null' in browser
 
 
-def test_navigation_aware_model_selection_is_shared_by_admin_and_api():
+def test_navigation_aware_model_selection_remains_admin_only():
     import subprocess
     if not shutil.which("node"):
         pytest.skip("Node.js is unavailable")
@@ -52,7 +53,10 @@ def test_navigation_aware_model_selection_is_shared_by_admin_and_api():
     content = (ROOT / "chrome_extension" / "content_model_library_v145.js").read_text("utf-8")
     assert '"background_model_switch_v149.js"' in entry
     assert "__CHAT2API_MODEL_SWITCH_V149__" in background
-    assert "__CHAT2API_MODEL_SWITCH_V149__" in routing
+    assert "__CHAT2API_MODEL_SWITCH_V149__" not in routing
+    assert 'model_selection_strategy: "server-default-no-ui"' in routing
+    assert "selectValidatedModel" not in routing
+    assert "model_authority" in routing
     assert '"chat2api.model.prepare.v149"' in content
     assert '"chat2api.model.commit.v149"' in content
     assert '"chat2api.model.inspect.v149"' in content

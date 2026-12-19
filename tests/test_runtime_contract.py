@@ -718,22 +718,18 @@ def test_v302_code_fallback_cannot_create_a_second_terminal_owner():
 
 
 
-def test_v304_same_model_authority_rechecks_after_reasoning_and_before_dispatch():
-    """The final identity inspector is a read-only guard, never a second picker."""
+def test_server_default_model_routing_skips_picker_and_reasoning_ui():
     root=ROOT/"chrome_extension"
     router=(root/"model_routing_v2.js").read_text(encoding="utf-8")
-    selector=(root/"background_model_switch_v149.js").read_text(encoding="utf-8")
-    assert "safeConfirmBeforeRequest" in selector
-    assert "model_pre_send_selection_changed" in selector
-    assert "confirmBeforeRequest" in selector
-    assert router.index("await selectValidatedModel(tab.id, requestedModel)") < (
-        router.index("await prepareReasoning(tab.id, requestedReasoning)") ) < (
-        router.index("await prepareAttachments(tab.id, message.attachments") ) < (
-        router.index("authority.safeConfirmBeforeRequest(tab.id,requestedModel)") ) < (
-        router.index('type: "chat2api.request"') )
-    assert "model_selection_proof_stage:" in router
-    assert "model_selection_confirmation_method:" in router
-    assert "safeSelect(tabId, model)" in selector
+    handler=router[router.index("handleServerMessage = async function handleDynamicModelRouting"):]
+    assert 'model_selection_strategy: "server-default-no-ui"' in handler
+    assert "server_default_model" in handler
+    assert "preflightRequest(tab.id, message)" in handler
+    assert "prepareAttachments(tab.id, message.attachments || [])" in handler
+    assert "selectValidatedModel" not in handler
+    assert "safeConfirmBeforeRequest" not in handler
+    assert "prepareReasoning" not in handler
+    assert "chat2api.reasoning.prepare.v7" not in handler
 
 
 
@@ -1101,3 +1097,5 @@ def test_request_v6_upstream_403_is_request_scoped_and_never_send_unconfirmed():
     assert "active.networkUpstreamResponseStatus = status" in recovery
     assert "active.networkUpstreamResponseId = row.streamId" in recovery
     assert "active.networkUpstreamResponseAt = Date.now()" in recovery
+
+# PR branch sync marker: runtime contract tests retain both main and model-routing assertions.

@@ -15,7 +15,11 @@ def test_reasoning_driver_mismatch_is_terminal_not_success():
     assert run.returncode == 0, run.stdout + "\\n" + run.stderr
 
 
-def test_no_unverified_extra_high_to_high_conversion():
+def test_server_default_routing_does_not_apply_or_verify_reasoning_ui_state():
     source = (ROOT / "chrome_extension" / "model_routing_v2.js").read_text(encoding="utf-8")
-    assert 'const legacyLevel = reasoning === "extra-high" ? "high" : reasoning;' not in source
-    assert 'failure.code = "reasoning_level_unsupported";' in source
+    handler = source[source.index("handleServerMessage = async function handleDynamicModelRouting"):]
+    assert "prepareReasoning" not in handler
+    assert "reasoning_default_unverified: true" in handler
+    assert "logical_requested_reasoning: null" in handler
+    assert "delete dispatchOptions.reasoning_level" in handler
+    assert "delete dispatchOptions.reasoning_effort" in handler

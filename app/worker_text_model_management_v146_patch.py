@@ -35,6 +35,11 @@ class MinimumModelSelection(BaseModel):
     model_id: str | None = None
 
 
+class CustomModelSelection(BaseModel):
+    model_id: str
+    label: str | None = None
+
+
 def _model_rows(values: Any, *, verified_only: bool = False) -> list[dict[str, Any]]:
     if not isinstance(values, list):
         return []
@@ -122,7 +127,18 @@ def install_worker_text_model_management_v146_patch(app: FastAPI) -> FastAPI:
     lock = asyncio.Lock()
     disabled = {x for x in data.get("disabled", []) if normalize_concrete_model_id(x) == x}
     history = list(data.get("history") or [])[-800:]
-    minimum_model = normalize_concrete_model_id(data.get("legacy_minimum_model")) if data.get("legacy_minimum_model") else None
+    minimum_model = normalize_concrete_model_id(
+        data.get("default_model") or data.get("legacy_minimum_model")
+    ) if (data.get("default_model") or data.get("legacy_minimum_model")) else None
+    custom_models = {}
+    raw_custom = data.get("custom_models")
+    if isinstance(raw_custom, list):
+        for row in raw_custom[:200]:
+            if not isinstance(row, dict):
+                continue
+            model_id = normalize_concrete_model_id(row.get("id"))
+            if model_id and model_id not in TEXT_SPECIAL_IDS:
+                custom_models[model_id] = str(row.get("label") or model_id)[:140]
     registry.legacy_minimum_model = lambda: minimum_model
     base_touch = registry.touch
     base_supports = registry.supports_model
@@ -136,7 +152,9 @@ def install_worker_text_model_management_v146_patch(app: FastAPI) -> FastAPI:
             })
             del history[:-800]
             _persist(path, {"disabled": sorted(disabled), "history": history,
-                            "legacy_minimum_model": minimum_model})
+                            "legacy_minimum_model": minimum_model,
+                            "default_model": minimum_model,
+                            "custom_models": [{"id": key, "label": value} for key, value in sorted(custom_models.items())]})
 
     async def touch_with_history(
         client_id: str,
@@ -238,13 +256,22 @@ def install_worker_text_model_management_v146_patch(app: FastAPI) -> FastAPI:
                 else "verified-offline" if entry["verified_by"]
                 else "observed-unverified"
             )
+        for model_id, label in sorted(custom_models.items()):
+            models[model_id] = {
+                "id": model_id, "label": label, "state": "custom",
+                "enabled": model_id not in disabled,
+                "observed_by": [], "verified_by": [], "routable_by": [],
+                "source_details": {}, "custom": True,
+            }
         return {
-            "authority": PATCH_ID, "revision": 146,
+            "authority": PATCH_ID, "revision": 147,
             "data": sorted(models.values(), key=lambda item: item["id"]),
             "workers": workers,
             "history": list(reversed(history[-200:])),
             "disabled": sorted(disabled),
             "legacy_minimum_model": minimum_model,
+            "default_model": minimum_model,
+            "custom_models": [{"id": key, "label": value} for key, value in sorted(custom_models.items())],
         }
 
     # Reuse the exact administrator dependency (including future auth updates).
@@ -265,6 +292,8 @@ def install_worker_text_model_management_v146_patch(app: FastAPI) -> FastAPI:
         model = normalize_concrete_model_id(model_id)
         if not model or model in TEXT_SPECIAL_IDS:
             raise HTTPException(400, "Only concrete text models may be managed")
+        if not body.enabled and model == minimum_model:
+            raise HTTPException(409, "Choose another default model before disabling the current default")
         if body.enabled:
             disabled.discard(model)
         else:
@@ -278,12 +307,54 @@ def install_worker_text_model_management_v146_patch(app: FastAPI) -> FastAPI:
         model = normalize_concrete_model_id(body.model_id) if body.model_id else None
         if body.model_id and (not model or model in TEXT_SPECIAL_IDS):
             raise HTTPException(400, "Select a valid concrete text model")
-        # Explicit administrator alias for Free's page default, not picker proof.
-        if model and model in disabled:
-            raise HTTPException(400, "Default mapping model must not be disabled")
+        # This is the single logical default route for all external text model IDs.
+        if model:
+            available = snapshot()["data"]
+            if model in disabled or not any(
+                isinstance(row, dict) and row.get("id") == model and row.get("enabled") is True
+                and row.get("custom") is not True
+                for row in available
+            ):
+                raise HTTPException(400, "Default model must be an enabled Worker-discovered model")
+        previous = minimum_model
         minimum_model = model
-        await record({"event": "admin-set-legacy-minimum", "model_id": model})
-        return {"legacy_minimum_model": model, "authority": PATCH_ID}
+        try:
+            await record({"event": "admin-set-default-model", "model_id": model})
+        except Exception:
+            minimum_model = previous
+            raise
+        return {"default_model": model, "legacy_minimum_model": model, "authority": PATCH_ID}
+
+    @app.post("/api/admin/text-models/custom", dependencies=guard)
+    async def admin_add_custom_text_model(body: CustomModelSelection):
+        model = normalize_concrete_model_id(body.model_id)
+        if not model or model in TEXT_SPECIAL_IDS or model == "default":
+            raise HTTPException(400, "Only valid concrete custom text model IDs may be added")
+        label = str(body.label or model).strip()[:140] or model
+        if model in custom_models or any(row.get("id") == model for row in snapshot()["data"]):
+            raise HTTPException(409, "Model already exists in discovered or custom model management")
+        custom_models[model] = label
+        try:
+            await record({"event": "admin-add-custom-model", "model_id": model, "label": label})
+        except Exception:
+            custom_models.pop(model, None)
+            raise
+        return {"model_id": model, "label": label, "custom": True, "authority": PATCH_ID}
+
+    @app.delete("/api/admin/text-models/custom/{model_id}", dependencies=guard)
+    async def admin_delete_custom_text_model(model_id: str):
+        model = normalize_concrete_model_id(model_id)
+        if not model or model not in custom_models:
+            raise HTTPException(404, "Custom model not found")
+        if minimum_model == model:
+            raise HTTPException(409, "Select another default model before deleting the current default")
+        label = custom_models.pop(model)
+        try:
+            await record({"event": "admin-delete-custom-model", "model_id": model, "label": label})
+        except Exception:
+            custom_models[model] = label
+            raise
+        return {"model_id": model, "deleted": True, "authority": PATCH_ID}
 
     @app.get(ASSET_PATH, include_in_schema=False)
     async def admin_models_asset():
