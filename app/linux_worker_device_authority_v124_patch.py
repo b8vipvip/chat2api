@@ -411,8 +411,11 @@ def _unified_device_delete_plan(
     }
 
 
-def _create_controller_child(store: Any, *, device: dict[str, Any], primary: dict[str, Any], slot: int) -> dict[str, Any]:
-    worker_id = "wrk_" + secrets.token_hex(12)
+def _create_controller_child(
+    store: Any, *, device: dict[str, Any], primary: dict[str, Any], slot: int,
+    worker_id: str | None = None,
+) -> dict[str, Any]:
+    worker_id = str(worker_id or ("wrk_" + secrets.token_hex(12)))
     now = iso(utcnow())
     primary_meta = primary.get("metadata") if isinstance(primary.get("metadata"), dict) else {}
     proxy_summary = primary_meta.get("proxy_summary") if isinstance(primary_meta.get("proxy_summary"), dict) else {}
@@ -423,6 +426,7 @@ def _create_controller_child(store: Any, *, device: dict[str, Any], primary: dic
         "device_name": str(device.get("device_name") or "Linux 设备"),
         "device_pairing_id": str(device.get("device_pairing_id") or ""),
         "worker_slot": slot,
+        "provision_state": "provisioning",
         "controller_worker_id": str(primary.get("worker_id") or ""),
         "shared_device_pairing": True,
         "shared_device_proxy": True,
@@ -706,6 +710,8 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
         return {"data": rows, "authority": "linux-device-v124", "revision": PATCH_REVISION}
 
     device_create_lock = asyncio.Lock()
+    # Serialize slot allocation and provisioning per physical device.
+    device_worker_locks: dict[str, asyncio.Lock] = {}
 
     @app.get("/api/admin/linux-devices/setup-options")
     async def linux_device_setup_options(request: Request) -> dict[str, Any]:
@@ -749,49 +755,86 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
     @app.post("/api/admin/linux-devices/{device_id}/workers")
     async def add_linux_device_worker(device_id: str, request: Request) -> dict[str, Any]:
         admin(request)
-        device = next((row for row in _device_rows(app) if row["device_id"] == device_id), None)
-        if not device:
-            raise HTTPException(404, "Linux 设备不存在")
-        primary = next((row for row in device.get("workers", []) if int(row.get("worker_slot") or 0) == 1), None)
-        if not primary:
-            raise HTTPException(409, "请先完成设备首次安装，再增加 Worker")
-        if str(primary.get("agent_version") or "") != LINUX_WORKER_DEVICE_CONTROLLER_VERSION:
-            raise HTTPException(409, f"请先点击设备列表中的更新，将该设备升级到总控 Agent {LINUX_WORKER_DEVICE_CONTROLLER_VERSION} 后再增加 Worker")
-        occupied = {int(row.get("worker_slot") or 0) for row in device.get("workers", [])}
-        slot = next((value for value in range(MIN_SLOT, MAX_SLOT + 1) if value not in occupied), None)
-        if slot is None:
-            raise HTTPException(409, "此设备已达到 32 个 Worker 上限")
-        child = _create_controller_child(workers, device=device, primary=primary, slot=slot)
-        child_id = str(child.get("worker_id") or "")
-        try:
-            command = await app.state.send_linux_worker_command(
-                str(primary.get("worker_id") or ""),
-                "provision_worker",
-                {"worker_id": child_id, "worker_slot": slot, "device_name": str(device.get("device_name") or "")},
-                wait=True,
-                timeout=150,
-            )
-            result = command.get("result") if isinstance(command, dict) else {}
-            if not isinstance(result, dict) or result.get("ok") is not True:
-                failure = result if isinstance(result, dict) else {}
-                error = str(failure.get("error") or "unknown_error").replace("\r", " ").replace("\n", " ").strip()[:120]
-                detail = str(failure.get("detail") or "").replace("\r", " ").replace("\n", " ").strip()[:360]
-                helper_exit = failure.get("helper_exit_code")
-                suffix = (f" · exit={helper_exit}" if helper_exit is not None else "") + (f" · {detail}" if detail else "")
-                raise HTTPException(502, f"设备总控 Agent 增加 Worker 失败：{error}{suffix}")
-        except Exception:
-            _delete_worker(workers, child_id)
-            raise
-        return {
-            "created": True,
-            "device_id": device_id,
-            "worker_id": child_id,
-            "worker_slot": slot,
-            "shared_pairing": True,
-            "shared_proxy": True,
-            "profile_only_isolation": True,
-            "worker": next((row for row in _device_rows(app) if row["device_id"] == device_id), {}).get("workers", []),
-        }
+        lock = device_worker_locks.setdefault(device_id, asyncio.Lock())
+        async with lock:
+            device = next((row for row in _device_rows(app) if row["device_id"] == device_id), None)
+            if not device:
+                raise HTTPException(404, "Linux 设备不存在")
+            primary = next((row for row in device.get("workers", []) if int(row.get("worker_slot") or 0) == 1), None)
+            if not primary:
+                raise HTTPException(409, "请先完成设备首次安装，再增加 Worker")
+            if str(primary.get("agent_version") or "") != LINUX_WORKER_DEVICE_CONTROLLER_VERSION:
+                raise HTTPException(409, f"请先点击设备列表中的更新，将该设备升级到总控 Agent {LINUX_WORKER_DEVICE_CONTROLLER_VERSION} 后再增加 Worker")
+
+            # Reuse unfinished logical identities after a lost acknowledgement.
+            existing_child = next((
+                row for row in workers.list_public()
+                if not row.get("revoked_at")
+                and str((row.get("metadata") or {}).get("device_id_v124") or "") == device_id
+                and str((row.get("metadata") or {}).get("controller_worker_id") or "") == str(primary.get("worker_id") or "")
+                and str((row.get("metadata") or {}).get("provision_state") or "") in {"provisioning", "provisioning_unknown"}
+            ), None)
+            if existing_child:
+                child_id = str(existing_child.get("worker_id") or "")
+                slot = int((existing_child.get("metadata") or {}).get("worker_slot") or 0)
+            else:
+                occupied = {int(row.get("worker_slot") or 0) for row in device.get("workers", [])}
+                occupied.update(
+                    int((row.get("metadata") or {}).get("worker_slot") or 0)
+                    for row in workers.list_public()
+                    if not row.get("revoked_at")
+                    and str((row.get("metadata") or {}).get("device_id_v124") or "") == device_id
+                )
+                slot = next((value for value in range(MIN_SLOT, MAX_SLOT + 1) if value not in occupied), None)
+                if slot is None:
+                    raise HTTPException(409, "此设备已达到 32 个 Worker 上限")
+                child = _create_controller_child(workers, device=device, primary=primary, slot=slot)
+                child_id = str(child.get("worker_id") or "")
+
+            try:
+                command = await app.state.send_linux_worker_command(
+                    str(primary.get("worker_id") or ""),
+                    "provision_worker",
+                    {"worker_id": child_id, "worker_slot": slot, "device_name": str(device.get("device_name") or "")},
+                    wait=True,
+                    timeout=150,
+                )
+                result = command.get("result") if isinstance(command, dict) else {}
+                if not isinstance(result, dict) or result.get("ok") is not True:
+                    failure = result if isinstance(result, dict) else {}
+                    error = str(failure.get("error") or "unknown_error").replace("\r", " ").replace("\n", " ").strip()[:120]
+                    detail = str(failure.get("detail") or "").replace("\r", " ").replace("\n", " ").strip()[:360]
+                    helper_exit = failure.get("helper_exit_code")
+                    suffix = (f" · exit={helper_exit}" if helper_exit is not None else "") + (f" · {detail}" if detail else "")
+                    raise RuntimeError(f"{error}{suffix}")
+            except Exception as exc:
+                # A timeout/lost acknowledgement is not proof of host failure.
+                # Keep the ID so retries reconcile the same profile and slot.
+                _merge_worker_metadata(workers, child_id, {
+                    "provision_state": "provisioning_unknown",
+                    "provision_last_error": str(exc).replace("\r", " ").replace("\n", " ")[:360],
+                })
+                logger.warning(
+                    "Linux Worker provisioning outcome uncertain; retaining identity device_id=%s worker_id=%s slot=%s error=%s",
+                    device_id, child_id, slot, type(exc).__name__,
+                )
+                raise HTTPException(502, "Worker 创建结果暂时无法确认，已保留原 Worker 身份；请稍后重试，系统将继续核对，不会重复创建。")
+
+            _merge_worker_metadata(workers, child_id, {
+                "provision_state": "provisioned",
+                "provision_last_error": "",
+            })
+            return {
+                "created": True,
+                "reused": bool(existing_child),
+                "device_id": device_id,
+                "worker_id": child_id,
+                "worker_slot": slot,
+                "shared_pairing": True,
+                "shared_proxy": True,
+                "profile_only_isolation": True,
+                "worker": next((row for row in _device_rows(app) if row["device_id"] == device_id), {}).get("workers", []),
+            }
 
     @app.delete("/api/admin/linux-devices/{device_id}")
     async def delete_linux_device(device_id: str, request: Request) -> dict[str, Any]:
