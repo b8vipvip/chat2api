@@ -64,7 +64,6 @@ def test_pairing_diagnostics_keep_current_server_binding_when_worker_window_is_e
 def test_worker_diagnostic_zip_writes_pairing_evidence_instead_of_empty_window_placeholder() -> None:
     source = read("app/linux_worker_diagnostics_patch.py")
 
-    assert 'pairing_evidence = _redact_diagnostic_text(pairing_evidence)' in source
-    assert 'archive.writestr("pairing.log", pairing_evidence)' in source
+    assert 'archive.writestr("pairing.log", _redact_diagnostic_text(pairing_evidence))' in source
     assert 'server_runtime = _server_runtime_for_worker(app, worker_id, client_id)' in source
     assert '"pairing.log": ("pairing", "worker-bind")' not in source
