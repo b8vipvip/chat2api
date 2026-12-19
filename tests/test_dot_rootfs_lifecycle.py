@@ -1,0 +1,187 @@
+from __future__ import annotations
+
+import io
+
+import pytest
+
+from scripts import dot_rootfs_lifecycle as lifecycle
+from scripts import dot_rootfs_checkpoint as checkpoint
+
+
+OWNER = "a" * 64
+TASK = "12345678-1234-1234-1234-123456789abc"
+BASE = "registry.example/desktop@sha256:" + "c" * 64
+NAME = "dot-" + "d" * 32
+TAG = checkpoint.image_tag(OWNER, TASK)
+
+
+def labels():
+    return {
+        lifecycle.DESKTOP_LABEL: "1",
+        lifecycle.OWNER_LABEL: OWNER,
+        lifecycle.TASK_LABEL: TASK,
+        lifecycle.BASE_LABEL: BASE,
+        lifecycle.ROOTFS_LABEL: "1",
+        lifecycle.ROOTFS_READY_LABEL: "1",
+    }
+
+
+def container_row():
+    return {
+        "Name": "/" + NAME,
+        "Config": {"Labels": {
+            lifecycle.DESKTOP_LABEL: "1",
+            lifecycle.OWNER_LABEL: OWNER,
+            lifecycle.TASK_LABEL: TASK,
+            lifecycle.BASE_LABEL: BASE,
+        }},
+        "State": {"Running": False},
+        "Image": "sha256:" + "e" * 64,
+    }
+
+
+def image_row():
+    return {"Id": "sha256:" + "f" * 64, "Config": {"Labels": labels()}}
+
+
+def test_inspect_desktop_container_is_owner_task_and_base_bound(monkeypatch):
+    monkeypatch.setattr(lifecycle, "_docker_json", lambda *args, **kwargs: [container_row()])
+    assert lifecycle.inspect_desktop_container(NAME) == {
+        "name": NAME, "owner": OWNER, "task": TASK, "base_image": BASE,
+        "running": False, "image_id": "sha256:" + "e" * 64,
+    }
+
+
+def test_inspect_ignores_generic_ephemeral_container(monkeypatch):
+    row = container_row()
+    row["Config"]["Labels"] = {"chat2api.dot.ephemeral": "1"}
+    monkeypatch.setattr(lifecycle, "_docker_json", lambda *args, **kwargs: [row])
+    assert lifecycle.inspect_desktop_container(NAME) is None
+
+
+def test_save_container_commits_then_streams_authenticated_docker_archive(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(lifecycle, "inspect_desktop_container", lambda name: {
+        "name": name, "owner": OWNER, "task": TASK, "base_image": BASE,
+        "running": True, "image_id": "sha256:" + "e" * 64,
+    })
+    monkeypatch.setattr(lifecycle, "_run_text", lambda argv, **kwargs: "sha256:" + "f" * 64)
+    monkeypatch.setattr(lifecycle, "_verify_image", lambda *args: image_row())
+
+    class FakeProcess:
+        def __init__(self):
+            self.stdout = io.BytesIO(b"docker-save-archive")
+            self.returncode = None
+        def wait(self, timeout=None):
+            self.returncode = 0
+            return 0
+        def poll(self):
+            return self.returncode
+        def kill(self):
+            self.returncode = -9
+
+    process = FakeProcess()
+    monkeypatch.setattr(lifecycle.subprocess, "Popen", lambda *args, **kwargs: process)
+
+    def write_snapshot(directory, source, key, owner, task, base_image, before_publish=None):
+        seen["archive"] = source.read()
+        seen["identity"] = (owner, task, base_image)
+        if before_publish:
+            before_publish()
+        return {"image_tag": TAG}
+    monkeypatch.setattr(checkpoint, "write_snapshot", write_snapshot)
+
+    result = lifecycle.save_container_rootfs(NAME, tmp_path, b"k" * 32, OWNER, TASK, BASE)
+    assert result["image_tag"] == TAG
+    assert seen["archive"] == b"docker-save-archive"
+    assert seen["identity"] == (OWNER, TASK, BASE)
+
+
+def test_save_refuses_container_from_another_task(tmp_path, monkeypatch):
+    monkeypatch.setattr(lifecycle, "inspect_desktop_container", lambda name: {
+        "name": name, "owner": "b" * 64, "task": TASK, "base_image": BASE,
+        "running": False, "image_id": "",
+    })
+    with pytest.raises(lifecycle.RootfsLifecycleError, match="mismatch"):
+        lifecycle.save_container_rootfs(NAME, tmp_path, b"k" * 32, OWNER, TASK, BASE)
+
+
+def test_restore_loads_only_after_authenticated_snapshot_stream(tmp_path, monkeypatch):
+    target, _ = checkpoint.snapshot_paths(tmp_path, OWNER, TASK)
+    target.write_bytes(b"encrypted")
+    target.chmod(0o600)
+    seen = {}
+
+    class FakeProcess:
+        def __init__(self):
+            class CapturingInput(io.BytesIO):
+                def close(inner_self):
+                    seen["archive"] = inner_self.getvalue()
+                    super().close()
+            self.stdin = CapturingInput()
+            self.stdout = io.BytesIO(b"Loaded image")
+            self.returncode = None
+        def wait(self, timeout=None):
+            self.returncode = 0
+            return 0
+        def poll(self):
+            return self.returncode
+        def kill(self):
+            self.returncode = -9
+
+    process = FakeProcess()
+    monkeypatch.setattr(lifecycle.subprocess, "Popen", lambda *args, **kwargs: process)
+    def restore_snapshot(directory, destination, key, owner, task, base):
+        destination.write(b"verified archive")
+        return {"image_tag": TAG}
+    monkeypatch.setattr(checkpoint, "restore_snapshot", restore_snapshot)
+    monkeypatch.setattr(lifecycle, "_verify_image", lambda *args: image_row())
+
+    assert lifecycle.restore_image(tmp_path, b"k" * 32, OWNER, TASK, BASE) == TAG
+    assert seen["archive"] == b"verified archive"
+
+
+def test_restore_does_not_load_when_snapshot_authentication_fails(tmp_path, monkeypatch):
+    target, _ = checkpoint.snapshot_paths(tmp_path, OWNER, TASK)
+    target.write_bytes(b"encrypted")
+    target.chmod(0o600)
+    calls = []
+
+    class FakeProcess:
+        def __init__(self):
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO()
+            self.returncode = None
+        def wait(self, timeout=None):
+            self.returncode = -9
+            return -9
+        def poll(self):
+            return self.returncode
+        def kill(self):
+            self.returncode = -9
+
+    process = FakeProcess()
+    monkeypatch.setattr(lifecycle.subprocess, "Popen", lambda *args, **kwargs: (calls.append(args[0]) or process))
+    def fail(*args, **kwargs):
+        raise checkpoint.SnapshotCorrupt("authentication failed")
+    monkeypatch.setattr(checkpoint, "restore_snapshot", fail)
+
+    with pytest.raises(checkpoint.SnapshotCorrupt):
+        lifecycle.restore_image(tmp_path, b"k" * 32, OWNER, TASK, BASE)
+    assert calls == [["docker", "load"]]
+    assert process.returncode == -9
+
+
+def test_snapshot_presence_uses_lexists_to_reject_symlinked_files(tmp_path):
+    target, _ = checkpoint.snapshot_paths(tmp_path, OWNER, TASK)
+    target.symlink_to(tmp_path / "missing")
+    assert lifecycle.snapshot_exists(tmp_path, OWNER, TASK) is True
+
+
+def test_image_support_requires_explicit_rootfs_ready_label(monkeypatch):
+    monkeypatch.setattr(lifecycle, "_inspect_image", lambda ref: image_row())
+    assert lifecycle.image_supports_rootfs(BASE) is True
+    row = image_row()
+    row["Config"]["Labels"].pop(lifecycle.ROOTFS_READY_LABEL)
+    monkeypatch.setattr(lifecycle, "_inspect_image", lambda ref: row)
+    assert lifecycle.image_supports_rootfs(BASE) is False

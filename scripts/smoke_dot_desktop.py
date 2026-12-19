@@ -44,7 +44,7 @@ def exchange(process, command):
                 raise RuntimeError("unexpected IPC data")
             reply=json.loads(line)
             if reply.get("ok") is not True:
-                raise RuntimeError("desktop smoke operation failed: "+str(command["action"]))
+                raise RuntimeError("desktop smoke operation failed: "+str(command["action"])+": "+str(reply.get("error") or reply.get("message") or (str(reply.get("error_type") or "")+"@"+str(reply.get("error_stage") or "")) or reply.get("data") or "no error detail"))
             frame=base64.b64decode(reply["frame"],validate=True)
             assert frame.startswith(b"\xff\xd8") and frame.endswith(b"\xff\xd9")
             assert len(frame)<=24000
@@ -61,11 +61,21 @@ def main():
         raise SystemExit("invalid trusted image reference")
     name="dot-smoke-"+uuid.uuid4().hex
     cmd=["docker","run","--rm","-i","--name",name,"--pull=never",
-         "--runtime="+args.runtime,"--network=none","--read-only","--init",
+         "--runtime="+args.runtime,"--network=none","--init",
          "--cap-drop=ALL","--security-opt=no-new-privileges","--user=65532:65532",
          "--pids-limit=128","--memory=512m","--memory-swap=512m","--cpus=1",
-         "--ulimit=nofile=256:256","--ulimit=fsize=8388608:8388608",
-         "--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=96m,mode=1777","--env","HOME=/tmp",
+         "--ulimit=nofile=256:256","--ulimit=fsize=1073741824:1073741824",
+         "--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=96m,mode=1777",
+         "--tmpfs","/home/dot/runtime:rw,nosuid,nodev,noexec,size=16m,mode=700,uid=65532,gid=65532",
+         "--tmpfs","/home/dot/cache:rw,nosuid,nodev,noexec,size=64m,mode=700,uid=65532,gid=65532",
+         "--tmpfs","/home/dot/.config:rw,nosuid,nodev,noexec,size=32m,mode=700,uid=65532,gid=65532",
+         "--tmpfs","/home/dot/workspace/.ssh:rw,nosuid,nodev,noexec,size=16m,mode=700,uid=65532,gid=65532",
+         "--tmpfs","/home/dot/workspace/.gnupg:rw,nosuid,nodev,noexec,size=16m,mode=700,uid=65532,gid=65532",
+         "--tmpfs","/home/dot/workspace/.local/share/keyrings:rw,nosuid,nodev,noexec,size=16m,mode=700,uid=65532,gid=65532",
+         "--tmpfs","/home/dot/workspace/.local/share/kwallet:rw,nosuid,nodev,noexec,size=16m,mode=700,uid=65532,gid=65532",
+         "--tmpfs","/home/dot/workspace/.cache:rw,nosuid,nodev,noexec,size=64m,mode=700,uid=65532,gid=65532",
+         "--tmpfs","/home/dot/shell-history:rw,nosuid,nodev,noexec,size=8m,mode=700,uid=65532,gid=65532",
+         "--env","DOT_DESKTOP_ROOTFS_REQUIRED=1",
          "--entrypoint","python3",args.image,"-I","-B","/opt/dot/desktop.py"]
     process=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE)
     try:
