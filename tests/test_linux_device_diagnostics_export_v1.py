@@ -57,12 +57,12 @@ def test_diagnostic_export_redacts_credentials_before_archiving():
     from app.linux_worker_diagnostics_patch import _redact_diagnostic_text
 
     source = (
-        'Authorization: Bearer bearer-secret\\n'
-        'Cookie: sessionid=session-secret\\n'
+        'Authorization: Bearer bearer-secret\n'
+        'Cookie: sessionid=session-secret\n'
         '{"worker_token":"worker-secret","api_key":"api-secret",'
-        '"password":"password-secret","totp_secret":"totp-secret"}\\n'
-        'https://example.invalid/path?access_token=query-secret&safe=1\\n'
-        '-----BEGIN PRIVATE KEY-----\\nprivate-key-secret\\n-----END PRIVATE KEY-----'
+        '"password":"password-secret","totp_secret":"totp-secret"}\n'
+        'https://example.invalid/path?access_token=query-secret&safe=1\n'
+        '-----BEGIN PRIVATE KEY-----\nprivate-key-secret\n-----END PRIVATE KEY-----'
     )
     cleaned = _redact_diagnostic_text(source)
     for secret in (
