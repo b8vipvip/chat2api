@@ -67,3 +67,23 @@ assert.equal(rich.spliceVerifiedCodeIntoCanonical(
   withBlankLines.text,rawEnriched,[codeWithBlanks]).text,withBlankLines.text);
 assert.ok(source.includes("const enriched=blockMarkdown(clone);"),
   "full editor source may never be globally normalized before exact merge");
+
+// The editor document includes terminal source newlines. A separate
+// newline closes the Markdown fence, and does not count as editor content.
+const exactDoc=code+"\n\n";
+const exactFence="\x60\x60\x60python\n"+exactDoc+"\n\x60\x60\x60";
+const exactEnriched=enriched.replace(fence,exactFence);
+const placed=rich.spliceVerifiedCodeIntoCanonical(sourceText,exactEnriched,[exactDoc]);
+assert.equal(placed.integrated,1);
+assert.ok(placed.text.includes(exactFence));
+assert.equal(rich.spliceVerifiedCodeIntoCanonical(placed.text,exactEnriched,[exactDoc]).integrated,1);
+for(const wrong of [fence,exactFence.replace(exactDoc,exactDoc+"\n")]){
+  const canonical=placed.text.replace(exactFence,wrong);
+  const denied=rich.spliceVerifiedCodeIntoCanonical(canonical,exactEnriched,[exactDoc]);
+  assert.equal(denied.integrated,0,"different terminal source newlines are not verified code");
+  assert.equal(denied.reason,"existing-code-fence-trailing-newlines-mismatch");
+  assert.equal(denied.text,canonical,"do not insert a duplicate or overwrite a nonmatching block");
+}
+const missingFromEnrichment=rich.spliceVerifiedCodeIntoCanonical(sourceText,enriched,[exactDoc]);
+assert.equal(missingFromEnrichment.integrated,0,"incomplete enrichment cannot certify editor content");
+assert.equal(missingFromEnrichment.text,sourceText);

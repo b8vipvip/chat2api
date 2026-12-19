@@ -798,30 +798,38 @@
       }
       return -1;
     };
-    // Equal code text in multiple different editor cards does not
-    // identify two different positions. Never pass a partial or guessed
-    // multi-editor merge to the single terminal owner.
-    if (new Set(codeTexts.map(doc=>String(doc||"").replace(/\r\n?/g,"\n").replace(/\n+$/g,""))).size
+    const editorSource = doc => String(doc || "").replace(/\r\n?/g, "\n");
+    const withoutTerminalNewlines = body => body.replace(/\n+$/g, "");
+    // Keep the existing ambiguity rule even when two editor cards differ
+    // only by their terminal source newlines.
+    if (new Set(codeTexts.map(doc=>withoutTerminalNewlines(editorSource(doc)))).size
         !==codeTexts.length)
       return {text:source,integrated:0,reason:"duplicate-editor-text-ambiguous"};
     let result=source, inserted=0;
     for (const doc of codeTexts) {
-      const body=String(doc||"").replace(/\r\n?/g,"\n").replace(/\n+$/g,"");
-      if (!body || body.length>150000) return {text:source,integrated:0,reason:"invalid-verified-code"};
-      if (result.includes(body)) {
-        // A raw substring in a paragraph, table, quotation or JS string is
-        // NOT proof that the verified CodeMirror source was delivered as a
-        // positioned Markdown code block. Accept idempotence only for one
-        // exact fenced block; anything else is ambiguous and fail-closed.
+      const body=editorSource(doc), textKey=withoutTerminalNewlines(body);
+      if (!textKey || body.length>150000)
+        return {text:source,integrated:0,reason:"invalid-verified-code"};
+      const matchesTextKey=match=>withoutTerminalNewlines(String(match[2]))===textKey;
+      if (result.includes(textKey)) {
+        // A raw substring is not proof of a positioned Markdown code block.
+        // Count potential occurrences conservatively, but certify only exact
+        // source bytes (the fence separator is not part of the captured body).
         const existing=[...result.matchAll(/(?:^|\n)(`{3,}|~{3,})[^\n]*\n([\s\S]*?)\n\1(?=\n|$)/g)]
-          .filter(match=>String(match[2]).replace(/\n+$/g,"")===body);
-        if (existing.length===1) { inserted++;continue; }
+          .filter(matchesTextKey);
+        if (existing.length===1) {
+          if (existing[0][2]!==body)
+            return {text:source,integrated:0,reason:"existing-code-fence-trailing-newlines-mismatch"};
+          inserted++;continue;
+        }
         return {text:source,integrated:0,
           reason:existing.length ? "existing-code-fence-ambiguous"
             : "editor-code-plain-text-ambiguous"};
       }
-      const matches=blocks.filter(match=>String(match[2]).replace(/\n+$/g,"")===body);
+      const matches=blocks.filter(matchesTextKey);
       if (matches.length!==1) return {text:source,integrated:0,reason:"code-fence-not-unique"};
+      if (matches[0][2]!==body)
+        return {text:source,integrated:0,reason:"code-fence-trailing-newlines-mismatch"};
       const match=matches[0], start=match.index+(match[0].startsWith("\n")?1:0);
       const prefix=enriched.slice(0,start), suffix=enriched.slice(match.index+match[0].length);
       const before=uniqueMatch(prefix,"before",result);
