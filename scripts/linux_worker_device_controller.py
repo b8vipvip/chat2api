@@ -396,10 +396,16 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
             if int(registered["worker_slot"]) != child_slot:
                 provision_event("identity_conflict", existing_slot=int(registered["worker_slot"]))
                 return {"ok": False, "error": "worker_identity_slot_conflict"}
-            _register_child(worker_id, child_slot, device_name)
-            _load_remote_modules(child_slot)
-            provision_event("already_registered", elapsed_ms=int((time.monotonic()-started)*1000))
-            return {"ok": True, "worker_id": worker_id, "worker_slot": child_slot, "already_registered": True, "profile": _slot_layout(child_slot)["profile"]}
+            runtime = _slot_runtime_ready(child_slot)
+            if runtime["ready"]:
+                _register_child(worker_id, child_slot, device_name)
+                _load_remote_modules(child_slot)
+                provision_event("already_registered", elapsed_ms=int((time.monotonic()-started)*1000), runtime=runtime)
+                return {"ok": True, "worker_id": worker_id, "worker_slot": child_slot, "already_registered": True, "profile": _slot_layout(child_slot)["profile"]}
+            # The registry may have been committed before a previous helper
+            # failure or lost acknowledgement. Do not mistake identity presence
+            # for successful provisioning; continue through the idempotent helper.
+            provision_event("registered_runtime_not_ready", runtime=runtime)
         if slot_owner:
             reconciliation = _reconcile_stale_slot_owner(worker_id, child_slot, device_name)
             if not reconciliation.get("reclaimed"):
