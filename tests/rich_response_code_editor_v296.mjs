@@ -69,3 +69,18 @@ assert.notEqual(rich.extractMarkdown(plainLookalike),fence,"prose is not recogni
 const duplicate = new Element("DIV",[rawPre(),rawPre()]);
 assert.equal(rich.extractMarkdown(duplicate),[fence,fence].join("\n\n")
   .replace(/[ \t]+\n/g,"\n").replace(/\n{3,}/g,"\n\n"),"ambiguous matches keep old behavior");
+
+// Visible source can end with blank lines. The final line break before a
+// Markdown close fence is framing; it cannot stand in for source line breaks.
+const bodyWithTrailingLines=body+"\n\n";
+const fencedWithTrailingLines="```\n"+bodyWithTrailingLines+"\n```";
+const trailingPre=()=>new Element("PRE",[new Element("CODE",[txt(bodyWithTrailingLines)])]);
+const trailingEditor=()=>new Element("DIV",[],bodyWithTrailingLines.split("\n"));
+const trailingStandalone=()=>new Element("P",[new Element("CODE",[txt(bodyWithTrailingLines)])]);
+for(const make of [trailingPre,trailingEditor,trailingStandalone]){
+  assert.equal(rich.extractMarkdown(make()),fencedWithTrailingLines,make.name);
+  const final=await rich.captureFinalMarkdown(new Element("DIV",[make(),new Element("P",[txt("TAIL")])]));
+  assert.equal(final.text,fencedWithTrailingLines+"\n\nTAIL",make.name);
+}
+assert.equal(rich.extractMarkdown(new Element("P",[new Element("CODE",[txt("x\n")])])),
+  "`x`","a single-line inline CODE keeps its existing presentation");

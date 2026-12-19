@@ -562,8 +562,9 @@
       const text = raw.trim();
       if (!text) return "";
       if (text.includes("\n")) {
-        // Do not use the inline-code trim for the body of a fence.
-        const body = raw.replace(/\n+$/, "");
+        // The newline before the closing fence is framing; preserve any
+        // source newlines in addition to it, just like other literal spaces.
+        const body = raw;
         const language = languageOf(node) || languageOf(node.parentElement);
         const ticks = "`".repeat(Math.max(3, ...[...body.matchAll(/`+/g)].map(hit => hit[0].length + 1)));
         const fenced = ticks + language + "\n" + body + "\n" + ticks;
@@ -673,7 +674,7 @@
       const monacoVirtual = monaco.length > 0 &&
         !((total > 0 && total <= monaco.length) || viewportComplete);
       if (!lines.length || cmVirtual || monacoVirtual) return "";
-      const text = lines.map(line => String(line.textContent || "")).join("\n").replace(/\r\n?/g,"\n").replace(/\n+$/, "");
+      const text = lines.map(line => String(line.textContent || "")).join("\n").replace(/\r\n?/g,"\n");
       if (!text.trim() || text.length > 150000) return "";
       const ticks = "`".repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map(hit=>hit[0].length+1)));
       const fenced = ticks + languageOf(node) + "\n" + text + "\n" + ticks;
@@ -681,7 +682,7 @@
       return fenced;
     }
     if (tag === "pre") {
-      const text = String(node.querySelector("code")?.textContent || node.textContent || "").replace(/\r\n?/g, "\n").replace(/\n+$/, "");
+      const text = String(node.querySelector("code")?.textContent || node.textContent || "").replace(/\r\n?/g, "\n");
       const language = languageOf(node);
       const ticks = "`".repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map(hit=>hit[0].length+1)));
       const fenced = ticks + language + "\n" + text + "\n" + ticks;
