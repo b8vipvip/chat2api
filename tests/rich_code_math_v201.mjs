@@ -4,8 +4,8 @@ import {readFileSync} from "node:fs";
 import {runInNewContext} from "node:vm";
 
 const source=readFileSync(new URL("../chrome_extension/content_rich_response_v69.js",import.meta.url),"utf8");
-const a=source.indexOf("  function inlineMarkdown(node) {");
-const b=source.indexOf("  function inlineChildren(node) {",a);
+const a=source.indexOf("  function inlineMarkdown(");
+const b=source.indexOf("  function inlineChildren(",a);
 assert.ok(a>0 && b>a);
 class Elem {
   constructor(tag,text,cls=""){this.tagName=tag;this.textContent=text;this.className=cls;
@@ -28,4 +28,11 @@ test("KaTeX inline and display math retain LaTeX markers",()=>{
   assert.equal(inline(math),"\\(R = p\\times n\\)");
   const display=new Elem("SPAN","","katex-display");display.annotation={textContent:"C = f + v"};
   assert.ok(inline(display).includes("\\[C = f + v\\]"));
+});
+test("standalone multiline code retains indentation from the first line",()=>{
+  const code=new Elem("CODE","    value_01 = 1\r\n    value_02 = 2\r\n","language-python");
+  assert.equal(inline(code),"\n\n```python\n    value_01 = 1\n    value_02 = 2\n```\n\n");
+});
+test("single-line inline code keeps its legacy surrounding-whitespace handling",()=>{
+  assert.equal(inline(new Elem("CODE","   value_01   ")), "`value_01`");
 });

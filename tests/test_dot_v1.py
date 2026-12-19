@@ -1039,10 +1039,17 @@ def test_runtime_lease_keeper_refreshes_local_deadline_for_long_multi_agent_work
     runtime=DotRuntime(SimpleNamespace(state=SimpleNamespace()),store)
 
     async def scenario():
+        async def wait_for_renewal():
+            while task["lease_until"] <= original:
+                await asyncio.sleep(0.005)
+
         keeper=asyncio.create_task(runtime.keep_task_lease(task))
-        await asyncio.sleep(0.04)
-        keeper.cancel()
-        await asyncio.gather(keeper,return_exceptions=True)
+        try:
+            # Observe the deadline change rather than racing SQLite/thread startup.
+            await asyncio.wait_for(wait_for_renewal(), timeout=1)
+        finally:
+            keeper.cancel()
+            await asyncio.gather(keeper,return_exceptions=True)
 
     asyncio.run(scenario())
     assert task["lease_until"]>original
