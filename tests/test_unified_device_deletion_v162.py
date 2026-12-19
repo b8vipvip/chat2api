@@ -143,3 +143,39 @@ def test_device_deletion_backend_is_authenticated_and_requires_explicit_confirma
     assert "data-unified-delete-device" in ui
     assert 'confirm:"DELETE_DEVICE"' in ui
     assert 'method:"DELETE"' in ui
+
+
+def test_delete_plan_resolves_every_linux_device_that_must_share_provisioning_lock() -> None:
+    from app.linux_worker_device_authority_v124_patch import _device_lock_ids_for_delete
+
+    devices = [
+        {"device_id": "linux_a", "install_id": "install_a",
+         "workers": [worker("wrk_primary"), worker("wrk_child")]},
+        {"device_id": "linux_b", "install_id": "install_b",
+         "workers": [worker("wrk_other")]},
+    ]
+    worker_rows = [
+        worker("wrk_primary", device_id_v124="linux_a"),
+        worker("wrk_child", device_id_v124="linux_a"),
+        worker("wrk_other", device_id_v124="linux_b"),
+    ]
+    plan = {"device_key": "linux:linux_a", "install_id": "install_a",
+            "worker_ids": ["wrk_primary", "wrk_child"]}
+    assert _device_lock_ids_for_delete(plan, devices, worker_rows) == ["linux_a"]
+
+
+def test_delete_routes_share_the_same_per_device_lock_as_worker_provisioning() -> None:
+    source = (ROOT / "app" / "linux_worker_device_authority_v124_patch.py").read_text(encoding="utf-8")
+    legacy_delete = source.split('@app.delete("/api/admin/linux-devices/{device_id}")', 1)[1].split(
+        '\\n    # Unified device actions', 1
+    )[0]
+    assert 'device_worker_locks.setdefault(device_id, asyncio.Lock())' in legacy_delete
+    assert "async with lock:" in legacy_delete
+
+    unified_delete = source.split('@app.delete("/api/admin/unified-devices")', 1)[1].split(
+        '\\n    @app.get("/api/admin/linux-legacy-records")', 1
+    )[0]
+    assert "_device_lock_ids_for_delete(" in unified_delete
+    assert "await lock.acquire()" in unified_delete
+    assert "for lock in reversed(acquired_locks):" in unified_delete
+    assert "lock.release()" in unified_delete

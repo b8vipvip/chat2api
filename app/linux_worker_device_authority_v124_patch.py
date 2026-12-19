@@ -411,6 +411,41 @@ def _unified_device_delete_plan(
     }
 
 
+
+def _device_lock_ids_for_delete(
+    plan: dict[str, Any],
+    devices: list[dict[str, Any]],
+    worker_rows: list[dict[str, Any]],
+) -> list[str]:
+    """Resolve every Linux device whose provisioning can mutate a delete plan."""
+    selected_workers = {str(value) for value in plan.get("worker_ids", []) if value}
+    install_id = str(plan.get("install_id") or "")
+    device_ids: set[str] = set()
+    for device in devices:
+        device_id = str(device.get("device_id") or "")
+        if not device_id:
+            continue
+        device_install_id = str(device.get("install_id") or "")
+        device_workers = {
+            str(row.get("worker_id") or "")
+            for row in device.get("workers") or []
+            if isinstance(row, dict)
+        }
+        if (install_id and device_install_id == install_id) or (selected_workers & device_workers):
+            device_ids.add(device_id)
+    for worker in worker_rows:
+        worker_id = str(worker.get("worker_id") or "")
+        if worker_id not in selected_workers:
+            continue
+        metadata = worker.get("metadata") if isinstance(worker.get("metadata"), dict) else {}
+        device_id = str(metadata.get("device_id_v124") or "")
+        if device_id:
+            device_ids.add(device_id)
+    kind, separator, identity = str(plan.get("device_key") or "").partition(":")
+    if separator and kind == "linux" and identity:
+        device_ids.add(identity)
+    return sorted(device_ids)
+
 def _create_controller_child(
     store: Any, *, device: dict[str, Any], primary: dict[str, Any], slot: int,
     worker_id: str | None = None,
@@ -839,20 +874,22 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
     @app.delete("/api/admin/linux-devices/{device_id}")
     async def delete_linux_device(device_id: str, request: Request) -> dict[str, Any]:
         admin(request)
-        device = next((row for row in _device_rows(app) if row["device_id"] == device_id), None)
-        if not device:
-            raise HTTPException(404, "Linux 设备不存在")
-        online = [row for row in device.get("workers", []) if _recent(row)]
-        if online:
-            raise HTTPException(409, "设备仍有在线 Worker，请先在目标 Linux 主机卸载后再彻底删除")
-        worker_ids = [str(row.get("worker_id") or "") for row in device.get("workers", []) if row.get("worker_id")]
-        install_ids = [str(device.get("install_id") or "")]
-        for worker_id in worker_ids:
-            _delete_worker(workers, worker_id)
-        for install_id in install_ids:
-            if install_id:
-                _delete_install_and_enrollment(app, install_id)
-        return {"deleted": True, "device_id": device_id, "workers_deleted": worker_ids, "installations_deleted": install_ids}
+        lock = device_worker_locks.setdefault(device_id, asyncio.Lock())
+        async with lock:
+            device = next((row for row in _device_rows(app) if row["device_id"] == device_id), None)
+            if not device:
+                raise HTTPException(404, "Linux 设备不存在")
+            online = [row for row in device.get("workers", []) if _recent(row)]
+            if online:
+                raise HTTPException(409, "设备仍有在线 Worker，请先在目标 Linux 主机卸载后再彻底删除")
+            worker_ids = [str(row.get("worker_id") or "") for row in device.get("workers", []) if row.get("worker_id")]
+            install_ids = [str(device.get("install_id") or "")]
+            for worker_id in worker_ids:
+                _delete_worker(workers, worker_id)
+            for install_id in install_ids:
+                if install_id:
+                    _delete_install_and_enrollment(app, install_id)
+            return {"deleted": True, "device_id": device_id, "workers_deleted": worker_ids, "installations_deleted": install_ids}
 
     # Unified device actions are not pairing-code operations. All visible
     # equipment rows (including orphan and never-paired records) support one
@@ -900,37 +937,60 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
         key = str(body.get("device_key") or "")
         async with unified_delete_lock:
             try:
-                plan = await unified_delete_plan(key)
+                initial_plan = await unified_delete_plan(key)
             except KeyError as exc:
                 raise HTTPException(404, str(exc)) from exc
             except ValueError as exc:
                 raise HTTPException(409, str(exc)) from exc
-            # Close live sockets and revoke remote/login sessions before
-            # deleting persistent Worker identities and enrollments.
-            for worker_id in plan["worker_ids"]:
-                sessions = getattr(app.state, "worker_login_sessions", None)
-                if sessions:
-                    sessions.revoke(worker_id)
-                socket = app.state.worker_sockets.pop(worker_id, None)
-                if socket:
+
+            # Provisioning and deletion must share the same per-device lock.
+            # Resolve all affected Linux devices, acquire in sorted order, then
+            # recompute the authoritative plan after any in-flight provisioner.
+            lock_ids = _device_lock_ids_for_delete(
+                initial_plan, _device_rows(app), workers.list_public(),
+            )
+            acquired_locks: list[asyncio.Lock] = []
+            try:
+                for lock_id in lock_ids:
+                    lock = device_worker_locks.setdefault(lock_id, asyncio.Lock())
+                    await lock.acquire()
+                    acquired_locks.append(lock)
+                try:
+                    plan = await unified_delete_plan(key)
+                except KeyError as exc:
+                    raise HTTPException(404, str(exc)) from exc
+                except ValueError as exc:
+                    raise HTTPException(409, str(exc)) from exc
+
+                # Close live sockets and revoke remote/login sessions before
+                # deleting persistent Worker identities and enrollments.
+                for worker_id in plan["worker_ids"]:
+                    sessions = getattr(app.state, "worker_login_sessions", None)
+                    if sessions:
+                        sessions.revoke(worker_id)
+                    socket = app.state.worker_sockets.pop(worker_id, None)
+                    if socket:
+                        try:
+                            await socket.close(code=4003, reason="Device deleted by administrator")
+                        except Exception:
+                            logger.exception("worker socket close during device deletion: %s", worker_id)
+                    _delete_worker(workers, worker_id)
+                if plan["install_id"]:
+                    _delete_install_and_enrollment(app, plan["install_id"])
+                for client_id in plan["client_ids"]:
                     try:
-                        await socket.close(code=4003, reason="Device deleted by administrator")
-                    except Exception:
-                        logger.exception("worker socket close during device deletion: %s", worker_id)
-                _delete_worker(workers, worker_id)
-            if plan["install_id"]:
-                _delete_install_and_enrollment(app, plan["install_id"])
-            for client_id in plan["client_ids"]:
-                try:
-                    await app.state.registry.delete_client(client_id)
-                except KeyError:
-                    pass
-            for pairing_id in plan["pairing_ids"]:
-                try:
-                    await app.state.pairings.delete(pairing_id)
-                except KeyError:
-                    pass
-            return {"deleted": True, **plan}
+                        await app.state.registry.delete_client(client_id)
+                    except KeyError:
+                        pass
+                for pairing_id in plan["pairing_ids"]:
+                    try:
+                        await app.state.pairings.delete(pairing_id)
+                    except KeyError:
+                        pass
+                return {"deleted": True, **plan}
+            finally:
+                for lock in reversed(acquired_locks):
+                    lock.release()
 
     @app.get("/api/admin/linux-legacy-records")
     async def list_legacy_linux_records(request: Request) -> dict[str, Any]:
