@@ -20,7 +20,7 @@ MAX_DIAGNOSTICS_BYTES = 50 * 1024 * 1024
 logger = logging.getLogger("chat2api.worker_diagnostics")
 
 
-async _SECRET_JSON_RE = re.compile(
+_SECRET_JSON_RE = re.compile(
     r"""(?i)(["'](?:authorization|proxy-authorization|x-worker-token|worker[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|totp[_-]?secret|cookie|set-cookie)["']\s*:\s*")[^"\r\n]*(")"""
 )
 _SECRET_PLAIN_RE = re.compile(
@@ -47,7 +47,7 @@ def _redact_diagnostic_text(value: str) -> str:
     return text
 
 
-def _response_bytes(response: Response) -> bytes:
+async def _response_bytes(response: Response) -> bytes:
     body = getattr(response, "body", None)
     if body is not None:
         return bytes(body)
