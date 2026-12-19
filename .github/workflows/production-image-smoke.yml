@@ -104,7 +104,7 @@ jobs:
           bootstrap_text = bootstrap.read_text()
           assert "--pairing-code" in bootstrap_text
           assert "ReadWritePaths=/etc/chat2api-worker /var/lib/chat2api-worker/controller /etc/systemd/system /home/chat2api/.config" in bootstrap_text
-          assert "agent_version:\"0.3.13\"" in bootstrap_text
+          assert "agent_version:\"0.3.14\"" in bootstrap_text
           assert "linux_worker_extension_pair.py" in bootstrap_text
           assert "linux_worker_device_controller.py" in bootstrap_text
           assert "linux_worker_device_controller_helper.sh" in bootstrap_text
@@ -195,7 +195,7 @@ jobs:
           assert "Runtime.evaluate" in pairer and "extension_pairing_code" in pairer
           assert "worker.heartbeat" in controller and "target_worker_id" in controller
           assert "provision_worker" in controller and "shared_proxy_via_primary_only" in controller
-          assert "AGENT_VERSION = \"0.3.13\"" in controller
+          assert "AGENT_VERSION = \"0.3.14\"" in controller
           assert "\"device_controller_revision\": 130" in controller
           assert "resource_diagnostic_cancel" in controller
           assert "resource_diagnostic_cancel" in resource_tool_control

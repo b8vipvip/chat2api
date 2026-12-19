@@ -41,7 +41,7 @@ def test_linux_worker_controller_version_is_shared_by_upgrade_and_device_admissi
     controller = (ROOT / "scripts" / "linux_worker_device_controller.py").read_text(encoding="utf-8")
     bootstrap = (ROOT / "scripts" / "bootstrap_linux_worker.sh").read_text(encoding="utf-8")
     authority = (ROOT / "app" / "linux_worker_device_authority_v124_patch.py").read_text(encoding="utf-8")
-    assert LINUX_WORKER_DEVICE_CONTROLLER_VERSION == TARGET_AGENT_VERSION == "0.3.13"
+    assert LINUX_WORKER_DEVICE_CONTROLLER_VERSION == TARGET_AGENT_VERSION == "0.3.14"
     assert f'AGENT_VERSION = "{TARGET_AGENT_VERSION}"' in controller
     assert f'agent_version:"{TARGET_AGENT_VERSION}"' in bootstrap
     assert "LINUX_WORKER_DEVICE_CONTROLLER_VERSION" in authority

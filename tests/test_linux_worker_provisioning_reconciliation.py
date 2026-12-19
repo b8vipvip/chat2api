@@ -45,6 +45,61 @@ def test_register_child_rejects_moving_an_existing_worker_to_another_slot(tmp_pa
     assert registry.read_text(encoding="utf-8") == before
 
 
+def test_reconcile_stale_slot_owner_reclaims_only_when_runtime_is_fully_stopped(tmp_path, monkeypatch):
+    registry = tmp_path / "workers.json"
+    monkeypatch.setattr(controller, "REGISTRY", registry)
+    controller._register_child("wrk_orphan", 2, "tx-03a")
+    controller._register_child("wrk_other", 3, "tx-03a")
+    monkeypatch.setattr(controller, "_slot_runtime_ready", lambda slot: {
+        "xvfb_active": False, "chrome_active": False, "profile_process": False,
+        "cdp_ready": False, "ready": False,
+    })
+
+    result = controller._reconcile_stale_slot_owner("wrk_current", 2, "tx-03a")
+
+    assert result["reclaimed"] is True
+    assert result["previous_worker_id"] == "wrk_orphan"
+    assert result["profile_preserved"] is True
+    payload = json.loads(registry.read_text(encoding="utf-8"))
+    assert {row["worker_slot"]: row["worker_id"] for row in payload["workers"]} == {
+        2: "wrk_current", 3: "wrk_other"
+    }
+
+
+def test_reconcile_stale_slot_owner_fails_closed_when_any_runtime_component_is_active(tmp_path, monkeypatch):
+    registry = tmp_path / "workers.json"
+    monkeypatch.setattr(controller, "REGISTRY", registry)
+    controller._register_child("wrk_orphan", 2, "tx-03a")
+    before = registry.read_text(encoding="utf-8")
+    monkeypatch.setattr(controller, "_slot_runtime_ready", lambda slot: {
+        "xvfb_active": False, "chrome_active": True, "profile_process": False,
+        "cdp_ready": False, "ready": False,
+    })
+
+    result = controller._reconcile_stale_slot_owner("wrk_current", 2, "tx-03a")
+
+    assert result["reclaimed"] is False
+    assert result["reason"] == "slot_runtime_active"
+    assert registry.read_text(encoding="utf-8") == before
+
+
+def test_reconcile_stale_slot_owner_preserves_existing_chrome_profile(tmp_path, monkeypatch):
+    registry = tmp_path / "workers.json"
+    profile = tmp_path / "chrome-profile"
+    profile.mkdir()
+    (profile / "Preferences").write_text("keep-session", encoding="utf-8")
+    monkeypatch.setattr(controller, "REGISTRY", registry)
+    controller._register_child("wrk_orphan", 2, "tx-03a")
+    monkeypatch.setattr(controller, "_slot_runtime_ready", lambda slot: {
+        "xvfb_active": False, "chrome_active": False, "profile_process": False,
+        "cdp_ready": False, "ready": False,
+    })
+
+    controller._reconcile_stale_slot_owner("wrk_current", 2, "tx-03a")
+
+    assert (profile / "Preferences").read_text(encoding="utf-8") == "keep-session"
+
+
 def test_admin_provisioning_keeps_uncertain_worker_identity_and_serializes_per_device():
     source = (Path(__file__).resolve().parents[1] / "app" / "linux_worker_device_authority_v124_patch.py").read_text(encoding="utf-8")
     route = source.split('@app.post("/api/admin/linux-devices/{device_id}/workers")', 1)[1]
