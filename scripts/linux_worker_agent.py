@@ -30,15 +30,7 @@ if __package__:
     )
 else:
     from linux_worker_proxy import ProxyConfigError, build_xray_config
-    from linux_worker_remote_login import (
-        capture_frame,
-        close_session,
-        inject_worker_binding,
-        open_session,
-        open_remote_session,
-        send_input,
-        session_active,
-    )
+    from linux_worker_remote_login import capture_frame, close_session, inject_worker_binding, open_session, open_remote_session, send_input, session_active
 
 
 AGENT_VERSION = "0.3.4"
