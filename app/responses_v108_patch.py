@@ -14,7 +14,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from .api_keys import ApiPrincipal
-from .responses_multimodal_input_v183 import needs_multimodal, resolve_responses_attachments
+from .responses_multimodal_input_v183 import needs_multimodal, resolve_responses_attachments, unsupported_input_content_types
 from .media_handoff import StreamMediaMarkerGate
 from .token_usage import usage_for
 from .telemetry import DuplicateRequestIdentity
@@ -948,6 +948,13 @@ def install_responses_v108_patch(app: FastAPI) -> FastAPI:
             return _error("Request body must be valid JSON")
         if not isinstance(body, dict):
             return _error("Request body must be a JSON object")
+        unsupported_parts = unsupported_input_content_types(body)
+        if unsupported_parts:
+            return _error(
+                "Unsupported input content type(s): " + ", ".join(unsupported_parts),
+                param="input",
+                code="unsupported_input_content_type",
+            )
         from .responses_image_tool_v182 import is_image_generation_request
         if principal.kind != "master" and "admin" not in principal.scopes and "chat" not in principal.scopes:
             if not ("images" in principal.scopes and is_image_generation_request(body)):
