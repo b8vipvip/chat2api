@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import re
 import zipfile
 import time
 
@@ -19,7 +20,38 @@ MAX_DIAGNOSTICS_BYTES = 50 * 1024 * 1024
 logger = logging.getLogger("chat2api.worker_diagnostics")
 
 
-async def _response_bytes(response: Response) -> bytes:
+async _SECRET_JSON_RE = re.compile(
+    r'(?i)(["\\'](?:authorization|proxy-authorization|x-worker-token|worker[_-]?token|'
+    r'api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|'
+    r'totp[_-]?secret|cookie|set-cookie)["\\']\\s*:\\s*")[^"\\r\\n]*(")'
+)
+_SECRET_PLAIN_RE = re.compile(
+    r'(?i)(\\b(?:x-worker-token|worker[_-]?token|api[_-]?key|access[_-]?token|'
+    r'refresh[_-]?token|client[_-]?secret|password|totp[_-]?secret)\\b\\s*[:=]\\s*)'
+    r'[^\\s,;&]+'
+)
+_AUTH_RE = re.compile(r'(?i)(\\b(?:authorization|proxy-authorization)\\s*:\\s*(?:bearer|basic)\\s+)[^\\s,;]+')
+_COOKIE_RE = re.compile(r'(?im)(\\b(?:cookie|set-cookie)\\s*:\\s*)[^\\r\\n]+')
+_QUERY_SECRET_RE = re.compile(r'(?i)([?&](?:access_token|refresh_token|token|api_key|signature|sig)=)[^&\\s]+')
+_PRIVATE_KEY_RE = re.compile(
+    r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----',
+    re.DOTALL,
+)
+
+
+def _redact_diagnostic_text(value: str) -> str:
+    """Remove credentials and session material before logs leave the Worker/device."""
+    text = str(value or "")
+    text = _PRIVATE_KEY_RE.sub("[REDACTED PRIVATE KEY]", text)
+    text = _AUTH_RE.sub(r"\\1[REDACTED]", text)
+    text = _COOKIE_RE.sub(r"\\1[REDACTED]", text)
+    text = _SECRET_JSON_RE.sub(r"\\1[REDACTED]\\2", text)
+    text = _SECRET_PLAIN_RE.sub(r"\\1[REDACTED]", text)
+    text = _QUERY_SECRET_RE.sub(r"\\1[REDACTED]", text)
+    return text
+
+
+def _response_bytes(response: Response) -> bytes:
     body = getattr(response, "body", None)
     if body is not None:
         return bytes(body)
@@ -411,7 +443,7 @@ def install_linux_worker_diagnostics_patch(app: FastAPI) -> FastAPI:
             result = command.get("result") if isinstance(command, dict) else None
             if not isinstance(result, dict) or not result.get("ok"):
                 raise HTTPException(502, str((result or {}).get("error") or "Worker diagnostics failed")[:320])
-            raw = str(result.get("logs") or "").encode("utf-8")[-MAX_DIAGNOSTICS_BYTES:]
+            raw = _redact_diagnostic_text(str(result.get("logs") or "")).encode("utf-8")[-MAX_DIAGNOSTICS_BYTES:]
             if not raw:
                 raise HTTPException(502, "Worker returned empty diagnostics")
 
@@ -574,7 +606,7 @@ def install_linux_worker_diagnostics_patch(app: FastAPI) -> FastAPI:
                             item["log_status"] = "command_failed"
                             item["error"] = str((result or {}).get("error") or "Worker diagnostics command failed")[:240] if isinstance(result, dict) else "Worker diagnostics command returned no result"
                         else:
-                            raw = str(result.get("logs") or "").encode("utf-8")
+                            raw = _redact_diagnostic_text(str(result.get("logs") or "")).encode("utf-8")
                             remaining = max(0, MAX_DIAGNOSTICS_BYTES - total_bytes)
                             raw = raw[-remaining:] if remaining else b""
                             if raw:
