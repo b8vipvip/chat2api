@@ -519,8 +519,8 @@ def install_linux_worker_diagnostics_patch(app: FastAPI) -> FastAPI:
                 for filename, needles in categories.items():
                     lines = [line for line in text_log.splitlines() if any(needle in line.lower() for needle in needles)]
                     archive.writestr(filename, "\n".join(lines) + ("\n" if lines else "No matching entries in the bounded diagnostic window.\n"))
-                archive.writestr("pairing.log", pairing_evidence)
-                archive.writestr("server-extension-state.json", json.dumps(extension_state, ensure_ascii=False, indent=2, default=str))
+                archive.writestr("pairing.log", _redact_diagnostic_text(pairing_evidence))
+                archive.writestr("server-extension-state.json", _redact_diagnostic_text(json.dumps(extension_state, ensure_ascii=False, indent=2, default=str)))
                 archive.writestr(
                     "worker-generation-proxy-probe.json",
                     json.dumps({
@@ -617,8 +617,8 @@ def install_linux_worker_diagnostics_patch(app: FastAPI) -> FastAPI:
                     item["log_status"] = "collection_error"
                     item["error"] = "{0}: {1}".format(type(exc).__name__, str(exc)[:200])
                 summary["workers"].append(item)
-                archive.writestr(prefix + "/worker-server-state.json", json.dumps(item, ensure_ascii=False, indent=2))
-            archive.writestr("device-summary.json", json.dumps(summary, ensure_ascii=False, indent=2, default=str))
+                archive.writestr(prefix + "/worker-server-state.json", _redact_diagnostic_text(json.dumps(item, ensure_ascii=False, indent=2)))
+            archive.writestr("device-summary.json", _redact_diagnostic_text(json.dumps(summary, ensure_ascii=False, indent=2, default=str)))
             archive.writestr("README.txt", "Per-Worker logs are collected on demand. Missing logs are recorded in device-summary.json; a pending Worker may not yet have an extension connection.")
         payload = output.getvalue()
         logger.info("Linux device diagnostics completed device_id=%s workers=%d bytes=%d", device_id, len(related), len(payload))
