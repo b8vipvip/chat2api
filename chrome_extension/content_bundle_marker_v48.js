@@ -3,7 +3,7 @@
   if (globalThis[KEY]) return;
   globalThis[KEY] = Object.freeze({
     version: 48,
-    bundle: "0.22.390",
+    bundle: "0.22.391",
     loaded_at_ms: Date.now(),
     document_url: String(location.href || ""),
   });

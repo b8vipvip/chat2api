@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import re
 import zipfile
 import time
 
@@ -17,6 +18,33 @@ STABLE_TABLE_ASSET = "/assets/chat2api-linux-worker-stable-table-v22-19.js"
 BOOTSTRAP_PATH = "/bootstrap/linux-worker.sh"
 MAX_DIAGNOSTICS_BYTES = 50 * 1024 * 1024
 logger = logging.getLogger("chat2api.worker_diagnostics")
+
+
+_SECRET_JSON_RE = re.compile(
+    r"""(?i)(["'](?:authorization|proxy-authorization|x-worker-token|worker[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|totp[_-]?secret|cookie|set-cookie)["']\s*:\s*")[^"\r\n]*(")"""
+)
+_SECRET_PLAIN_RE = re.compile(
+    r"(?i)(\b(?:x-worker-token|worker[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|totp[_-]?secret)\b\s*[:=]\s*)[^\s,;&]+"
+)
+_AUTH_RE = re.compile(r"(?i)(\b(?:authorization|proxy-authorization)\s*:\s*(?:bearer|basic)\s+)[^\s,;]+")
+_COOKIE_RE = re.compile(r"(?im)(\b(?:cookie|set-cookie)\s*:\s*)[^\r\n]+")
+_QUERY_SECRET_RE = re.compile(r"(?i)([?&](?:access_token|refresh_token|token|api_key|signature|sig)=)[^&\s]+")
+_PRIVATE_KEY_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+    re.DOTALL,
+)
+
+
+def _redact_diagnostic_text(value: str) -> str:
+    """Remove credentials and session material before logs leave the Worker/device."""
+    text = str(value or "")
+    text = _PRIVATE_KEY_RE.sub("[REDACTED PRIVATE KEY]", text)
+    text = _AUTH_RE.sub(r"\1[REDACTED]", text)
+    text = _COOKIE_RE.sub(r"\1[REDACTED]", text)
+    text = _SECRET_JSON_RE.sub(r"\1[REDACTED]\2", text)
+    text = _SECRET_PLAIN_RE.sub(r"\1[REDACTED]", text)
+    text = _QUERY_SECRET_RE.sub(r"\1[REDACTED]", text)
+    return text
 
 
 async def _response_bytes(response: Response) -> bytes:
@@ -331,7 +359,7 @@ def _server_runtime_for_worker(app: FastAPI, worker_id: str, client_id: str) -> 
             selected.append(row)
     if not selected:
         return "No matching server runtime entries for this Worker in the current log buffer.\n"
-    return "\n".join(json.dumps(row, ensure_ascii=False, default=str) for row in selected) + "\n"
+    return _redact_diagnostic_text("\n".join(json.dumps(row, ensure_ascii=False, default=str) for row in selected) + "\n")
 
 
 def _pairing_evidence(
@@ -411,7 +439,7 @@ def install_linux_worker_diagnostics_patch(app: FastAPI) -> FastAPI:
             result = command.get("result") if isinstance(command, dict) else None
             if not isinstance(result, dict) or not result.get("ok"):
                 raise HTTPException(502, str((result or {}).get("error") or "Worker diagnostics failed")[:320])
-            raw = str(result.get("logs") or "").encode("utf-8")[-MAX_DIAGNOSTICS_BYTES:]
+            raw = _redact_diagnostic_text(str(result.get("logs") or "")).encode("utf-8")[-MAX_DIAGNOSTICS_BYTES:]
             if not raw:
                 raise HTTPException(502, "Worker returned empty diagnostics")
 
@@ -491,8 +519,8 @@ def install_linux_worker_diagnostics_patch(app: FastAPI) -> FastAPI:
                 for filename, needles in categories.items():
                     lines = [line for line in text_log.splitlines() if any(needle in line.lower() for needle in needles)]
                     archive.writestr(filename, "\n".join(lines) + ("\n" if lines else "No matching entries in the bounded diagnostic window.\n"))
-                archive.writestr("pairing.log", pairing_evidence)
-                archive.writestr("server-extension-state.json", json.dumps(extension_state, ensure_ascii=False, indent=2, default=str))
+                archive.writestr("pairing.log", _redact_diagnostic_text(pairing_evidence))
+                archive.writestr("server-extension-state.json", _redact_diagnostic_text(json.dumps(extension_state, ensure_ascii=False, indent=2, default=str)))
                 archive.writestr(
                     "worker-generation-proxy-probe.json",
                     json.dumps({
@@ -574,7 +602,7 @@ def install_linux_worker_diagnostics_patch(app: FastAPI) -> FastAPI:
                             item["log_status"] = "command_failed"
                             item["error"] = str((result or {}).get("error") or "Worker diagnostics command failed")[:240] if isinstance(result, dict) else "Worker diagnostics command returned no result"
                         else:
-                            raw = str(result.get("logs") or "").encode("utf-8")
+                            raw = _redact_diagnostic_text(str(result.get("logs") or "")).encode("utf-8")
                             remaining = max(0, MAX_DIAGNOSTICS_BYTES - total_bytes)
                             raw = raw[-remaining:] if remaining else b""
                             if raw:
@@ -589,8 +617,8 @@ def install_linux_worker_diagnostics_patch(app: FastAPI) -> FastAPI:
                     item["log_status"] = "collection_error"
                     item["error"] = "{0}: {1}".format(type(exc).__name__, str(exc)[:200])
                 summary["workers"].append(item)
-                archive.writestr(prefix + "/worker-server-state.json", json.dumps(item, ensure_ascii=False, indent=2))
-            archive.writestr("device-summary.json", json.dumps(summary, ensure_ascii=False, indent=2, default=str))
+                archive.writestr(prefix + "/worker-server-state.json", _redact_diagnostic_text(json.dumps(item, ensure_ascii=False, indent=2)))
+            archive.writestr("device-summary.json", _redact_diagnostic_text(json.dumps(summary, ensure_ascii=False, indent=2, default=str)))
             archive.writestr("README.txt", "Per-Worker logs are collected on demand. Missing logs are recorded in device-summary.json; a pending Worker may not yet have an extension connection.")
         payload = output.getvalue()
         logger.info("Linux device diagnostics completed device_id=%s workers=%d bytes=%d", device_id, len(related), len(payload))
