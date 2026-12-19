@@ -81,8 +81,13 @@ class Desktop:
         self.apps=[]
         self.app_names={}
         os.environ["DISPLAY"]=":97"
-        root=Path("/tmp/dot-desktop-home")
+        root=Path("/home/dot")
         root.mkdir(mode=0o700,exist_ok=True)
+        if os.environ.get("DOT_DESKTOP_ROOTFS_REQUIRED")=="1":
+            probe=root/(".rootfs-write-probe-"+str(os.getpid()))
+            fd=os.open(probe,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+            os.close(fd)
+            probe.unlink()
         self.root=root
         self.home=root/"workspace"
         self.home.mkdir(mode=0o700,exist_ok=True)
@@ -277,9 +282,28 @@ class Desktop:
         return entries
 
     def import_workspace(self,files):
-        with os.scandir(self.workspace_fd) as scan:
-            if next(scan,None) is not None:
-                raise ValueError("Restore requires an empty workspace")
+        # The rootfs image pre-creates credential/cache mount points below
+        # HOME. They are deliberately excluded from checkpoints and must not
+        # make an otherwise fresh workspace look populated during restore.
+        def has_uncheckpointed_entries(directory_fd,prefix=""):
+            with os.scandir(directory_fd) as scan:
+                for entry in scan:
+                    path=(prefix+"/" if prefix else "")+entry.name
+                    if workspace_path_excluded(path):
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        child=os.open(entry.name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,
+                                      dir_fd=directory_fd)
+                        try:
+                            if has_uncheckpointed_entries(child,path):
+                                return True
+                        finally:
+                            os.close(child)
+                    else:
+                        return True
+            return False
+        if has_uncheckpointed_entries(self.workspace_fd):
+            raise ValueError("Restore requires an empty workspace")
         if not isinstance(files,list) or len(files)>MAX_FILES:
             raise ValueError("Invalid workspace entries")
         decoded={}
@@ -627,7 +651,7 @@ class Desktop:
         return {"apps":apps,"config":config,"display":{"width":WIDTH,"height":HEIGHT},
                 "windows":self.capture_window_layout(),"active_app":self.active_application()}
 
-    def import_environment(self,environment):
+    def import_environment(self,environment,*,preserve_existing=False):
         if not isinstance(environment,dict):
             raise ValueError("Invalid desktop environment")
         legacy=set(environment)=={"apps","config"}
@@ -683,7 +707,23 @@ class Desktop:
                 for name,raw in decoded.items():
                     parent=self.config_parent(root,name,create=True,created_dirs=created_dirs)
                     try:
-                        fd=os.open(name.rsplit("/",1)[-1],os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=parent)
+                        basename=name.rsplit("/",1)[-1]
+                        if preserve_existing:
+                            try:
+                                existing_fd=os.open(basename,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
+                            except FileNotFoundError:
+                                existing_fd=None
+                            if existing_fd is not None:
+                                try:
+                                    info=os.fstat(existing_fd)
+                                    if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1
+                                            or info.st_size>MAX_CONFIG):
+                                        raise ValueError("Unsafe existing desktop configuration")
+                                    # Existing rootfs configuration is authoritative.
+                                finally:
+                                    os.close(existing_fd)
+                                continue
+                        fd=os.open(basename,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=parent)
                         created_files.append(name)
                         with os.fdopen(fd,"wb") as stream:
                             stream.write(raw)
@@ -743,6 +783,7 @@ class Desktop:
         if not isinstance(request,dict) or not isinstance(request.get("action"),str):
             raise ValueError("Invalid desktop request")
         action=request["action"]
+        self.last_error_stage=action
         args={k:v for k,v in request.items() if k!="action"}
         expected=args.pop("expected_frame",None)
         if expected is not None:
@@ -759,14 +800,19 @@ class Desktop:
         if action=="save_workspace" and not args:
             workspace=self.export_workspace()
             environment=self.export_environment()
+        elif action=="restore_environment" and set(args)=={"environment"}:
+            self.import_environment(args["environment"],preserve_existing=True)
         elif action=="restore_workspace" and set(args) in ({"files"},{"files","environment"}):
             created=[]
             folders_were_ready=bool(getattr(self,"user_folders_ready",False))
             try:
+                self.last_error_stage="restore_workspace.import"
                 created=self.import_workspace(args["files"])
+                self.last_error_stage="restore_workspace.user_folders"
                 self.ensure_user_folders()
                 if "environment" in args:
-                    self.import_environment(args["environment"])
+                    self.last_error_stage="restore_workspace.environment"
+                    self.import_environment(args["environment"],preserve_existing=True)
             except BaseException as restore_error:
                 cleanup_errors=[]
                 try:
@@ -822,13 +868,16 @@ def main():
             try:
                 request=json.loads(raw)
                 result=desktop.command(request)
-            except (ValueError,OSError):
+            except (ValueError,OSError) as error:
                 if isinstance(request,dict) and request.get("action")=="save_workspace":
-                    result={"ok":False,"status":422,"workspace_rejected":True}
+                    result={"ok":False,"status":422,"workspace_rejected":True,
+                            "error_type":type(error).__name__,"error_stage":getattr(desktop,"last_error_stage","unknown")}
                 else:
-                    result={"ok":False,"status":502}
-            except Exception:
-                result={"ok":False,"status":502}
+                    result={"ok":False,"status":502,"error_type":type(error).__name__,"error_stage":getattr(desktop,"last_error_stage","unknown")}
+            except Exception as error:
+                # Expose only a bounded exception class over private IPC; never
+                # serialize file paths, workspace content, tokens or raw errors.
+                result={"ok":False,"status":502,"error_type":type(error).__name__}
             print(json.dumps(result,ensure_ascii=True,separators=(",",":")),flush=True)
     finally:
         desktop.close()
