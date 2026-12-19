@@ -23,6 +23,30 @@ from .media_archive_v173 import MediaArchive
 _OWNED_MEDIA = re.compile(r"^/api/media/(med_[A-Za-z0-9]+)/([A-Za-z0-9_-]+)(?:/original)?$")
 _IMAGE_MIME = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP", "image/gif": "GIF"}
 _TEXT_TYPES = {"input_text", "output_text", "text"}
+_SUPPORTED_INPUT_CONTENT_TYPES = _TEXT_TYPES | {"input_image", "input_file", "image_url"}
+
+
+def unsupported_input_content_types(body: dict[str, Any]) -> list[str]:
+    """Return unhandled message content types so multimodal payloads fail closed."""
+    value = body.get("input")
+    if not isinstance(value, list):
+        return []
+    unsupported: set[str] = set()
+    for entry in value:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("type") or "message") not in {"message", "input_message", "easy_input_message"}:
+            continue
+        content = entry.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            kind = str(part.get("type") or "").strip()
+            if kind not in _SUPPORTED_INPUT_CONTENT_TYPES:
+                unsupported.add(kind or "missing_type")
+    return sorted(unsupported)
 
 
 def multimodal_parts(body: dict[str, Any]) -> list[dict[str, Any]]:
