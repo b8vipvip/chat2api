@@ -328,3 +328,36 @@ def test_responses_file_integrity_failure_is_service_unavailable(tmp_path: Path)
 
     assert error.value.status_code == 503
     assert error.value.detail == {"code": "stored_file_integrity_unavailable"}
+
+
+def test_unsupported_audio_and_video_content_types_are_detected_not_ignored():
+    from app.responses_multimodal_input_v183 import unsupported_input_content_types
+
+    body = {"input": [{"type": "message", "role": "user", "content": [
+        {"type": "input_text", "text": "Summarize this recording"},
+        {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}},
+        {"type": "input_video", "video_url": "https://example.invalid/video.mp4"},
+    ]}]}
+    assert unsupported_input_content_types(body) == ["input_audio", "input_video"]
+
+
+def test_supported_text_image_and_file_content_types_are_not_rejected():
+    from app.responses_multimodal_input_v183 import unsupported_input_content_types
+
+    body = {"input": [{"type": "message", "role": "user", "content": [
+        {"type": "input_text", "text": "Describe this"},
+        {"type": "input_image", "file_id": "file_image"},
+        {"type": "input_file", "file_id": "file_document"},
+        {"type": "image_url", "image_url": "data:image/png;base64,AAAA"},
+    ]}]}
+    assert unsupported_input_content_types(body) == []
+
+
+def test_missing_or_unknown_content_type_fails_closed():
+    from app.responses_multimodal_input_v183 import unsupported_input_content_types
+
+    body = {"input": [{"type": "message", "content": [
+        {"text": "not typed"},
+        {"type": "vendor_private_payload", "payload": "ignored"},
+    ]}]}
+    assert unsupported_input_content_types(body) == ["missing_type", "vendor_private_payload"]
