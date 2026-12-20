@@ -69,3 +69,24 @@ def test_controller_and_root_helper_parse():
     assert py.returncode == 0, py.stderr
     sh = subprocess.run(['bash','-n',str(ROOT/'scripts/linux_worker_device_controller_helper.sh')],capture_output=True,text=True,check=False)
     assert sh.returncode == 0, sh.stderr
+
+
+def test_linux_device_cleanup_is_controller_only_and_never_touches_worker_state():
+    controller = (ROOT / "scripts" / "linux_worker_device_controller.py").read_text(encoding="utf-8")
+    helper = (ROOT / "scripts" / "linux_worker_device_controller_helper.sh").read_text(encoding="utf-8")
+    authority = (ROOT / "app" / "linux_worker_device_authority_v124_patch.py").read_text(encoding="utf-8")
+    ui = (ROOT / "app" / "admin_linux_device_authority_v124.js").read_text(encoding="utf-8")
+
+    assert 'if command == "cleanup_device"' in controller
+    assert 'if not primary:' in controller.split('if command == "cleanup_device":', 1)[1].split('if command == "test_proxy":', 1)[0]
+    cleanup = helper.split("cleanup_device() {", 1)[1].split("\nresource_diagnostic_paths()", 1)[0]
+    assert 'apt-get clean' in cleanup
+    assert 'journalctl --vacuum-time=14d' in cleanup
+    for forbidden in ("systemctl restart", "rm -rf", "PROFILE_DIR", "xray.json", "worker.json"):
+        assert forbidden not in cleanup
+    assert 'cleanup-device) cleanup_device ;;' in helper
+    assert '"cleanup_device"' in authority
+    assert '@app.post("/api/admin/linux-devices/{device_id}/cleanup")' in authority
+    assert 'data-device-cleanup=' in ui
+    assert 'deviceCleanup' in ui
+    assert '清理中…' in ui
