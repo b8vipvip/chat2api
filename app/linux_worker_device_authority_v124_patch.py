@@ -1108,8 +1108,7 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
                     uninstall_result = (uninstall_reply or {}).get("result") if isinstance(uninstall_reply, dict) else None
                     if not isinstance(uninstall_result, dict) or uninstall_result.get("ok") is not True or uninstall_result.get("scheduled") is not True:
                         _persist_install_fields(installs, linux_device_id,
-                                                metadata={"uninstall_state": "schedule_failed",
-                                                          "uninstall_token_hash": None})
+                                                metadata={"uninstall_state": "schedule_unknown"})
                         raise HTTPException(502, "Linux 主机未确认安排完整卸载，中心端记录保持不变")
                     _persist_install_fields(installs, linux_device_id,
                                             metadata={"uninstall_state": "scheduled"})
