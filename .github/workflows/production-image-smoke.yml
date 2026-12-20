@@ -234,7 +234,14 @@ jobs:
           assert "\"linux_worker_slot_isolated_ops_v126\": False" in runtime
           assert "\"linux_worker_same_host_slots_v1\": False" in runtime
           assert "\"linux_worker_device_controller_agent_v127\": True" in runtime
-          assert "\"linux_worker_shared_device_pairing_v127\": True" in runtime
+          assert "\"linux_worker_shared_device_pairing_v127\": False" in runtime
+          assert "\"worker_scoped_authorization\": True" in runtime
+          authorization = Path("/app/app/worker_authorization.py").read_text()
+          unified_ui = Path("/app/app/admin_unified_workers_v153.js").read_text()
+          assert "auth.reserve(" in authority and "provision_worker" in authorization
+          assert "_provision_failure(result, exc)" in authorization
+          assert "data-copy-authorization" in unified_ui and "data-copy-install" in unified_ui
+          assert "data-add-worker" in unified_ui and "新增 Worker" in unified_ui
           assert "\"linux_worker_shared_device_proxy_v127\": True" in runtime
           assert "\"linux_worker_profile_only_isolation_v127\": True" in runtime
           assert "\"linux_worker_device_controller_provision_rw_v128\": True" in runtime
@@ -348,7 +355,8 @@ jobs:
           assert payload['features']['linux_worker_isolated_management_v126'] is False
           assert payload['features']['linux_worker_slot_isolated_ops_v126'] is False
           assert payload['features']['linux_worker_device_controller_agent_v127'] is True
-          assert payload['features']['linux_worker_shared_device_pairing_v127'] is True
+          assert payload['features']['linux_worker_shared_device_pairing_v127'] is False
+          assert payload['features']['worker_scoped_authorization'] is True
           assert payload['features']['linux_worker_shared_device_proxy_v127'] is True
           assert payload['features']['linux_worker_profile_only_isolation_v127'] is True
           assert payload['features']['linux_worker_device_controller_provision_rw_v128'] is True

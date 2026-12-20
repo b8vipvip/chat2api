@@ -212,7 +212,7 @@ class WorkerAuthorizations:
         task.add_done_callback(finished)
 
     async def provision(self, controller_id: str) -> None:
-        from .linux_worker_device_authority_v124_patch import _merge_worker_metadata
+        from .linux_worker_device_authority_v124_patch import _merge_worker_metadata, _provision_failure
 
         await self.prepare(controller_id)
         controller = self.store.data["workers"].get(controller_id) or {}
@@ -235,12 +235,13 @@ class WorkerAuthorizations:
                 continue
             if child_id not in self.store.data["workers"]:
                 continue
+            result = {}
             try:
                 reply = await self.app.state.send_linux_worker_command(
                     controller_id, "provision_worker",
                     {"worker_id": child_id, "worker_slot": slot, "device_name": meta["device_name"]},
                     wait=True, timeout=150)
-                result = reply.get("result") or {}
+                result = reply["result"] if isinstance(reply.get("result"), dict) else {}
                 if (result.get("ok") is not True or result.get("worker_id", child_id) != child_id
                         or result.get("worker_slot", slot) != slot):
                     raise ValueError("Inconsistent Agent provisioning acknowledgement")
@@ -248,7 +249,7 @@ class WorkerAuthorizations:
                 # A lost ACK is not evidence of failure. Retry the same profile,
                 # authorization and Worker ID on a later authenticated heartbeat.
                 self.retry_at[controller_id] = time.monotonic() + 60
-                update = {"provision_state": "provisioning_unknown", "provision_last_error": type(exc).__name__}
+                update = {"provision_state": "provisioning_unknown", "provision_last_error": _provision_failure(result, exc)}
             else:
                 update = {"provision_state": "provisioned", "provision_last_error": ""}
             if child_id in self.store.data["workers"] and not child.get("revoked_at"):

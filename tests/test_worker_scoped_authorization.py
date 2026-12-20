@@ -178,5 +178,13 @@ def scenario():
         assert len(remove(legacy)["pairing_ids"]) == 2
 
 
+def test_provision_failure_preserves_helper_exit_without_leaking_stderr():
+    from app.linux_worker_device_authority_v124_patch import _provision_failure
+
+    result = {"error": "worker_provision_failed", "helper_exit_code": 17, "detail": "private logs"}
+    assert _provision_failure(result, ValueError()) == "worker_provision_failed · exit=17"
+    assert _provision_failure({"error": "pair-private"}, TimeoutError()) == "TimeoutError"
+
+
 if __name__ == "__main__":
     scenario()

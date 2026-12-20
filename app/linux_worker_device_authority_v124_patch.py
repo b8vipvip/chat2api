@@ -472,6 +472,17 @@ def _device_lock_ids_for_delete(
         device_ids.add(identity)
     return sorted(device_ids)
 
+def _provision_failure(result: dict[str, Any], error: Exception) -> str:
+    """Keep the Agent's failure class and helper exit status, never raw stderr."""
+    name = str(result.get("error") or "")
+    if not re.fullmatch(r"[a-z][a-z_0-9]{0,79}", name):
+        name = type(error).__name__
+    helper_exit_code = result.get("helper_exit_code")
+    if type(helper_exit_code) is int:
+        return f"{name} · exit={helper_exit_code}"
+    return name
+
+
 def _create_controller_child(
     store: Any, *, device: dict[str, Any], primary: dict[str, Any], slot: int,
     worker_id: str | None = None,
