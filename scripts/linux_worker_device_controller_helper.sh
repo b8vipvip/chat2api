@@ -29,7 +29,15 @@ else
   CHROME_UNIT="chat2api-chrome-slot${SLOT}.service"
 fi
 
+slot_lock() {
+  command -v flock >/dev/null 2>&1 || { echo "flock is required for safe Worker Slot lifecycle operations" >&2; exit 8; }
+  install -d -m 755 /run/lock
+  exec 9>"/run/lock/chat2api-worker-slot-${SLOT}.lock"
+  flock -x 9
+}
+
 provision() {
+  slot_lock
   (( SLOT >= 2 )) || { echo "slot 1 is provisioned by bootstrap" >&2; exit 2; }
   [[ -x /home/chat2api/.cache/chat2api-chrome-for-testing/chrome ]] || { echo "Chrome for Testing is not ready" >&2; exit 1; }
   [[ -f "$WORKER_DIR/scripts/linux_worker_slot_chrome_launcher.sh" ]] || { echo "slot Chrome launcher missing" >&2; exit 1; }
@@ -91,6 +99,7 @@ UNIT
 }
 
 initialize() {
+  slot_lock
   install -d -o chat2api -g chat2api -m 700 "$PROFILE_DIR"
   rm -rf "$PROFILE_DIR/Default/Service Worker" 2>/dev/null || true
   systemctl restart "$XVFB_UNIT"
@@ -99,11 +108,13 @@ initialize() {
 }
 
 restart_chrome() {
+  slot_lock
   systemctl restart "$CHROME_UNIT"
   printf '{"ok":true,"slot":%s}\n' "$SLOT"
 }
 
 restart_xvfb() {
+  slot_lock
   systemctl restart "$XVFB_UNIT"
   printf '{"ok":true,"slot":%s}\n' "$SLOT"
 }
@@ -178,6 +189,7 @@ cleanup_device() {
 }
 
 remove_worker() {
+  slot_lock
   (( SLOT >= 2 )) || { echo "refusing to remove primary Worker slot" >&2; exit 2; }
   local expected_profile="/home/chat2api/.config/chat2api-chrome-worker-$(printf '%02d' "$SLOT")"
   local expected_chrome="chat2api-chrome-slot${SLOT}.service"
@@ -243,6 +255,16 @@ uninstall_device() {
 set -euo pipefail
 
 # Run separately so the Agent can acknowledge before its own service stops.
+# Acquire every Slot lock so a helper subprocess from a previous Agent process
+# cannot recreate a Profile while the device uninstall is removing it.
+install -d -m 755 /run/lock
+lock_fds=()
+for slot in $(seq 1 32); do
+  exec {lock_fd}>"/run/lock/chat2api-worker-slot-${slot}.lock"
+  flock -x "$lock_fd"
+  lock_fds+=("$lock_fd")
+done
+
 units=(
   chat2api-worker-watchdog.timer chat2api-worker-watchdog.service
   chat2api-extension-autoreload.timer chat2api-extension-autoreload.service
