@@ -233,7 +233,11 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                         })
                     raise
                 except Exception as exc:
-                    _merge_worker_metadata(store, worker_id, {"provision_state": previous_provision_state})
+                    _merge_worker_metadata(store, worker_id, {
+                        "provision_state": previous_provision_state,
+                        "provision_stage": previous_provision_stage,
+                        "provision_stage_updated_at": time.time(),
+                    })
                     logger.exception("Linux Worker host deprovision failed worker_id=%s", worker_id)
                     raise HTTPException(502, "Linux 主机端 Worker 卸载失败，中心端授权未撤销") from exc
                 result = reply.get("result") if isinstance(reply, dict) else None
@@ -260,8 +264,11 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                             and not app.state.worker_sockets.get(previous_id)
                         )
                     clients = getattr(app.state.registry, "clients", {})
-                    if any(str(getattr(client, "metadata", {}).get("linux_worker_id") or "") == previous_id
-                           for client in clients.values()):
+                    if any(
+                        isinstance(getattr(client, "metadata", None), dict)
+                        and str(client.metadata.get("linux_worker_id") or "") == previous_id
+                        for client in clients.values()
+                    ):
                         orphan_allowed = False
                     if previous_id.startswith("wrk_") and orphan_allowed:
                         try:
@@ -299,7 +306,11 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                             "）；服务端无法证明其已失效，因此拒绝停止该 Chrome Profile。请先核对设备身份和诊断日志。",
                         )
                 if result.get("ok") is not True:
-                    _merge_worker_metadata(store, worker_id, {"provision_state": previous_provision_state})
+                    _merge_worker_metadata(store, worker_id, {
+                        "provision_state": previous_provision_state,
+                        "provision_stage": previous_provision_stage,
+                        "provision_stage_updated_at": time.time(),
+                    })
                     detail = str(result.get("error") or "host_removal_unconfirmed")
                     raise HTTPException(502, "Linux 主机端 Worker 未完成卸载，中心端授权保持不变：" + detail[:180])
 
