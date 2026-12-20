@@ -479,8 +479,43 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
         if not registered:
             owner = next((row for row in _registry_rows() if int(row["worker_slot"]) == child_slot), None)
             if owner is not None:
-                return {"ok": False, "error": "worker_slot_owned_by_another_identity",
-                        "worker_id": owner["worker_id"], "worker_slot": child_slot}
+                expected_previous = str(arguments.get("expected_previous_worker_id") or "")
+                if not expected_previous or expected_previous != str(owner["worker_id"]):
+                    return {"ok": False, "error": "worker_slot_owned_by_another_identity",
+                            "worker_id": owner["worker_id"], "worker_slot": child_slot}
+                # This destructive path is enabled only by an explicit server
+                # authorization naming the exact previous identity. The helper
+                # still stops and verifies this Slot's own services/profile.
+                try:
+                    result = _run_helper("remove-worker", child_slot, timeout=150)
+                except subprocess.TimeoutExpired:
+                    return {"ok": False, "error": "orphan_worker_host_removal_timeout",
+                            "previous_worker_id": expected_previous, "worker_slot": child_slot}
+                if result.returncode != 0:
+                    return {"ok": False, "error": "orphan_worker_host_removal_failed",
+                            "previous_worker_id": expected_previous,
+                            "detail": (result.stderr or result.stdout or "")[-800:]}
+                try:
+                    payload = json.loads((result.stdout or "").strip().splitlines()[-1])
+                except (ValueError, IndexError):
+                    return {"ok": False, "error": "orphan_worker_host_removal_invalid_result",
+                            "previous_worker_id": expected_previous}
+                runtime = _slot_runtime_ready(child_slot)
+                profile_exists = Path(str(_slot_layout(child_slot)["profile"])).exists()
+                if (not isinstance(payload, dict) or payload.get("ok") is not True
+                        or any(bool(runtime.get(key)) for key in ("xvfb_active", "chrome_active", "profile_process", "cdp_ready"))
+                        or profile_exists):
+                    return {"ok": False, "error": "orphan_worker_host_removal_unconfirmed",
+                            "previous_worker_id": expected_previous, "runtime": runtime,
+                            "profile_exists": profile_exists}
+                rows = [row for row in _registry_rows()
+                        if not (row["worker_id"] == expected_previous
+                                and int(row["worker_slot"]) == child_slot)]
+                _save_registry(rows)
+                REMOTE_MODULES.pop(child_slot, None)
+                return {**payload, "ok": True, "worker_id": worker_id,
+                        "worker_slot": child_slot, "orphan_owner_removed": True,
+                        "previous_worker_id": expected_previous, "runtime": runtime}
             layout = _slot_layout(child_slot)
             chrome_unit = Path("/etc/systemd/system") / str(layout["chrome_unit"])
             xvfb_unit = Path("/etc/systemd/system") / str(layout["xvfb_unit"])

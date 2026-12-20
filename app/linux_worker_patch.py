@@ -232,6 +232,56 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                     # an unparseable acknowledgement. Fail closed and leave the
                     # child out of the provisioning queue for an idempotent retry.
                     raise HTTPException(502, "Linux 主机端 Worker 清理结果无法确认；授权保持不变，请重试删除")
+                if result.get("ok") is not True and result.get("error") == "worker_slot_owned_by_another_identity":
+                    previous_id = str(result.get("worker_id") or "")
+                    previous_worker = store.data.get("workers", {}).get(previous_id)
+                    previous_meta = (previous_worker or {}).get("metadata") or {}
+                    orphan_allowed = not previous_worker
+                    if previous_worker:
+                        try:
+                            previous_slot = int(previous_meta.get("worker_slot") or 0)
+                        except (TypeError, ValueError):
+                            previous_slot = 0
+                        orphan_allowed = bool(
+                            previous_worker.get("revoked_at")
+                            and str(previous_meta.get("device_id_v124") or "") == device_id
+                            and str(previous_meta.get("controller_worker_id") or "") == controller_id
+                            and previous_slot == slot
+                            and not app.state.worker_sockets.get(previous_id)
+                        )
+                    clients = getattr(app.state.registry, "clients", {})
+                    if any(str(getattr(client, "metadata", {}).get("linux_worker_id") or "") == previous_id
+                           for client in clients.values()):
+                        orphan_allowed = False
+                    if previous_id.startswith("wrk_") and orphan_allowed:
+                        try:
+                            cleanup_reply = await send_worker_command(
+                                controller_id, "remove_worker_slot",
+                                {"worker_id": worker_id, "worker_slot": slot,
+                                 "expected_previous_worker_id": previous_id},
+                                wait=True, timeout=150,
+                            )
+                        except HTTPException:
+                            raise
+                        except Exception as exc:
+                            logger.exception("Linux orphan Worker Slot cleanup failed worker_id=%s previous_worker_id=%s",
+                                             worker_id, previous_id)
+                            raise HTTPException(502, "旧 Worker 主机环境清理失败，中心端授权保持不变；请导出设备诊断日志后重试") from exc
+                        cleanup_result = cleanup_reply.get("result") if isinstance(cleanup_reply, dict) else None
+                        if (not isinstance(cleanup_result, dict)
+                                or cleanup_result.get("ok") is not True
+                                or cleanup_result.get("orphan_owner_removed") is not True
+                                or cleanup_result.get("previous_worker_id") != previous_id):
+                            detail = str((cleanup_result or {}).get("error") or "orphan_cleanup_unconfirmed") if isinstance(cleanup_result, dict) else "orphan_cleanup_unconfirmed"
+                            raise HTTPException(502, "旧 Worker 主机环境未能确认清理：" + detail[:160] + "；中心端授权保持不变")
+                        result = cleanup_result
+                    else:
+                        _merge_worker_metadata(store, worker_id, {"provision_state": previous_provision_state})
+                        raise HTTPException(
+                            409,
+                            "Slot " + str(slot) + " 仍由另一有效 Worker 身份占用（" + previous_id +
+                            "）；服务端无法证明其已失效，因此拒绝停止该 Chrome Profile。请先核对设备身份和诊断日志。",
+                        )
                 if result.get("ok") is not True:
                     _merge_worker_metadata(store, worker_id, {"provision_state": previous_provision_state})
                     detail = str(result.get("error") or "host_removal_unconfirmed")

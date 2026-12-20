@@ -218,6 +218,33 @@ class WorkerAuthorizations:
                 logger.error("Worker authorization sync failed for %s: %s", controller_id, type(done.exception()).__name__)
         task.add_done_callback(finished)
 
+    def orphan_slot_owner_is_reclaimable(self, owner_id: str, device_id: str, controller_id: str, slot: int) -> bool:
+        """Only reclaim a host Slot after the control plane proves its former identity is dead."""
+        owner = self.store.data.get("workers", {}).get(owner_id)
+        if owner:
+            meta = owner.get("metadata") if isinstance(owner.get("metadata"), dict) else {}
+            if not owner.get("revoked_at"):
+                return False
+            if (str(meta.get("device_id_v124") or "") != device_id
+                    or str(meta.get("controller_worker_id") or "") != controller_id):
+                return False
+            try:
+                if int(meta.get("worker_slot") or 0) != int(slot):
+                    return False
+            except (TypeError, ValueError):
+                return False
+            if self.app.state.worker_sockets.get(owner_id):
+                return False
+
+        # A Bridge client still associated with the former identity is not an
+        # orphan, even if its Worker row has disappeared.
+        clients = getattr(getattr(self.app.state, "registry", None), "clients", {})
+        for client in getattr(clients, "values", lambda: [])():
+            metadata = getattr(client, "metadata", {})
+            if isinstance(metadata, dict) and str(metadata.get("linux_worker_id") or "") == owner_id:
+                return False
+        return True
+
     async def provision(self, controller_id: str) -> None:
         from .linux_worker_device_authority_v124_patch import _merge_worker_metadata, _provision_failure
 
@@ -230,6 +257,13 @@ class WorkerAuthorizations:
         if install and (install.get("metadata") or {}).get("uninstall_state") in {"scheduling", "scheduled", "schedule_unknown", "completed"}:
             return
         if controller.get("agent_version") != self.controller_version:
+            for child in self.by_slot(device_id).values():
+                meta = child.get("metadata") if isinstance(child.get("metadata"), dict) else {}
+                if meta.get("controller_worker_id") == controller_id and meta.get("provision_state") in {"provisioning", "provisioning_unknown"}:
+                    _merge_worker_metadata(self.store, child["worker_id"], {
+                        "provision_stage": "agent_update_required",
+                        "provision_stage_updated_at": time.time(),
+                    })
             self.retry_at[controller_id] = time.monotonic() + 30
             return
         for slot, child in sorted(self.by_slot(device_id).items()):
@@ -246,12 +280,53 @@ class WorkerAuthorizations:
             if child_id not in self.store.data["workers"]:
                 continue
             result = {}
+            _merge_worker_metadata(self.store, child_id, {
+                "provision_stage": "creating_host_runtime",
+                "provision_stage_updated_at": time.time(),
+                "provision_last_error": "",
+            })
             try:
                 reply = await self.app.state.send_linux_worker_command(
                     controller_id, "provision_worker",
                     {"worker_id": child_id, "worker_slot": slot, "device_name": meta["device_name"]},
                     wait=True, timeout=150)
                 result = reply["result"] if isinstance(reply.get("result"), dict) else {}
+
+                # A prior delete may have removed the control-plane Worker while
+                # leaving its Chrome/Xvfb Slot and registry identity on the host.
+                # Reclaim only after checking that exact old identity is absent
+                # (or revoked for this same device/slot) and has no live Bridge.
+                if result.get("ok") is not True and result.get("error") == "worker_slot_already_owned":
+                    previous_id = str(result.get("worker_id") or "")
+                    if (previous_id.startswith("wrk_")
+                            and self.orphan_slot_owner_is_reclaimable(previous_id, device_id, controller_id, slot)):
+                        _merge_worker_metadata(self.store, child_id, {
+                            "provision_stage": "reconciling_orphan_slot",
+                            "provision_stage_updated_at": time.time(),
+                            "provision_last_error": "正在清理已失效的主机 Slot 身份",
+                        })
+                        cleanup_reply = await self.app.state.send_linux_worker_command(
+                            controller_id, "remove_worker_slot",
+                            {"worker_id": child_id, "worker_slot": slot,
+                             "expected_previous_worker_id": previous_id},
+                            wait=True, timeout=150)
+                        cleanup = cleanup_reply["result"] if isinstance(cleanup_reply.get("result"), dict) else {}
+                        if (cleanup.get("ok") is not True
+                                or cleanup.get("orphan_owner_removed") is not True
+                                or cleanup.get("previous_worker_id") != previous_id):
+                            result = cleanup
+                            raise ValueError("Host orphan Slot cleanup was not confirmed")
+                        _merge_worker_metadata(self.store, child_id, {
+                            "provision_stage": "retrying_host_provision",
+                            "provision_stage_updated_at": time.time(),
+                            "provision_last_error": "",
+                        })
+                        reply = await self.app.state.send_linux_worker_command(
+                            controller_id, "provision_worker",
+                            {"worker_id": child_id, "worker_slot": slot, "device_name": meta["device_name"]},
+                            wait=True, timeout=150)
+                        result = reply["result"] if isinstance(reply.get("result"), dict) else {}
+
                 if (result.get("ok") is not True or result.get("worker_id", child_id) != child_id
                         or result.get("worker_slot", slot) != slot):
                     raise ValueError("Inconsistent Agent provisioning acknowledgement")
@@ -259,8 +334,18 @@ class WorkerAuthorizations:
                 # A lost ACK is not evidence of failure. Retry the same profile,
                 # authorization and Worker ID on a later authenticated heartbeat.
                 self.retry_at[controller_id] = time.monotonic() + 60
-                update = {"provision_state": "provisioning_unknown", "provision_last_error": _provision_failure(result, exc)}
+                update = {
+                    "provision_state": "provisioning_unknown",
+                    "provision_stage": "retry_wait",
+                    "provision_stage_updated_at": time.time(),
+                    "provision_last_error": _provision_failure(result, exc),
+                }
             else:
-                update = {"provision_state": "provisioned", "provision_last_error": ""}
+                update = {
+                    "provision_state": "provisioned",
+                    "provision_stage": "waiting_extension_binding",
+                    "provision_stage_updated_at": time.time(),
+                    "provision_last_error": "",
+                }
             if child_id in self.store.data["workers"] and not child.get("revoked_at"):
                 _merge_worker_metadata(self.store, child_id, update)

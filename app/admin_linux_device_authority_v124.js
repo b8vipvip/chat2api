@@ -235,7 +235,26 @@
         const concurrency=Math.max(1,Math.min(32,Number(ext.max_concurrency||capacity.limit_units||1)));
         // Single server-owned maximum concurrency, never a separate window count.
         const limits=ext.client_id?`<div data-v121-worker-limits="${esc(ext.client_id)}" style="display:inline-flex;gap:6px;align-items:center;white-space:nowrap;min-width:78px"><strong data-v121-limit-summary>${concurrency}</strong><button type="button" class="action" data-v121-edit-limits title="编辑最大并发请求数">✎</button></div>`:"-";
-                rows.push(`<tr data-linux-worker-id="${esc(id)}"><td><code title="公开扩展身份；内部 Controller ID 仅用于服务端路由">${esc(publicId)}</code><div class="v124-muted">Worker ${slot}</div></td><td>${esc(accountLabel)}</td><td><span class="v124-pill v124-worker-status ${mismatch?"bad":tone}">${esc(mismatch?"Bridge 绑定冲突":status==="运行正常"&&(ext.busy===true||Number(running)>0)?"忙碌":status)}</span>${String(w.metadata?.provision_state||"")==="provisioning_unknown"?`<div class="v124-muted" title="${esc(w.metadata?.provision_last_error||"")}">创建结果待核对</div>`:""}</td><td>${esc(running)} / ${reserve}</td><td>${limits}</td><td>${esc(d.device_name)}<div class="v124-muted">Slot ${slot}</div></td><td>${esc(chatgpt(w,ext))}</td><td><div class="v124-actions"><button class="action" data-worker-login-edit="${esc(id)}" ${deviceUninstallPending?"disabled title=设备正在卸载":""}>登录</button><button class="action" data-worker-action="initialize" data-worker="${esc(id)}" ${deviceUninstallPending?"disabled title=设备正在卸载":""}>初始化</button><button class="action" data-login-worker="${esc(id)}" data-name="${esc(d.device_name)} · Worker ${slot}" ${deviceUninstallPending?"disabled title=设备正在卸载":""}>远程</button><button class="action" ${deviceUninstallPending?"disabled title=设备正在卸载":""} data-diagnostics="${esc(id)}">诊断日志</button><button class="action ${w.enabled===false?"good":"danger"}" data-linux-worker-enable="${esc(id)}" data-enabled="${w.enabled===false?"1":"0"}" ${deviceUninstallPending?"disabled title=设备正在卸载":""}>${w.enabled===false?"启用":"禁用"}</button><button class="action danger" data-linux-worker-delete="${esc(id)}" data-worker-slot="${slot}" ${deviceUninstallPending?"disabled title=设备正在卸载":""}>删除</button></div></td></tr>`);
+                const provisionState=String(w.metadata?.provision_state||"");
+        const provisionStage=String(w.metadata?.provision_stage||"");
+        const provisionError=String(w.metadata?.provision_last_error||"");
+        const provisionLabels={
+          provisioning:"等待主控 Agent 执行",
+          provisioning_unknown:"执行结果待核对 · 自动重试",
+          creating_host_runtime:"正在创建主机运行环境",
+          reconciling_orphan_slot:"正在安全清理旧 Worker Slot",
+          retrying_host_provision:"旧 Slot 已清理 · 正在重新创建",
+          waiting_extension_binding:"主机环境已创建 · 等待 Extension 授权绑定",
+          agent_update_required:"主控 Agent 版本需要更新",
+          retry_wait:"执行失败 · 等待自动重试",
+          deprovisioning:"正在停止服务并清理 Profile",
+        };
+        const provisionNote=provisionLabels[provisionStage] ||
+          (provisionState==="provisioning_unknown"?"执行结果待核对 · 自动重试":
+           provisionState==="provisioning"?"等待主控 Agent 执行":
+           provisionState==="provisioned"&&!w.extension_client_id?"主机已就绪 · 等待 Extension 绑定":"");
+        const provisionDetail=provisionError?(" · "+provisionError):"";
+        rows.push(`<tr data-linux-worker-id="${esc(id)}"><td><code title="公开扩展身份；内部 Controller ID 仅用于服务端路由">${esc(publicId)}</code><div class="v124-muted">Worker ${slot}</div></td><td>${esc(accountLabel)}</td><td><span class="v124-pill v124-worker-status ${mismatch?"bad":tone}">${esc(mismatch?"Bridge 绑定冲突":status==="运行正常"&&(ext.busy===true||Number(running)>0)?"忙碌":status)}</span>${provisionNote?`<div class="v124-muted" title="${esc(provisionError)}">${esc(provisionNote+provisionDetail)}</div>`:""}</td><td>${esc(running)} / ${reserve}</td><td>${limits}</td><td>${esc(d.device_name)}<div class="v124-muted">Slot ${slot}</div></td><td>${esc(chatgpt(w,ext))}</td><td><div class="v124-actions"><button class="action" data-worker-login-edit="${esc(id)}" ${deviceUninstallPending?"disabled title=设备正在卸载":""}>登录</button><button class="action" data-worker-action="initialize" data-worker="${esc(id)}" ${deviceUninstallPending?"disabled title=设备正在卸载":""}>初始化</button><button class="action" data-login-worker="${esc(id)}" data-name="${esc(d.device_name)} · Worker ${slot}" ${deviceUninstallPending?"disabled title=设备正在卸载":""}>远程</button><button class="action" ${deviceUninstallPending?"disabled title=设备正在卸载":""} data-diagnostics="${esc(id)}">诊断日志</button><button class="action ${w.enabled===false?"good":"danger"}" data-linux-worker-enable="${esc(id)}" data-enabled="${w.enabled===false?"1":"0"}" ${deviceUninstallPending?"disabled title=设备正在卸载":""}>${w.enabled===false?"启用":"禁用"}</button><button class="action danger" data-linux-worker-delete="${esc(id)}" data-worker-slot="${slot}" ${deviceUninstallPending?"disabled title=设备正在卸载":""}>删除</button></div></td></tr>`);
       }
     }
     body.innerHTML=rows.join("")||'<tr><td colspan="8" class="v124-muted">暂无 Linux Worker。请先在设备列表新增设备。</td></tr>';

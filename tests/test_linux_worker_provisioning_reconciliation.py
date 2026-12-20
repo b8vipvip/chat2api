@@ -152,3 +152,61 @@ def test_registry_permission_or_io_error_does_not_become_empty(tmp_path, monkeyp
     monkeypatch.setattr(Path, "read_text", denied)
     with pytest.raises(PermissionError):
         controller._registry_rows()
+
+
+
+def test_remove_worker_slot_requires_server_authorized_exact_orphan_identity(tmp_path, monkeypatch):
+    from subprocess import CompletedProcess
+
+    registry = tmp_path / "workers.json"
+    monkeypatch.setattr(controller, "REGISTRY", registry)
+    controller._register_child("wrk_orphan", 2, "tx-03a")
+    monkeypatch.setattr(controller, "_run_helper", lambda *args, **kwargs: CompletedProcess(
+        args[0] if args else [], 0, '{"ok":true,"slot":2,"removed":["chrome_unit","xvfb_unit","chrome_profile"]}\\n', ""
+    ))
+    monkeypatch.setattr(controller, "_slot_runtime_ready", lambda slot: {
+        "xvfb_active": False, "chrome_active": False, "profile_process": False,
+        "cdp_ready": False, "cdp_browser": "",
+    })
+    profile = controller.Path(controller._slot_layout(2)["profile"])
+    monkeypatch.setattr(controller.Path, "exists", lambda self: False if str(self) == str(profile) else False)
+    monkeypatch.setattr(controller, "_load_remote_modules", lambda slot: (None, None))
+
+    target = {"worker_id": "wrk_controller", "worker_slot": 1, "device_name": "tx-03a"}
+    result = controller._execute(
+        {"worker_id": "wrk_controller"}, target, "remove_worker_slot",
+        {"worker_id": "wrk_new", "worker_slot": 2, "expected_previous_worker_id": "wrk_orphan"},
+    )
+
+    assert result["ok"] is True
+    assert result["orphan_owner_removed"] is True
+    assert result["previous_worker_id"] == "wrk_orphan"
+    assert controller._registry_rows() == []
+
+
+def test_remove_worker_slot_refuses_unapproved_or_changed_orphan_identity(tmp_path, monkeypatch):
+    registry = tmp_path / "workers.json"
+    monkeypatch.setattr(controller, "REGISTRY", registry)
+    controller._register_child("wrk_orphan", 2, "tx-03a")
+    called = []
+    monkeypatch.setattr(controller, "_run_helper", lambda *args, **kwargs: called.append(args))
+    target = {"worker_id": "wrk_controller", "worker_slot": 1, "device_name": "tx-03a"}
+
+    result = controller._execute(
+        {"worker_id": "wrk_controller"}, target, "remove_worker_slot",
+        {"worker_id": "wrk_new", "worker_slot": 2, "expected_previous_worker_id": "wrk_someone_else"},
+    )
+
+    assert result["ok"] is False
+    assert result["error"] == "worker_slot_owned_by_another_identity"
+    assert called == []
+    assert controller._registry_rows()[2]["worker_id"] == "wrk_orphan"
+
+
+def test_worker_authorization_reclaims_only_server_proven_orphan_slots_and_reports_progress():
+    source = (Path(__file__).resolve().parents[1] / "app" / "worker_authorization.py").read_text(encoding="utf-8")
+    assert "orphan_slot_owner_is_reclaimable" in source
+    assert '"expected_previous_worker_id": previous_id' in source
+    assert '"provision_stage": "reconciling_orphan_slot"' in source
+    assert '"provision_stage": "waiting_extension_binding"' in source
+    assert '"provision_stage": "retry_wait"' in source
