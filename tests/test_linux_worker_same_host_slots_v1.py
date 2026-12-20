@@ -119,6 +119,9 @@ def test_linux_worker_delete_requires_verified_host_slot_removal():
 
     removal = helper.split('remove_worker() {', 1)[1].split('resource_diagnostic_paths() {', 1)[0]
     assert '(( SLOT >= 2 ))' in removal
+    assert 'slot_lock' in helper
+    assert 'flock -x 9' in helper
+    assert 'flock -x "$lock_fd"' in helper
     assert 'systemctl disable --now "$CHROME_UNIT"' in removal
     assert 'systemctl disable --now "$XVFB_UNIT"' in removal
     assert 'rm -rf --one-file-system -- "$PROFILE_DIR"' in removal
