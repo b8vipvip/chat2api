@@ -363,12 +363,18 @@
         if(["scheduling","scheduled","schedule_unknown"].includes(device.uninstall_state))throw new Error("设备正在卸载，不能执行清理");
         if(!device.controller_online)throw new Error("设备总控 Agent 当前离线，不能执行清理");
         const active=(device.workers||[]).filter(w=>Number(w.worker_slot||1)>1&&w.enabled!==false);
-        const message="将执行安全的主机级垃圾清理（APT 下载缓存、14 天以前的 systemd journal）。不会停止或重启 Worker、Chrome、Xray、Agent，也不会触碰任何 Chrome Profile、Cookie、代理配置和授权信息。\n\n设备："+(device.device_name||deviceId)+"\n启用中的子 Worker："+active.length+"\n\n是否继续？";
-        if(!confirm(message))return;
         state.cleaning.add(deviceId);
-        t.disabled=true;const original=t.textContent;t.textContent="清理中…";
+        t.disabled=true;const original=t.textContent;t.textContent="预检中…";
         try{
-          const result=await api("/api/admin/linux-devices/"+encodeURIComponent(deviceId)+"/cleanup",{method:"POST",body:{}});
+          const {preview,confirmation}=await api("/api/admin/linux-devices/"+encodeURIComponent(deviceId)+"/cleanup-preview",{method:"POST",body:{}});
+          if(!confirmation||!preview?.preview||!Number.isSafeInteger(preview.estimated_bytes))throw new Error("清理预检失败，请更新设备 Agent");
+          const message="设备："+(device.device_name||deviceId)+"，启用中的子 Worker："+active.length+
+            "\n预计可回收 "+Number(preview.estimated_bytes).toLocaleString()+" 字节，包含 APT 下载缓存和 "+Number(preview.temp_files||0)+" 个过期 Worker 下载文件。"+
+            (preview.limited?"已达到扫描上限，估算仅包含已扫描部分。":"")+
+            "\n同时清理超过 14 天的归档日志，日志空间未计入估算。保留所有浏览器登录数据、代理和运行中的服务。\n确认清理？";
+          if(!confirm(message))return;
+          t.textContent="清理中…";
+          const result=await api("/api/admin/linux-devices/"+encodeURIComponent(deviceId)+"/cleanup",{method:"POST",body:{confirmation}});
           const info=result.cleanup||{};
           alert("设备安全清理完成。\n释放空间："+Number(info.freed_bytes||0).toLocaleString()+" bytes\n清理项："+(info.cleaned||[]).join("、")+"\n跳过项："+(info.skipped||[]).join("、"));
           await refreshAll(true);

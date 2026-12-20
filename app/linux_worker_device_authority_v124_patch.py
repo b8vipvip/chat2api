@@ -6,6 +6,7 @@ import logging
 import re
 import secrets
 import shlex
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -771,7 +772,7 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
         return result
 
     workers.enroll = enroll_with_device_authority
-    worker_control.ALLOWED_COMMANDS = frozenset(set(worker_control.ALLOWED_COMMANDS) | {"provision_worker", "cleanup_device", "remove_worker_slot", "uninstall_device"})
+    worker_control.ALLOWED_COMMANDS = frozenset(set(worker_control.ALLOWED_COMMANDS) | {"provision_worker", "cleanup_device", "preview_device_cleanup", "remove_worker_slot", "uninstall_device"})
 
     @app.get("/api/admin/linux-devices")
     async def list_linux_devices(request: Request) -> dict[str, Any]:
@@ -917,10 +918,25 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
             pairing_code, _ = await app.state.pairings.reveal_or_rotate(pairing_id)
             return create_install(request, pairing=pairing, pairing_code=pairing_code, proxy=proxy)
 
+    # Single-use confirmations are deliberately lost on restart.
+    cleanup_previews: dict[str, tuple[str, str, float]] = {}
+
+    @app.post("/api/admin/linux-devices/{device_id}/cleanup-preview")
+    async def preview_linux_device_cleanup(device_id: str, request: Request) -> dict[str, Any]:
+        return await run_device_cleanup(device_id, request, preview=True)
+
     @app.post("/api/admin/linux-devices/{device_id}/cleanup")
     async def cleanup_linux_device(device_id: str, request: Request) -> dict[str, Any]:
+        return await run_device_cleanup(device_id, request, preview=False)
+
+    async def run_device_cleanup(device_id: str, request: Request, *, preview: bool) -> dict[str, Any]:
         admin(request)
+        body = await device_body(request)
+        if set(body) - (set() if preview else {"confirmation"}):
+            raise HTTPException(400, "设备清理不接受自定义命令或路径")
         lock = device_worker_locks.setdefault(device_id, asyncio.Lock())
+        if lock.locked():
+            raise HTTPException(409, "设备正在执行其他操作，请稍后重试")
         async with lock:
             device = next((row for row in _device_rows(app) if row["device_id"] == device_id), None)
             if not device:
@@ -937,9 +953,18 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
                     or str(controller_meta.get("worker_slot") or 1) != "1"
                     or controller_meta.get("controller_worker_id")):
                 raise HTTPException(409, "Linux 设备总控 Agent 当前离线，不能执行清理")
+            if not preview:
+                issued = cleanup_previews.get(device_id)
+                supplied = body.get("confirmation")
+                if (not issued or issued[0] != controller_id or time.monotonic() >= issued[2]
+                        or not isinstance(supplied, str) or not supplied.isascii()
+                        or not secrets.compare_digest(issued[1], supplied)):
+                    raise HTTPException(409, "请重新预检并确认清理范围")
+            cleanup_previews.pop(device_id, None)
             try:
                 response = await app.state.send_linux_worker_command(
-                    controller_id, "cleanup_device", {}, wait=True, timeout=190,
+                    controller_id, "preview_device_cleanup" if preview else "cleanup_device", {},
+                    wait=True, timeout=30 if preview else 190,
                 )
             except HTTPException:
                 raise
@@ -950,8 +975,17 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
             if not isinstance(result, dict) or result.get("ok") is not True:
                 detail = str((result or {}).get("error") or "device_cleanup_unconfirmed") if isinstance(result, dict) else "device_cleanup_unconfirmed"
                 raise HTTPException(502, "设备清理未通过验证：" + detail[:160])
+            if preview:
+                if (result.get("preview") is not True or type(result.get("estimated_bytes")) is not int
+                        or result["estimated_bytes"] < 0):
+                    raise HTTPException(502, "清理预检未通过，请先更新设备 Agent")
+                confirmation = secrets.token_urlsafe(24)
+                cleanup_previews[device_id] = (controller_id, confirmation, time.monotonic() + 120)
+                return {"ok": True, "device_id": device_id, "preview": result, "confirmation": confirmation}
+            if result.get("preview") or type(result.get("freed_bytes")) is not int or result["freed_bytes"] < 0:
+                raise HTTPException(502, "设备清理缺少空间核对结果")
             logger.info("Linux device cleanup verified device_id=%s freed_bytes=%s", device_id,
-                        result.get("freed_bytes") if type(result.get("freed_bytes")) is int else None)
+                        result["freed_bytes"])
             return {"ok": True, "device_id": device_id, "cleanup": result}
 
     @app.post("/api/admin/linux-devices/{device_id}/workers")

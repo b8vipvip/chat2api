@@ -167,7 +167,7 @@ if ! command -v google-chrome >/dev/null; then
 fi
 
 set_stage "worker-bundle" "从 chat2api 中心服务器下载并校验 Worker Bundle"
-BUNDLE_META="$(mktemp)"; BUNDLE_FILE="$(mktemp)"; BUNDLE_TMP="$(mktemp -d)"
+BUNDLE_META="$(mktemp -t chat2api-worker-manifest.XXXXXXXXXX)"; BUNDLE_FILE="$(mktemp -t chat2api-worker-bundle.XXXXXXXXXX)"; BUNDLE_TMP="$(mktemp -d)"
 curl -fSL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 120 -o "$BUNDLE_META" "$SERVER/bootstrap/linux-worker-bundle.json"
 EXPECTED_SHA="$(jq -er '.sha256' "$BUNDLE_META")"
 curl -fSL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 300 -o "$BUNDLE_FILE" "$SERVER/bootstrap/linux-worker-bundle.tar.gz"

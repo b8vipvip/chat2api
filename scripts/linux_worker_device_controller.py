@@ -569,13 +569,18 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
         return payload if isinstance(payload, dict) and payload.get("ok") is True else {
             "ok": False, "error": "device_uninstall_not_scheduled"
         }
-    if command == "cleanup_device":
+    if command in {"cleanup_device", "preview_device_cleanup"}:
         if not primary:
             return {"ok": False, "error": "device_cleanup_via_primary_only"}
         # Device cleanup is intentionally host-level and does not touch any
         # Worker profile, browser process, proxy config, or running service.
         try:
-            result = _run_helper("cleanup-device", 1, timeout=180)
+            if arguments:
+                return {"ok": False, "error": "unexpected_cleanup_arguments"}
+            if command == "preview_device_cleanup":
+                result = _run_helper("preview-cleanup", 1, timeout=25)
+            else:
+                result = _run_helper("cleanup-device", 1, timeout=180)
         except subprocess.TimeoutExpired:
             return {"ok": False, "error": "device_cleanup_timeout"}
         if result.returncode != 0:

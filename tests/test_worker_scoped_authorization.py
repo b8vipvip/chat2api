@@ -147,7 +147,7 @@ def scenario():
             workers = call("admin/linux-devices")["data"][0]["workers"]
             assert [w["worker_slot"] for w in workers] == [1, 2]
             assert workers[1]["metadata"]["worker_pairing"]["pairing_id"] == l2["pairing_id"]
-            for lifecycle_command in ("remove_worker_slot", "provision_worker", "uninstall_device", "cleanup_device"):
+            for lifecycle_command in ("remove_worker_slot", "provision_worker", "uninstall_device", "cleanup_device", "preview_device_cleanup"):
                 call("admin/linux-workers/" + controller["worker_id"] + "/commands",
                      {"command": lifecycle_command}, status=400)
             assert not call("admin/linux-legacy-records")["workers"]
@@ -181,13 +181,24 @@ def scenario():
             import concurrent.futures
             child = next(w for w in workers if w["worker_slot"] == 2)
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                cleanup = pool.submit(call, "admin/linux-devices/" + linux["device_id"] + "/cleanup", {})
+                path = "admin/linux-devices/" + linux["device_id"] + "/cleanup"
+                call(path, {}, status=409)
+                call(path + "-preview", {"path": "/tmp"}, status=400)
+                estimate = pool.submit(call, path + "-preview", {})
+                preview_cmd = ws.receive_json()
+                assert preview_cmd["command"] == "preview_device_cleanup" and preview_cmd["arguments"] == {}
+                ws.send_json({"type": "command.result", "request_id": preview_cmd["request_id"],
+                              "result": {"ok": True, "preview": True, "estimated_bytes": 42, "temp_files": 1}})
+                ticket = {"confirmation": estimate.result(timeout=15)["confirmation"]}
+                call(path, {"confirmation": "bad"}, status=409)
+                cleanup = pool.submit(call, path, ticket)
                 cleanup_cmd = ws.receive_json()
                 assert cleanup_cmd["command"] == "cleanup_device" and cleanup_cmd["arguments"] == {}
                 assert cleanup_cmd["target_worker_id"] == controller["worker_id"]
                 ws.send_json({"type": "command.result", "request_id": cleanup_cmd["request_id"],
                               "result": {"ok": True, "freed_bytes": 42, "cleaned": ["apt_download_cache"], "skipped": []}})
                 assert cleanup.result(timeout=15)["cleanup"]["freed_bytes"] == 42
+                call(path, ticket, status=409)
                 failed_delete = pool.submit(call, "admin/linux-workers/" + child["worker_id"],
                                             None, method="DELETE", status=502)
                 failed_removal = ws.receive_json()

@@ -343,7 +343,7 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
         command = str(body.get("command") or "")
         # Only the dedicated lifecycle routes hold device locks, validate the
         # current owner and persist the authorization/receipt for these jobs.
-        if command in {"provision_worker", "remove_worker_slot", "uninstall_device", "cleanup_device"}:
+        if command in {"provision_worker", "remove_worker_slot", "uninstall_device", "cleanup_device", "preview_device_cleanup"}:
             raise HTTPException(400, "请通过设备或 Worker 专用操作执行此命令")
         arguments = body.get("arguments") or {}
         if not isinstance(arguments, dict):
