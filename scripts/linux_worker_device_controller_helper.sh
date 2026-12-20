@@ -265,7 +265,8 @@ resource_diagnostics_cancel() {
 }
 
 case "$ACTION" in
-  cleanup-device) cleanup_device ;;\n  provision) provision ;;
+  cleanup-device) cleanup_device ;;
+  provision) provision ;;
   initialize) initialize ;;
   restart-chrome) restart_chrome ;;
   restart-xvfb) restart_xvfb ;;
