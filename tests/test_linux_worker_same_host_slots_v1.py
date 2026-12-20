@@ -201,6 +201,15 @@ def test_linux_device_delete_waits_for_host_completion_receipt_before_server_rev
     assert "CHAT2API_UNINSTALL_TOKEN" in helper
     assert "receipt.json" in helper
     assert helper.index('receipt_dir="/var/lib/chat2api-device-uninstall"') < helper.index('systemctl disable --now "$unit"')
+    assert 'chat2api-device-uninstall.service' in helper
+    assert 'chat2api-device-uninstall.timer' in helper
+    assert 'OnActiveSec=15s' in helper and 'OnBootSec=15s' in helper
+    assert 'Restart=on-failure' in helper and 'RestartSec=60' in helper
+    assert 'Type=simple' in helper
+    assert 'systemctl enable --now chat2api-device-uninstall.timer' in helper
+    assert 'fsync(stream.fileno())' in helper and 'fsync(dir_fd)' in helper
+    assert 'systemd-run --quiet --unit=chat2api-device-uninstall' not in helper
+    assert 'rm -f -- "$receipt_file" "$receipt_file.tmp"' in helper
     callback = helper.split('while true; do', 1)[1].split('done', 1)[0]
     assert 'curl -fsS' in callback
     assert 'sleep 60' in callback
