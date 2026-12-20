@@ -40,6 +40,30 @@ def scenario():
             return call("admin/pairing-codes/" + code["pairing_id"] + "/secret")["code"]
 
         def remove(device):
+            if device.get("system") == "Linux":
+                state = app.state
+                install = state.linux_worker_installs.data["installs"][device["device_id"]]
+                controller_id = install["worker_id"]
+                worker = state.linux_workers.data["workers"][controller_id]
+                from datetime import datetime, timezone
+                worker["last_seen_at"] = datetime.now(timezone.utc).isoformat()
+                worker["metadata"]["worker_slot"] = 1
+                class FakeSocket:
+                    async def close(self, *args, **kwargs):
+                        return None
+                state.worker_sockets[controller_id] = FakeSocket()
+                previous_sender = state.send_linux_worker_command
+                async def schedule_uninstall(target_id, command, arguments, *, wait, timeout):
+                    assert target_id == controller_id and command == "uninstall_device"
+                    assert wait and timeout == 30
+                    return {"result": {"ok": True, "scheduled": True, "delay_seconds": 15}}
+                state.send_linux_worker_command = schedule_uninstall
+                try:
+                    return call("admin/unified-devices", {"device_key": device["device_key"],
+                                 "confirm": "DELETE_DEVICE"}, method="DELETE")
+                finally:
+                    state.send_linux_worker_command = previous_sender
+                    state.worker_sockets.pop(controller_id, None)
             return call("admin/unified-devices", {"device_key": device["device_key"],
                                                   "confirm": "DELETE_DEVICE"}, method="DELETE")
 
@@ -127,13 +151,55 @@ def scenario():
             cmd = ws.receive_json()
             assert cmd["arguments"]["worker_slot"] == l3["worker_slot"] == 3
             ws.send_json({"type": "command.result", "request_id": cmd["request_id"], "result": {"ok": True}})
+            # Delete a child Worker through the real DELETE route while the
+            # primary Agent is connected. The host ACK must precede revocation.
+            import concurrent.futures
+            child = next(w for w in workers if w["worker_slot"] == 2)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                failed_delete = pool.submit(call, "admin/linux-workers/" + child["worker_id"],
+                                            None, method="DELETE", status=502)
+                failed_removal = ws.receive_json()
+                assert failed_removal["command"] == "remove_worker_slot"
+                ws.send_json({"type": "command.result", "request_id": failed_removal["request_id"],
+                              "result": {"ok": False, "error": "simulated_worker_stop_failure"}})
+                failure = failed_delete.result(timeout=15)
+                assert "未完成卸载" in failure["detail"]
+                still_present = app.state.linux_workers.data["workers"][child["worker_id"]]
+                assert still_present["metadata"].get("provision_state") != "deprovisioning"
+
+                pending_delete = pool.submit(call, "admin/linux-workers/" + child["worker_id"],
+                                             None, method="DELETE", status=200)
+                removal = ws.receive_json()
+                assert removal["command"] == "remove_worker_slot"
+                assert removal["target_worker_id"] == controller["worker_id"]
+                assert removal["arguments"] == {"worker_id": child["worker_id"], "worker_slot": 2}
+                ws.send_json({"type": "command.result", "request_id": removal["request_id"],
+                              "result": {"ok": True, "slot": 2, "removed": ["chrome_unit", "xvfb_unit", "chrome_profile"]}})
+                deleted = pending_delete.result(timeout=15)
+            assert deleted["deleted"] and deleted["host_removed"]
+            remaining = call("admin/linux-devices")["data"][0]["workers"]
+            assert [w["worker_slot"] for w in remaining] == [1, 3]
+            assert all(w["worker_id"] != child["worker_id"] for w in remaining)
+            reused = add(linux, "after-host-delete-slot-reuse")
+            assert reused["worker_slot"] == 2
+            reused_worker = next(
+                w for w in app.state.linux_workers.data["workers"].values()
+                if (w.get("metadata") or {}).get("worker_pairing", {}).get("pairing_id") == reused["pairing_id"]
+            )
+            assert reused_worker["worker_id"] != child["worker_id"]
+            recreate = ws.receive_json()
+            assert recreate["command"] == "provision_worker"
+            assert recreate["arguments"]["worker_slot"] == 2
+            assert recreate["arguments"]["worker_id"] == reused_worker["worker_id"]
+            ws.send_json({"type": "command.result", "request_id": recreate["request_id"],
+                          "result": {"ok": True, "worker_id": reused_worker["worker_id"], "worker_slot": 2}})
         assert len(call("admin/linux-devices")["data"]) == 1
         # Enrolling an empty host must not mint a Worker or a usable binding ticket.
         empty = create("Linux")
         bare = enroll(empty)
         empty_auth = {"x-worker-id": bare["worker_id"], "x-worker-token": bare["worker_token"]}
         call("workers/extension-binding-ticket", {}, headers=empty_auth, status=409)
-        call("workers/extension-binding-ticket", {}, headers={**empty_auth, "x-target-worker-id": child_id}, status=403)
+        call("workers/extension-binding-ticket", {}, headers={**empty_auth, "x-target-worker-id": reused_worker["worker_id"]}, status=403)
         assert not any(c["device_key"] == empty["device_key"] for c in call("admin/extensions")["pairing_codes"])
         assert add(empty, "first")["worker_slot"] == 1
         assert call("workers/extension-binding-ticket", {}, headers=empty_auth)["ticket"]

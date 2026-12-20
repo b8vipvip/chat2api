@@ -464,6 +464,74 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
             return {"ok": False, "error": "worker_registry_commit_failed"}
         provision_event("completed", elapsed_ms=int((time.monotonic()-started)*1000))
         return {"ok": True, "worker_id": worker_id, "worker_slot": child_slot, "profile": _slot_layout(child_slot)["profile"]}
+    if command == "remove_worker_slot":
+        if not primary:
+            return {"ok": False, "error": "worker_removal_via_primary_only"}
+        worker_id = str(arguments.get("worker_id") or "")
+        try:
+            child_slot = int(arguments.get("worker_slot") or 0)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "invalid_worker_slot"}
+        if not worker_id.startswith("wrk_") or not (2 <= child_slot <= 32):
+            return {"ok": False, "error": "invalid_worker_identity"}
+        registered = next((row for row in _registry_rows() if row["worker_id"] == worker_id), None)
+        if not registered:
+            owner = next((row for row in _registry_rows() if int(row["worker_slot"]) == child_slot), None)
+            if owner is not None:
+                return {"ok": False, "error": "worker_slot_owned_by_another_identity",
+                        "worker_id": owner["worker_id"], "worker_slot": child_slot}
+            layout = _slot_layout(child_slot)
+            chrome_unit = Path("/etc/systemd/system") / str(layout["chrome_unit"])
+            xvfb_unit = Path("/etc/systemd/system") / str(layout["xvfb_unit"])
+            port = subprocess.run(
+                ["ss", "-ltnH", f"sport = :{int(layout['cdp'])}"],
+                capture_output=True, text=True, check=False,
+            )
+            if (Path(str(layout["profile"])).exists() or chrome_unit.exists() or xvfb_unit.exists()
+                    or _service_active(str(layout["chrome_unit"]))
+                    or _service_active(str(layout["xvfb_unit"])) or (port.stdout or "").strip()):
+                return {"ok": False, "error": "worker_registry_missing_host_artifacts_present",
+                        "worker_slot": child_slot}
+            return {"ok": True, "worker_id": worker_id, "worker_slot": child_slot, "already_removed": True}
+        if int(registered["worker_slot"]) != child_slot:
+            return {"ok": False, "error": "worker_identity_slot_conflict",
+                    "registered_slot": int(registered["worker_slot"])}
+        try:
+            result = _run_helper("remove-worker", child_slot, timeout=150)
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "worker_host_removal_timeout"}
+        if result.returncode != 0:
+            return {"ok": False, "error": "worker_host_removal_failed",
+                    "detail": (result.stderr or result.stdout or "")[-800:]}
+        try:
+            payload = json.loads((result.stdout or "").strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"ok": False, "error": "worker_host_removal_invalid_result",
+                    "detail": (result.stdout or "")[-400:]}
+        if not isinstance(payload, dict) or payload.get("ok") is not True:
+            return {"ok": False, "error": "worker_host_removal_unconfirmed"}
+        rows = [row for row in _registry_rows()
+                if not (row["worker_id"] == worker_id and int(row["worker_slot"]) == child_slot)]
+        _save_registry(rows)
+        REMOTE_MODULES.pop(child_slot, None)
+        return {**payload, "worker_id": worker_id, "worker_slot": child_slot}
+    if command == "uninstall_device":
+        if not primary:
+            return {"ok": False, "error": "device_uninstall_via_primary_only"}
+        try:
+            result = _run_helper("uninstall-device", 1, timeout=30)
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "device_uninstall_schedule_timeout"}
+        if result.returncode != 0:
+            return {"ok": False, "error": "device_uninstall_schedule_failed",
+                    "detail": (result.stderr or result.stdout or "")[-500:]}
+        try:
+            payload = json.loads((result.stdout or "").strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"ok": False, "error": "device_uninstall_schedule_invalid_result"}
+        return payload if isinstance(payload, dict) and payload.get("ok") is True else {
+            "ok": False, "error": "device_uninstall_not_scheduled"
+        }
     if command == "cleanup_device":
         if not primary:
             return {"ok": False, "error": "device_cleanup_via_primary_only"}
