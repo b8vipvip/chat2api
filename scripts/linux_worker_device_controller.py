@@ -327,9 +327,10 @@ def _health(slot: int) -> dict[str, Any]:
     }
 
 
-def _run_helper(action: str, slot: int, *, timeout: int = 90) -> subprocess.CompletedProcess[str]:
+def _run_helper(action: str, slot: int, *, timeout: int = 90,
+                extra_args: tuple[str, ...] = ()) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["sudo", "-n", str(CONTROLLER_HELPER), action, str(int(slot))],
+        ["sudo", "-n", str(CONTROLLER_HELPER), action, str(int(slot)), "", *extra_args],
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -518,8 +519,22 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
     if command == "uninstall_device":
         if not primary:
             return {"ok": False, "error": "device_uninstall_via_primary_only"}
+        server_url = str(arguments.get("server_url") or "").strip().rstrip("/")
+        device_id = str(arguments.get("device_id") or "").strip()
+        completion_token = str(arguments.get("completion_token") or "").strip()
+        parsed_server = urlsplit(server_url)
+        if (parsed_server.scheme != "https" or not parsed_server.netloc
+                or parsed_server.path not in {"", "/"} or parsed_server.query or parsed_server.fragment
+                or parsed_server.username or parsed_server.password):
+            return {"ok": False, "error": "device_uninstall_invalid_server_url"}
+        if (not device_id or len(device_id) > 128
+                or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for ch in device_id)
+                or len(completion_token) < 32
+                or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for ch in completion_token)):
+            return {"ok": False, "error": "device_uninstall_invalid_receipt"}
         try:
-            result = _run_helper("uninstall-device", 1, timeout=30)
+            result = _run_helper("uninstall-device", 1, timeout=30,
+                                 extra_args=(server_url, device_id, completion_token))
         except subprocess.TimeoutExpired:
             return {"ok": False, "error": "device_uninstall_schedule_timeout"}
         if result.returncode != 0:
