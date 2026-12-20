@@ -283,7 +283,7 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                                 or cleanup_result.get("orphan_owner_removed") is not True
                                 or cleanup_result.get("previous_worker_id") != previous_id
                                 or cleanup_result.get("worker_id") != worker_id
-                                or int(cleanup_result.get("worker_slot") or 0) != slot):
+                                or cleanup_result.get("worker_slot") != slot):
                             detail = str((cleanup_result or {}).get("error") or "orphan_cleanup_unconfirmed") if isinstance(cleanup_result, dict) else "orphan_cleanup_unconfirmed"
                             raise HTTPException(502, "旧 Worker 主机环境未能确认清理：" + detail[:160] + "；中心端授权保持不变")
                         result = cleanup_result

@@ -210,3 +210,48 @@ def test_worker_authorization_reclaims_only_server_proven_orphan_slots_and_repor
     assert '"provision_stage": "reconciling_orphan_slot"' in source
     assert '"provision_stage": "waiting_extension_binding"' in source
     assert '"provision_stage": "retry_wait"' in source
+
+
+
+def test_server_authorization_only_reclaims_missing_or_revoked_exact_same_device_slot():
+    from types import SimpleNamespace
+    from app.worker_authorization import WorkerAuthorizations
+
+    auth = WorkerAuthorizations.__new__(WorkerAuthorizations)
+    auth.store = SimpleNamespace(data={"workers": {}})
+    auth.app = SimpleNamespace(state=SimpleNamespace(
+        worker_sockets={},
+        registry=SimpleNamespace(clients={}),
+    ))
+
+    assert auth.orphan_slot_owner_is_reclaimable("wrk_missing", "device_a", "wrk_primary", 2)
+
+    auth.store.data["workers"]["wrk_live"] = {
+        "worker_id": "wrk_live",
+        "metadata": {
+            "device_id_v124": "device_a",
+            "controller_worker_id": "wrk_primary",
+            "worker_slot": 2,
+        },
+    }
+    assert not auth.orphan_slot_owner_is_reclaimable("wrk_live", "device_a", "wrk_primary", 2)
+
+    auth.store.data["workers"]["wrk_revoked"] = {
+        "worker_id": "wrk_revoked",
+        "revoked_at": "2026-12-20T00:00:00Z",
+        "metadata": {
+            "device_id_v124": "device_a",
+            "controller_worker_id": "wrk_primary",
+            "worker_slot": 2,
+        },
+    }
+    assert auth.orphan_slot_owner_is_reclaimable("wrk_revoked", "device_a", "wrk_primary", 2)
+    assert not auth.orphan_slot_owner_is_reclaimable("wrk_revoked", "device_b", "wrk_primary", 2)
+    assert not auth.orphan_slot_owner_is_reclaimable("wrk_revoked", "device_a", "wrk_other", 2)
+    assert not auth.orphan_slot_owner_is_reclaimable("wrk_revoked", "device_a", "wrk_primary", 3)
+
+    auth.app.state.worker_sockets["wrk_revoked"] = object()
+    assert not auth.orphan_slot_owner_is_reclaimable("wrk_revoked", "device_a", "wrk_primary", 2)
+    auth.app.state.worker_sockets.clear()
+    auth.app.state.registry.clients["ext_stale"] = SimpleNamespace(metadata={"linux_worker_id": "wrk_revoked"})
+    assert not auth.orphan_slot_owner_is_reclaimable("wrk_revoked", "device_a", "wrk_primary", 2)
