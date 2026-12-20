@@ -181,13 +181,18 @@ def scenario():
             assert [w["worker_slot"] for w in remaining] == [1, 3]
             assert all(w["worker_id"] != child["worker_id"] for w in remaining)
             reused = add(linux, "after-host-delete-slot-reuse")
-            assert reused["worker_slot"] == 2 and reused["worker_id"] != child["worker_id"]
+            assert reused["worker_slot"] == 2
+            reused_worker = next(
+                w for w in app.state.linux_workers.data["workers"].values()
+                if (w.get("metadata") or {}).get("worker_pairing", {}).get("pairing_id") == reused["pairing_id"]
+            )
+            assert reused_worker["worker_id"] != child["worker_id"]
             recreate = ws.receive_json()
             assert recreate["command"] == "provision_worker"
             assert recreate["arguments"]["worker_slot"] == 2
-            assert recreate["arguments"]["worker_id"] == reused["worker_id"]
+            assert recreate["arguments"]["worker_id"] == reused_worker["worker_id"]
             ws.send_json({"type": "command.result", "request_id": recreate["request_id"],
-                          "result": {"ok": True, "worker_id": reused["worker_id"], "worker_slot": 2}})
+                          "result": {"ok": True, "worker_id": reused_worker["worker_id"], "worker_slot": 2}})
         assert len(call("admin/linux-devices")["data"]) == 1
         # Enrolling an empty host must not mint a Worker or a usable binding ticket.
         empty = create("Linux")
