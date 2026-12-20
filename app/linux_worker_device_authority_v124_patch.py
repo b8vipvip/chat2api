@@ -1110,6 +1110,11 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
                         _persist_install_fields(installs, linux_device_id,
                                                 metadata={"uninstall_state": "schedule_unknown"})
                         raise HTTPException(502, "Linux 主机未确认安排完整卸载，中心端记录保持不变")
+                    latest_install = installs.get(linux_device_id)
+                    latest_uninstall_state = str(_install_meta(latest_install).get("uninstall_state") or "") if latest_install else ""
+                    if latest_uninstall_state == "completed":
+                        return {"deleted": True, "already_completed": True, "device_key": key,
+                                "message": "Linux 主机已完成卸载并回传确认", **plan}
                     _persist_install_fields(installs, linux_device_id,
                                             metadata={"uninstall_state": "scheduled"})
                     host_uninstall_result = {
