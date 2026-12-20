@@ -218,6 +218,8 @@ def _device_rows(app: FastAPI) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     for device in [row for row in installs if _is_device_install(row)]:
         meta = _install_meta(device)
+        if str(meta.get("uninstall_state") or "") == "completed":
+            continue
         device_id = _device_id(device)
         primary_id = str(device.get("worker_id") or "")
         worker_rows: list[dict[str, Any]] = []
@@ -270,6 +272,7 @@ def _device_rows(app: FastAPI) -> list[dict[str, Any]]:
             "install_message": str(device.get("message") or ""),
             "install_command": str(device.get("install_command") or ""),
             "install_enabled": bool(device.get("enabled", True)),
+            "uninstall_state": str(meta.get("uninstall_state") or ""),
             "install_created_at": device.get("created_at"),
             "install_updated_at": device.get("updated_at"),
             "workers": worker_rows,
@@ -839,6 +842,8 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
                 install = installs.get(device_id)
                 if not install or not _is_device_install(install):
                     raise HTTPException(404, "设备不存在")
+                if (install.get("metadata") or {}).get("uninstall_state") in {"scheduling", "scheduled", "schedule_unknown", "completed"}:
+                    raise HTTPException(409, "设备正在卸载，不能修改设备信息")
                 _persist_install_fields(installs, device_id, name=name, metadata={"device_name": name})
                 with workers._lock:
                     for enrollment in workers.data["enrollments"].values():
@@ -920,6 +925,8 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
             device = next((row for row in _device_rows(app) if row["device_id"] == device_id), None)
             if not device:
                 raise HTTPException(404, "Linux 设备不存在")
+            if device.get("uninstall_state") in {"scheduling", "scheduled", "schedule_unknown", "completed"}:
+                raise HTTPException(409, "设备正在卸载，不能执行清理")
             controller_id = str(device.get("controller_id") or "")
             controller = next((row for row in workers.list_public()
                                if str(row.get("worker_id") or "") == controller_id), None)
@@ -1066,23 +1073,58 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
                             or not _recent(controller_row)
                             or not app.state.worker_sockets.get(controller_id)):
                         raise HTTPException(409, "设备总控 Agent 未在线或身份不匹配；为避免只删除中心端记录，暂不删除设备。请恢复 Agent 连接后重试")
+                    install_record = installs.get(linux_device_id)
+                    if not install_record or not _is_device_install(install_record):
+                        raise HTTPException(409, "Linux 设备安装记录不存在，拒绝删除")
+                    install_meta = _install_meta(install_record)
+                    uninstall_state = str(install_meta.get("uninstall_state") or "")
+                    if uninstall_state in {"scheduling", "scheduled"}:
+                        raise HTTPException(409, "设备卸载已在进行中，请等待 Linux 主机回报完成")
+                    completion_token = secrets.token_urlsafe(32)
+                    accepted_token_hashes = [str(value) for value in (install_meta.get("uninstall_token_hashes") or []) if value]
+                    accepted_token_hashes.append(token_hash(completion_token))
+                    _persist_install_fields(
+                        installs, linux_device_id,
+                        metadata={"uninstall_state": "scheduling",
+                                  "uninstall_token_hashes": accepted_token_hashes,
+                                  "uninstall_started_at": _utc_iso()},
+                    )
                     try:
                         uninstall_reply = await app.state.send_linux_worker_command(
-                            controller_id, "uninstall_device", {}, wait=True, timeout=30,
+                            controller_id, "uninstall_device",
+                            {"device_id": linux_device_id, "server_url": _server_url(app, request),
+                             "completion_token": completion_token},
+                            wait=True, timeout=30,
                         )
                     except HTTPException:
+                        _persist_install_fields(installs, linux_device_id,
+                                                metadata={"uninstall_state": "schedule_unknown"})
                         raise
                     except Exception as exc:
+                        _persist_install_fields(installs, linux_device_id,
+                                                metadata={"uninstall_state": "schedule_unknown"})
                         logger.exception("Linux device host uninstall scheduling failed device_id=%s", linux_device_id)
                         raise HTTPException(502, "Linux 主机卸载任务未能安排，中心端记录保持不变") from exc
                     uninstall_result = (uninstall_reply or {}).get("result") if isinstance(uninstall_reply, dict) else None
                     if not isinstance(uninstall_result, dict) or uninstall_result.get("ok") is not True or uninstall_result.get("scheduled") is not True:
+                        _persist_install_fields(installs, linux_device_id,
+                                                metadata={"uninstall_state": "schedule_unknown"})
                         raise HTTPException(502, "Linux 主机未确认安排完整卸载，中心端记录保持不变")
+                    latest_install = installs.get(linux_device_id)
+                    latest_uninstall_state = str(_install_meta(latest_install).get("uninstall_state") or "") if latest_install else ""
+                    if latest_uninstall_state == "completed":
+                        return {"deleted": True, "already_completed": True, "device_key": key,
+                                "message": "Linux 主机已完成卸载并回传确认", **plan}
+                    _persist_install_fields(installs, linux_device_id,
+                                            metadata={"uninstall_state": "scheduled"})
                     host_uninstall_result = {
                         "scheduled": True,
                         "delay_seconds": int(uninstall_result.get("delay_seconds") or 15),
                         "scope": str(uninstall_result.get("scope") or "chat2api_worker_installation_only"),
                     }
+                    return {"deleted": False, "pending": True, "device_key": key,
+                            "host_uninstall": host_uninstall_result,
+                            "message": "Linux 主机卸载已安排，等待主机完成回执后再删除服务端记录", **plan}
 
                 # Close live sockets and revoke remote/login sessions before
                 # deleting persistent Worker identities and enrollments.
@@ -1116,6 +1158,71 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
             finally:
                 for lock in reversed(acquired_locks):
                     lock.release()
+
+    @app.post("/api/workers/device-uninstall/complete")
+    async def complete_linux_device_uninstall(request: Request) -> dict[str, Any]:
+        body = await request.json()
+        device_id = str((body or {}).get("device_id") or "") if isinstance(body, dict) else ""
+        completion_token = str((body or {}).get("completion_token") or "") if isinstance(body, dict) else ""
+        if not device_id or len(device_id) > 128 or len(completion_token) < 32:
+            raise HTTPException(400, "Invalid Linux device uninstall receipt")
+        key = "linux:" + device_id
+        async with unified_delete_lock:
+            async with device_worker_locks.setdefault(device_id, asyncio.Lock()):
+                install_record = installs.get(device_id)
+                if not install_record or not _is_device_install(install_record):
+                    raise HTTPException(404, "Linux device uninstall record not found")
+                metadata = _install_meta(install_record)
+                expected_hashes = [str(value) for value in (metadata.get("uninstall_token_hashes") or []) if value]
+                actual_hash = token_hash(completion_token)
+                if not any(secrets.compare_digest(expected_hash, actual_hash) for expected_hash in expected_hashes):
+                    raise HTTPException(403, "Invalid Linux device uninstall receipt")
+                if metadata.get("uninstall_state") == "completed":
+                    return {"deleted": True, "already_completed": True, "device_id": device_id}
+                if metadata.get("uninstall_state") not in {"scheduling", "scheduled", "schedule_unknown"}:
+                    raise HTTPException(409, "Linux device uninstall was not scheduled")
+                plan = await unified_delete_plan(key)
+                if str(plan.get("install_id") or "") != device_id:
+                    raise HTTPException(409, "Linux device uninstall plan changed; refusing finalization")
+
+                for worker_id in plan["worker_ids"]:
+                    sessions = getattr(app.state, "worker_login_sessions", None)
+                    if sessions:
+                        sessions.revoke(worker_id)
+                    socket = app.state.worker_sockets.pop(worker_id, None)
+                    if socket:
+                        try:
+                            await socket.close(code=4003, reason="Linux device uninstall completed")
+                        except Exception:
+                            logger.exception("worker socket close after Linux device uninstall: %s", worker_id)
+                    _delete_worker(workers, worker_id)
+
+                with workers._lock:
+                    workers.data["enrollments"] = {
+                        digest: item for digest, item in workers.data.get("enrollments", {}).items()
+                        if str(item.get("install_id") or "") != device_id
+                    }
+                    workers._save()
+                for client_id in plan["client_ids"]:
+                    try:
+                        await app.state.registry.delete_client(client_id)
+                    except KeyError:
+                        pass
+                for pairing_id in plan["pairing_ids"]:
+                    try:
+                        await app.state.pairings.delete(pairing_id)
+                    except KeyError:
+                        pass
+                async with auth.codes.lock:
+                    if auth.codes.windows_devices.pop(key, None) is not None:
+                        await auth.codes.save()
+                _persist_install_fields(
+                    installs, device_id, state="deleted", enabled=False, install_command="", code_hash="",
+                    metadata={"uninstall_state": "completed", "uninstall_completed_at": _utc_iso()},
+                )
+                return {"deleted": True, "already_completed": False, "device_id": device_id,
+                        "workers_deleted": plan["worker_ids"], "clients_deleted": plan["client_ids"],
+                        "pairings_deleted": plan["pairing_ids"]}
 
     @app.get("/api/admin/linux-legacy-records")
     async def list_legacy_linux_records(request: Request) -> dict[str, Any]:

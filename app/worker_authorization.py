@@ -76,6 +76,11 @@ class WorkerAuthorizations:
             install = self.installs.get(device_id)
             if not install or (install.get("metadata") or {}).get("install_kind") != "device":
                 raise HTTPException(404, "Linux 设备不存在")
+            uninstall_state = (install.get("metadata") or {}).get("uninstall_state")
+            if uninstall_state == "completed":
+                raise HTTPException(404, "Linux 设备已完成卸载")
+            if uninstall_state in {"scheduling", "scheduled", "schedule_unknown"}:
+                raise HTTPException(409, "Linux 设备正在卸载，暂时不能新增 Worker")
             await self.sync(install)
             name = install["metadata"]["device_name"]
         else:
@@ -186,6 +191,8 @@ class WorkerAuthorizations:
             return
         async with self.locks.setdefault(device_id, asyncio.Lock()):
             install = self.installs.get(device_id)
+            if install and (install.get("metadata") or {}).get("uninstall_state") in {"scheduling", "scheduled", "schedule_unknown", "completed"}:
+                return
             if install and install.get("worker_id") == controller_id:
                 await self.sync(install)
 
@@ -218,6 +225,9 @@ class WorkerAuthorizations:
         controller = self.store.data["workers"].get(controller_id) or {}
         device_id = (controller.get("metadata") or {}).get("device_id_v124")
         if not device_id:
+            return
+        install = self.installs.get(device_id)
+        if install and (install.get("metadata") or {}).get("uninstall_state") in {"scheduling", "scheduled", "schedule_unknown", "completed"}:
             return
         if controller.get("agent_version") != self.controller_version:
             self.retry_at[controller_id] = time.monotonic() + 30

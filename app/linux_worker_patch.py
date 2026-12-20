@@ -178,6 +178,10 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                 meta = worker.get("metadata") or {}
                 controller_id = str(meta.get("controller_worker_id") or "")
                 current_device_id = str(meta.get("device_id_v124") or "")
+                install = authorizations.installs.get(device_id) if authorizations else None
+                uninstall_state = (install or {}).get("metadata", {}).get("uninstall_state")
+                if uninstall_state in {"scheduling", "scheduled", "schedule_unknown", "completed"}:
+                    raise HTTPException(409, "设备正在卸载，暂时不能单独删除 Worker")
                 try:
                     slot = int(meta.get("worker_slot") or 0)
                 except (TypeError, ValueError):

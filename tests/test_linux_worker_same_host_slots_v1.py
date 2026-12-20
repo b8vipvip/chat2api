@@ -160,6 +160,50 @@ def test_linux_device_uninstall_is_scheduled_by_primary_and_scoped_to_chat2api()
     assert 'device_key:"linux:"+id' in ui
 
 
+def test_linux_device_delete_waits_for_host_completion_receipt_before_server_revocation():
+    authority = (ROOT / "app" / "linux_worker_device_authority_v124_patch.py").read_text(encoding="utf-8")
+    authorization = (ROOT / "app" / "worker_authorization.py").read_text(encoding="utf-8")
+    controller = (ROOT / "scripts" / "linux_worker_device_controller.py").read_text(encoding="utf-8")
+    helper = (ROOT / "scripts" / "linux_worker_device_controller_helper.sh").read_text(encoding="utf-8")
+    ui = (ROOT / "app" / "admin_linux_device_authority_v124.js").read_text(encoding="utf-8")
+
+    deletion = authority.split('@app.delete("/api/admin/unified-devices")', 1)[1].split(
+        '@app.post("/api/workers/device-uninstall/complete")', 1)[0]
+    receipt = authority.split('@app.post("/api/workers/device-uninstall/complete")', 1)[1].split(
+        '@app.get("/api/admin/linux-legacy-records")', 1)[0]
+    assert '"uninstall_state": "scheduling"' in deletion
+    assert '"uninstall_state": "scheduled"' in deletion
+    assert '"uninstall_state": "schedule_unknown"' in deletion
+    assert "uninstall_token_hashes" in deletion
+    assert '"completion_token": completion_token' in deletion
+    assert '"pending": True' in deletion and '"deleted": False' in deletion
+    assert deletion.index('"uninstall_state": "scheduled"') < deletion.index('"pending": True')
+    assert deletion.index('latest_uninstall_state == "completed"') < deletion.index('"uninstall_state": "scheduled"')
+    assert "token_hash(completion_token)" in deletion
+    assert "secrets.compare_digest" in receipt
+    assert 'metadata.get("uninstall_state") not in {"scheduling", "scheduled", "schedule_unknown"}' in receipt
+    assert 'metadata.get("uninstall_state") == "completed"' in receipt
+    assert 'metadata={"uninstall_state": "completed"' in receipt
+    assert "already_completed" in receipt
+    assert "_delete_install_and_enrollment(app, plan[\"install_id\"])" not in receipt
+
+    reserve = authorization.split("async def reserve(", 1)[1].split("def by_slot(", 1)[0]
+    assert 'uninstall_state in {"scheduling", "scheduled", "schedule_unknown"}' in reserve
+    assert 'uninstall_state == "completed"' in reserve
+    prepare = authorization.split("async def prepare(", 1)[1].split("def schedule(", 1)[0]
+    assert '"completed"}' in prepare
+
+    command = controller.split('if command == "uninstall_device":', 1)[1].split(
+        'if command == "cleanup_device":', 1)[0]
+    assert 'extra_args=(server_url, device_id, completion_token)' in command
+    assert "device_uninstall_invalid_receipt" in command
+    assert "api/workers/device-uninstall/complete" in helper
+    assert "CHAT2API_UNINSTALL_TOKEN" in helper
+    assert "receipt.json" in helper
+    assert helper.index('receipt_dir="/var/lib/chat2api-device-uninstall"') < helper.index('systemctl disable --now "$unit"')
+    assert "uninstallPending" in ui
+    assert "等待主机确认" in ui
+
 def test_deprovisioning_state_is_not_reprovisioned_after_agent_restart():
     authorization = (ROOT / "app" / "worker_authorization.py").read_text(encoding="utf-8")
     provision = authorization.split("async def provision(", 1)[1]
