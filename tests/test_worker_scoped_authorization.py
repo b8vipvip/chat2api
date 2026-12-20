@@ -199,7 +199,7 @@ def scenario():
         bare = enroll(empty)
         empty_auth = {"x-worker-id": bare["worker_id"], "x-worker-token": bare["worker_token"]}
         call("workers/extension-binding-ticket", {}, headers=empty_auth, status=409)
-        call("workers/extension-binding-ticket", {}, headers={**empty_auth, "x-target-worker-id": child_id}, status=403)
+        call("workers/extension-binding-ticket", {}, headers={**empty_auth, "x-target-worker-id": reused_worker["worker_id"]}, status=403)
         assert not any(c["device_key"] == empty["device_key"] for c in call("admin/extensions")["pairing_codes"])
         assert add(empty, "first")["worker_slot"] == 1
         assert call("workers/extension-binding-ticket", {}, headers=empty_auth)["ticket"]
