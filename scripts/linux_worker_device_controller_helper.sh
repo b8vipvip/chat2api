@@ -255,33 +255,69 @@ uninstall_device() {
   [[ "$server_url" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || { echo "invalid uninstall callback URL" >&2; exit 2; }
   [[ "$device_id" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || { echo "invalid uninstall device identity" >&2; exit 2; }
   [[ "$completion_token" =~ ^[A-Za-z0-9_-]{32,}$ ]] || { echo "invalid uninstall completion token" >&2; exit 2; }
-  local script="/run/chat2api-device-uninstall.sh"
-  [[ ! -e "$script" ]] || { echo "device uninstall is already scheduled" >&2; exit 3; }
-  cat >"$script" <<'UNINSTALL'
-#!/usr/bin/env bash
-set -euo pipefail
+  local receipt_dir="/var/lib/chat2api-device-uninstall"
+  local receipt_file="$receipt_dir/receipt.json"
+  local script="/usr/local/sbin/chat2api-device-uninstall"
+  local service="/etc/systemd/system/chat2api-device-uninstall.service"
+  local timer="/etc/systemd/system/chat2api-device-uninstall.timer"
+  [[ ! -e "$receipt_file" && ! -e "$script" ]] || { echo "device uninstall is already scheduled or awaiting receipt" >&2; exit 3; }
 
-# Persist the completion receipt before stopping services or deleting files.
-# If the host loses power mid-teardown, the control plane can still be reconciled.
-receipt_dir="/var/lib/chat2api-device-uninstall"
-install -d -o root -g root -m 700 "$receipt_dir"
-python3 - "$receipt_dir/receipt.json" "$CHAT2API_UNINSTALL_SERVER_URL" "$CHAT2API_UNINSTALL_DEVICE_ID" "$CHAT2API_UNINSTALL_TOKEN" <<'PY'
+  # Persist and fsync the callback identity before scheduling any destructive work.
+  install -d -o root -g root -m 700 "$receipt_dir"
+  if ! python3 - "$receipt_file" "$server_url" "$device_id" "$completion_token" <<'PY'
 import json, os, sys
 path, server, device, token = sys.argv[1:]
 tmp = path + ".tmp"
 fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w", encoding="utf-8") as stream:
     json.dump({"server_url": server, "device_id": device, "completion_token": token}, stream)
+    stream.flush()
+    os.fsync(stream.fileno())
 os.replace(tmp, path)
+dir_fd = os.open(os.path.dirname(path), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+try:
+    os.fsync(dir_fd)
+finally:
+    os.close(dir_fd)
 PY
+  then
+    rm -f -- "$receipt_file" "$receipt_file.tmp"
+    rmdir "$receipt_dir" 2>/dev/null || true
+    echo "could not persist device uninstall receipt" >&2
+    exit 4
+  fi
 
-# Run separately so the Agent can acknowledge before its own service stops.
-# Acquire every Slot lock so a helper subprocess from a previous Agent process
-# cannot recreate a Profile while the device uninstall is removing it.
+  cat >"$script" <<'UNINSTALL'
+#!/usr/bin/env bash
+set -euo pipefail
+
+receipt_dir="/var/lib/chat2api-device-uninstall"
+receipt_file="$receipt_dir/receipt.json"
+[[ -s "$receipt_file" ]] || { echo "uninstall receipt absent; nothing to resume"; exit 0; }
+mapfile -t uninstall_values < <(python3 - "$receipt_file" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as stream:
+    data = json.load(stream)
+for key in ("server_url", "device_id", "completion_token"):
+    value = data.get(key)
+    if not isinstance(value, str) or not value:
+        raise SystemExit("invalid uninstall receipt")
+    print(value)
+PY
+)
+[[ "\${#uninstall_values[@]}" -eq 3 ]] || { echo "invalid uninstall receipt fields" >&2; exit 7; }
+CHAT2API_UNINSTALL_SERVER_URL="\${uninstall_values[0]}"
+CHAT2API_UNINSTALL_DEVICE_ID="\${uninstall_values[1]}"
+CHAT2API_UNINSTALL_TOKEN="\${uninstall_values[2]}"
+[[ "$CHAT2API_UNINSTALL_SERVER_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || { echo "invalid receipt server URL" >&2; exit 7; }
+[[ "$CHAT2API_UNINSTALL_DEVICE_ID" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || { echo "invalid receipt device identity" >&2; exit 7; }
+[[ "$CHAT2API_UNINSTALL_TOKEN" =~ ^[A-Za-z0-9_-]{32,}$ ]] || { echo "invalid receipt completion token" >&2; exit 7; }
+
+# Acquire every Slot lock so a previous Agent/helper process cannot recreate a Profile.
 install -d -m 755 /run/lock
 lock_fds=()
 for slot in $(seq 1 32); do
-  exec {lock_fd}>"/run/lock/chat2api-worker-slot-${slot}.lock"
+  exec {lock_fd}>"/run/lock/chat2api-worker-slot-\${slot}.lock"
   flock -x "$lock_fd"
   lock_fds+=("$lock_fd")
   unset lock_fd
@@ -295,11 +331,11 @@ units=(
 )
 for slot in $(seq 2 32); do
   units+=(
-    "chat2api-chrome-slot${slot}.service"
-    "chat2api-xvfb-slot${slot}.service"
+    "chat2api-chrome-slot\${slot}.service"
+    "chat2api-xvfb-slot\${slot}.service"
   )
 done
-for unit in "${units[@]}"; do
+for unit in "\${units[@]}"; do
   systemctl disable --now "$unit" >/dev/null 2>&1 || true
 done
 
@@ -308,7 +344,7 @@ if pgrep -u chat2api -af 'chat2api-worker|chat2api-chrome|chat2api-device-contro
   exit 5
 fi
 
-for unit in "${units[@]}"; do
+for unit in "\${units[@]}"; do
   rm -f -- "/etc/systemd/system/$unit"
 done
 systemctl daemon-reload
@@ -341,41 +377,76 @@ for path in /opt/chat2api-worker /opt/chat2api-worker-venv /etc/chat2api-worker 
   [[ ! -e "$path" ]] || { echo "Worker uninstall left files: $path" >&2; exit 6; }
 done
 
-# Keep a root-only retry receipt if the control plane is temporarily unreachable.
 payload="$(python3 - "$CHAT2API_UNINSTALL_DEVICE_ID" "$CHAT2API_UNINSTALL_TOKEN" <<'PY'
 import json, sys
 print(json.dumps({"device_id": sys.argv[1], "completion_token": sys.argv[2]}))
 PY
 )"
-# The Agent and Worker services have already been removed. Keep this
-# transient uninstall job alive until the idempotent receipt is accepted;
-# otherwise a temporary outage would strand a root-only receipt with no
-# remaining process capable of retrying it.
+# Keep this persistent service alive across temporary network outages and reboots.
 while true; do
   if curl -fsS --connect-timeout 8 --max-time 20 --retry 5 --retry-all-errors --retry-delay 5 \
     -H 'Content-Type: application/json' --data-binary "$payload" \
     "$CHAT2API_UNINSTALL_SERVER_URL/api/workers/device-uninstall/complete" >/dev/null; then
     break
   fi
-  echo "host uninstall completed; control-plane receipt still pending, retrying in 60s; protected receipt: $receipt_dir/receipt.json" >&2
+  echo "host uninstall completed; control-plane receipt pending, retrying in 60s; protected receipt: $receipt_file" >&2
   sleep 60
 done
-rm -f -- "$receipt_dir/receipt.json"
+
+# Server acknowledgement is idempotent. Only now retire the persistent recovery units.
+systemctl disable --now chat2api-device-uninstall.timer >/dev/null 2>&1 || true
+systemctl disable chat2api-device-uninstall.service >/dev/null 2>&1 || true
+rm -f -- /etc/systemd/system/chat2api-device-uninstall.timer /etc/systemd/system/chat2api-device-uninstall.service
+systemctl daemon-reload
+rm -f -- "$receipt_file" "$receipt_file.tmp"
 rmdir "$receipt_dir" 2>/dev/null || true
 printf '{"ok":true,"completed":true,"removed":["worker_services","slot_services","worker_bundle","python_venv","worker_identity","worker_registry","chrome_profiles","chrome_for_testing","worker_sudoers","worker_helpers","worker_journald_config"],"preserved":["system_packages","google_chrome_package","shared_xray_binary","chat2api_os_account","unrelated_host_data"]}\n'
-rm -f -- /run/chat2api-device-uninstall.sh
+rm -f -- /usr/local/sbin/chat2api-device-uninstall
 UNINSTALL
   chmod 700 "$script"
-  if ! systemd-run --quiet --unit=chat2api-device-uninstall --on-active=15s \
-    --setenv="CHAT2API_UNINSTALL_SERVER_URL=$server_url" \
-    --setenv="CHAT2API_UNINSTALL_DEVICE_ID=$device_id" \
-    --setenv="CHAT2API_UNINSTALL_TOKEN=$completion_token" \
-    /bin/bash "$script"; then
-    rm -f -- "$script"
-    echo "could not schedule delayed device uninstall" >&2
+
+  cat >"$service" <<'UNIT'
+[Unit]
+Description=chat2api Linux device uninstall and receipt recovery
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/chat2api-device-uninstall
+RemainAfterExit=no
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+  cat >"$timer" <<'TIMER'
+[Unit]
+Description=Delayed chat2api Linux device uninstall
+
+[Timer]
+OnActiveSec=15s
+OnBootSec=15s
+Unit=chat2api-device-uninstall.service
+
+[Install]
+WantedBy=timers.target
+TIMER
+
+  chmod 644 "$service" "$timer"
+  systemctl daemon-reload
+  if ! systemctl enable --now chat2api-device-uninstall.timer >/dev/null 2>&1; then
+    systemctl disable --now chat2api-device-uninstall.timer >/dev/null 2>&1 || true
+    rm -f -- "$script" "$service" "$timer" "$receipt_file" "$receipt_file.tmp"
+    rmdir "$receipt_dir" 2>/dev/null || true
+    systemctl daemon-reload
+    echo "could not enable persistent device uninstall timer" >&2
     exit 4
   fi
-  printf '{"ok":true,"scheduled":true,"delay_seconds":15,"scope":"chat2api_worker_installation_only"}\n'
+  printf '{"ok":true,"scheduled":true,"delay_seconds":15,"persistent":true,"scope":"chat2api_worker_installation_only"}\n'
 }
 
 resource_diagnostic_paths() {
