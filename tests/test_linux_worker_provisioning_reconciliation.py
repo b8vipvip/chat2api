@@ -162,7 +162,7 @@ def test_remove_worker_slot_requires_server_authorized_exact_orphan_identity(tmp
     monkeypatch.setattr(controller, "REGISTRY", registry)
     controller._register_child("wrk_orphan", 2, "tx-03a")
     monkeypatch.setattr(controller, "_run_helper", lambda *args, **kwargs: CompletedProcess(
-        args[0] if args else [], 0, '{"ok":true,"slot":2,"removed":["chrome_unit","xvfb_unit","chrome_profile"]}\\n', ""
+        args[0] if args else [], 0, '{"ok":true,"slot":2,"removed":["chrome_unit","xvfb_unit","chrome_profile"]}\n', ""
     ))
     monkeypatch.setattr(controller, "_slot_runtime_ready", lambda slot: {
         "xvfb_active": False, "chrome_active": False, "profile_process": False,
