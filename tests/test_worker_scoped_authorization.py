@@ -70,7 +70,7 @@ def scenario():
                     call("admin/unified-devices/workers", {"device_key": device["device_key"],
                          "request_id": "blocked-during-uninstall"}, status=409)
                     call("workers/device-uninstall/complete",
-                         {"device_id": device["device_id"], "completion_token": "invalid-token"}, status=403)
+                         {"device_id": device["device_id"], "completion_token": "invalid-token-123456789012345678901234567890123456"}, status=403)
                     completed = call("workers/device-uninstall/complete",
                                      {"device_id": device["device_id"],
                                       "completion_token": scheduled_arguments["completion_token"]})
