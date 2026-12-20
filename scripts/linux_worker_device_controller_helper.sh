@@ -276,8 +276,6 @@ for slot in $(seq 2 32); do
   units+=(
     "chat2api-chrome-slot${slot}.service"
     "chat2api-xvfb-slot${slot}.service"
-    "chat2api-worker-agent-slot${slot}.service"
-    "chat2api-xray-slot${slot}.service"
   )
 done
 for unit in "${units[@]}"; do
