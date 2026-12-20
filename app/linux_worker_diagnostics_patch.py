@@ -570,7 +570,7 @@ def install_linux_worker_diagnostics_patch(app: FastAPI) -> FastAPI:
         for worker in app.state.linux_workers.list_public():
             metadata = worker.get("metadata") if isinstance(worker.get("metadata"), dict) else {}
             worker_id = str(worker.get("worker_id") or "")
-            if worker_id == primary_id or (str(metadata.get("device_id_v124") or "") == device_id and str(metadata.get("controller_worker_id") or "") == primary_id and int(metadata.get("device_controller_revision") or 0) == 127):
+            if worker_id == primary_id or (str(metadata.get("device_id_v124") or "") == device_id and str(metadata.get("controller_worker_id") or "") == primary_id and str(metadata.get("device_controller_revision")) in {"127", "130"}):
                 if not worker.get("revoked_at"): related.append(dict(worker))
         related.sort(key=lambda row: int(((row.get("metadata") or {}).get("worker_slot") or (1 if row.get("worker_id") == primary_id else 999))))
         if not related: raise HTTPException(404, "设备没有可导出的 Worker 记录")

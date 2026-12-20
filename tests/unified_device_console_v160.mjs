@@ -38,12 +38,14 @@ const linux=rows.find(x=>x.linux?.device_id==="install_linux");
 assert.equal(linux.codes.length,1);
 assert.equal(linux.clients.length,2);
 const linuxHtml=model.deviceMarkup(linux);
-for(const action of ["rename","copy","toggle"]){
+for(const action of ["toggle"]){
   assert.equal((linuxHtml.match(new RegExp('data-pairing-list-action="'+action+'"',"g"))||[]).length,1,
     action+" must be a single equipment-level control");
 }
-assert.match(linuxHtml,/data-device-add-worker="install_linux"/);
-assert.match(linuxHtml,/>增加 Worker<\/button>/);
+assert.match(linuxHtml,/data-add-worker="linux:install_linux"/);
+assert.match(linuxHtml,/data-rename-host="linux:install_linux"/);
+assert.doesNotMatch(linuxHtml,/data-pairing-list-action="copy"|>复制<|>复制授权码</);
+assert.match(linuxHtml,/>新增 Worker<\/button>/);
 assert.match(linuxHtml,/data-device-upgrade="install_linux"/);
 assert.match(linuxHtml,/>删除设备<\/button>/);
 assert.match(linuxHtml,/data-unified-delete-device="linux:install_linux"/);
@@ -57,10 +59,11 @@ const win=rows.find(x=>x.id==="physical_win");
 assert.equal(win.codes.length,2,"multiple codes stay associated with one physical device");
 assert.equal(win.clients.length,2);
 const winHtml=model.deviceMarkup(win);
-assert.equal((winHtml.match(/data-v161-device-code-action=/g)||[]).length,3,
+assert.equal((winHtml.match(/data-v161-device-code-action=/g)||[]).length,2,
   "One visible set of actions must service all credentials of a device");
 assert.equal((winHtml.match(/>改名<\/button>/g)||[]).length,1);
-assert.equal((winHtml.match(/>复制<\/button>/g)||[]).length,1);
+assert.doesNotMatch(winHtml,/>复制<|data-v161-device-code-action="copy"/);
+assert.match(winHtml,/data-add-worker="physical:physical_win"/);
 assert.equal((winHtml.match(/>启用\/停用<\/button>/g)||[]).length,1);
 assert.equal((winHtml.match(/>删除设备<\/button>/g)||[]).length,1);
 assert.match(winHtml,/data-unified-delete-device="physical:physical_win"/);
@@ -72,8 +75,8 @@ assert.equal(chooser,"","deletion is a physical-device action, never a per-crede
 assert.equal(model.choiceMarkup(linux,"delete"),"");
 assert.equal(model.choiceMarkup(win,"unknown"),"");
 const toggleChooser=model.choiceMarkup(win,"toggle");
-assert.match(toggleChooser,/>凭据 1 · 停用<\/button>/);
-assert.match(toggleChooser,/>凭据 2 · 启用<\/button>/);
+assert.match(toggleChooser,/>Worker 1 · 停用<\/button>/);
+assert.match(toggleChooser,/>Worker 2 · 启用<\/button>/);
 assert.match(toggleChooser,/data-enable="1"/);
 assert.match(toggleChooser,/data-enable="0"/);
 
@@ -82,7 +85,7 @@ assert.equal(rows.filter(x=>x.key.startsWith("pairing:")).length,2,
 const pending=rows.find(x=>x.key==="pairing:pair_pending_a");
 const pendingHtml=model.deviceMarkup(pending);
 assert.ok(!pendingHtml.includes("data-device-add-worker="));
-assert.equal((pendingHtml.match(/data-pairing-list-action=/g)||[]).length,3);
+assert.equal((pendingHtml.match(/data-pairing-list-action=/g)||[]).length,2);
 assert.match(pendingHtml,/data-unified-delete-device="pairing:pair_pending_a"/);
 assert.ok(!pendingHtml.includes(">P001</div>"),"Unpaired code prefix is hidden");
 assert.ok(!pendingHtml.includes(">pair_pending_a</div>"),"Unpaired pairing ID is hidden");
@@ -148,3 +151,17 @@ const legacyActions=legacyLinux.slice(legacyLinux.indexOf("  function renderDevi
 assert.doesNotMatch(legacyActions,/data-delete-device=|data-manage-device=/);
 
 console.log("device action row, multi-credential safety, and cross-platform Worker status contracts passed");
+
+const waiting={device_id:"test_linux",device_name:"新机",install_state:"pending",install_command:"private installed value",workers:[]};
+const [windows,host]=model.aggregate([waiting],{windows_devices:[{device_key:"windows:w1",device_name:"新机"}],
+  pairing_codes:[{pairing_id:"first",device_key:"windows:w1",worker_slot:1},
+                 {pairing_id:"second",device_key:"windows:w1",worker_slot:2,bound_client_id:"c1",bound_device_id:"other"}],
+  clients:[{client_id:"c1",device_id:"other"}]});
+assert.equal(windows.codes.length,2);
+assert.equal(windows.clients.length,1);
+assert.match(model.deviceMarkup(host),/未安装<.*data-copy-install="linux:test_linux">复制命令<.*<\/td><td>Linux/);
+assert.doesNotMatch(model.deviceMarkup(host),/private installed value/);
+assert.match(model.deviceMarkup(windows),/Windows<\/td><td>2<\/td>/);
+assert.match(model.waitingWorker(windows,windows.codes[0]),/data-copy-authorization="first">复制授权码/);
+assert.doesNotMatch(model.deviceMarkup(windows),/复制/);
+assert.equal(model.choiceMarkup(windows,"copy"),"");

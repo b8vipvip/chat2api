@@ -97,6 +97,8 @@ def install_linux_worker_table_stability_patch(app: FastAPI) -> FastAPI:
         if not worker:
             raise HTTPException(404, "Worker 不存在")
 
+        if (worker.get("metadata") or {}).get("device_id_v124"):
+            raise HTTPException(409, "请从设备列表或 Worker 列表删除受管记录")
         await release_pairing(dict(worker))
         login_sessions.revoke(worker_id)
 

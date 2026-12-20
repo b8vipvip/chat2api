@@ -363,7 +363,7 @@ def install_worker_disable_authority_patch(app: FastAPI) -> FastAPI:
     async def worker_disable_authority_middleware(request: Request, call_next):
         path = request.url.path
         if request.method == "POST" and path == "/api/workers/extension-binding-ticket":
-            worker_id = str(request.headers.get("x-worker-id") or "").strip()
+            worker_id = str(request.headers.get("x-target-worker-id") or request.headers.get("x-worker-id") or "").strip()
             worker = workers.data.get("workers", {}).get(worker_id)
             if worker and worker.get("enabled") is False and not worker.get("revoked_at"):
                 return JSONResponse({"detail": "Worker is disabled by administrator", "state": "disabled"}, status_code=409)

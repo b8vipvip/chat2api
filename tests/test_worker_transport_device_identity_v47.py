@@ -140,7 +140,7 @@ def test_background_loads_transport_outbox_without_retired_request_recovery_owne
 def test_admin_identity_asset_only_canonicalizes_terms_and_server_owns_device_values():
     identity = (ROOT / "app" / "admin_request_device_identity_v47.js").read_text(encoding="utf-8")
     requests = (ROOT / "app" / "request_history_v94_patch.py").read_text(encoding="utf-8")
-    assert '[/配对码/g, "设备码"]' in identity
+    assert '[/配对码/g, "授权码"]' in identity
     assert '[/扩展/g, "Worker"]' in identity
     assert 'th.textContent = "设备标识"' not in identity
     assert "paintRequestRows" not in identity

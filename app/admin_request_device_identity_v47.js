@@ -5,7 +5,7 @@
   globalThis[KEY] = state;
 
   const replacements = [
-    [/配对码/g, "设备码"],
+    [/配对码/g, "授权码"],
     [/扩展/g, "Worker"],
     [/Chrome Bridge/g, "Worker"],
     [/Chrome extension/gi, "Worker"],

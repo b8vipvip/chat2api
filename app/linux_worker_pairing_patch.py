@@ -46,9 +46,8 @@ def install_linux_worker_pairing_patch(app: FastAPI) -> FastAPI:
     The raw pairing code is never copied into linux_workers.json. The admin paste
     is matched against PairingStore's encrypted/hash-backed record and only the
     safe pairing id/name/prefix are attached to the Worker. The existing Worker
-    ticket still bootstraps the extension identity; once authoritative Bridge
-    telemetry says ChatGPT is logged in, the same extension client is associated
-    with the selected pairing record without rotating its extension token.
+    ticket proves a managed slot before ChatGPT login. Legacy manual pairing
+    still waits for authoritative login telemetry.
     """
 
     if getattr(app.state, "linux_worker_pairing_patch_installed", False):
@@ -150,7 +149,11 @@ def install_linux_worker_pairing_patch(app: FastAPI) -> FastAPI:
             bridge.get("chatgpt_logged_in") is True
             or (str(bridge.get("login_state") or "").lower() == "ready" and bridge.get("composer_ready") is True)
         )
-        if not login_ready:
+        scoped = (worker.get("metadata") or {}).get("worker_scoped")
+        if worker.get("enabled") is False:
+            return {"configured": True, "status": "disabled"}
+        # Agent ticket authentication is independent of the ChatGPT session.
+        if not login_ready and not scoped:
             write_pairing_state(worker_id, {"status": "pending", "last_error": ""})
             return {"configured": True, "status": "pending", "pairing_id": pairing_id}
 
@@ -165,6 +168,9 @@ def install_linux_worker_pairing_patch(app: FastAPI) -> FastAPI:
         if not pairing or not pairing.enabled:
             write_pairing_state(worker_id, {"status": "failed", "last_error": "配对码不存在或已停用"})
             return {"configured": True, "status": "failed", "error": "pairing_unavailable"}
+        if pairing.device_key and (pairing.device_key != "linux:" + str(worker["metadata"].get("device_id_v124"))
+                                   or pairing.worker_slot != worker["metadata"].get("worker_slot")):
+            return {"configured": True, "status": "failed", "error": "wrong_worker"}
         if pairing.bound_device_id and pairing.bound_device_id != device_id:
             write_pairing_state(worker_id, {"status": "failed", "last_error": "配对码已绑定到其他扩展设备"})
             return {"configured": True, "status": "failed", "error": "pairing_device_mismatch"}
@@ -173,6 +179,8 @@ def install_linux_worker_pairing_patch(app: FastAPI) -> FastAPI:
         if not client:
             write_pairing_state(worker_id, {"status": "detecting_extension", "last_error": "扩展身份尚未同步到中心"})
             return {"configured": True, "status": "detecting_extension", "pairing_id": pairing_id}
+        if scoped and (client.connection_enabled is False or client.pairing_id not in (None, "", pairing_id)):
+            return {"configured": True, "status": "failed", "error": "client_disabled_or_assigned"}
         if client.device_id and str(client.device_id) != device_id:
             write_pairing_state(worker_id, {"status": "failed", "last_error": "Worker 与扩展设备标识不一致"})
             return {"configured": True, "status": "failed", "error": "extension_device_mismatch"}
@@ -203,7 +211,7 @@ def install_linux_worker_pairing_patch(app: FastAPI) -> FastAPI:
                         live["metadata"] = metadata
             return {"configured": True, "status": "bound", "pairing_id": pairing_id, "client_id": client_id, "unchanged": True}
 
-        logger.info("[linux-worker] ChatGPT login detected worker_id=%s", worker_id)
+        logger.info("[linux-worker] authorization ready worker_id=%s", worker_id)
         logger.info("[linux-worker] extension detected worker_id=%s extension_id=%s", worker_id, client_id)
         write_pairing_state(worker_id, {"status": "binding", "last_error": ""})
         logger.info("[linux-worker] pairing matched worker_id=%s pairing_id=%s", worker_id, pairing_id)
@@ -262,6 +270,8 @@ def install_linux_worker_pairing_patch(app: FastAPI) -> FastAPI:
         logger.info("[linux-worker] binding completed worker_id=%s extension_id=%s", worker_id, client_id)
         return {"configured": True, "status": "bound", "pairing_id": pairing_id, "client_id": client_id}
 
+    app.state.reconcile_worker_authorization = reconcile_pairing
+
     def schedule_reconcile(worker_id: str) -> asyncio.Task[Any] | None:
         """Keep at most one reconciliation task alive for each Worker."""
         current = reconcile_tasks.get(worker_id)
@@ -311,13 +321,15 @@ def install_linux_worker_pairing_patch(app: FastAPI) -> FastAPI:
     async def save_worker_pairing_code(worker_id: str, request: Request) -> dict[str, Any]:
         admin(request)
         worker = worker_exists(worker_id)
+        if (worker.get("metadata") or {}).get("worker_scoped") or (worker.get("metadata") or {}).get("controller_only"):
+            raise HTTPException(409, "此 Worker 的授权由设备管理")
         body = await request.json()
         raw_code = str(body.get("pairing_code") or "").strip()
         if not raw_code or len(raw_code) > MAX_PAIRING_CODE_LENGTH or "\n" in raw_code or "\r" in raw_code:
             raise HTTPException(400, "配对码为空、过长或不是单行文本")
         pairing = await pairing_from_raw(raw_code)
-        if not pairing:
-            raise HTTPException(401, "配对码无效或已停用")
+        if not pairing or pairing.device_key:
+            raise HTTPException(401, "授权码无效、已分配或已停用")
 
         device_id = str(worker.get("extension_device_id") or "")
         if pairing.bound_device_id and device_id and pairing.bound_device_id != device_id:
@@ -348,6 +360,8 @@ def install_linux_worker_pairing_patch(app: FastAPI) -> FastAPI:
     async def clear_worker_pairing_code(worker_id: str, request: Request) -> dict[str, Any]:
         admin(request)
         worker = worker_exists(worker_id)
+        if (worker.get("metadata") or {}).get("worker_scoped"):
+            raise HTTPException(409, "请在 Worker 列表删除对应的 Worker")
         current = _pairing_meta(worker)
         pairing_id = str(current.get("pairing_id") or "")
         if pairing_id:
@@ -398,7 +412,9 @@ def install_linux_worker_pairing_patch(app: FastAPI) -> FastAPI:
             worker_id = str(request.headers.get("x-worker-id") or "")
             worker_token = str(request.headers.get("x-worker-token") or "")
             if worker_id and worker_token and workers.authenticate(worker_id, worker_token):
-                schedule_reconcile(worker_id)
+                target = str(request.headers.get("x-target-worker-id") or worker_id)
+                if response.status_code == 200:
+                    schedule_reconcile(target)
 
         if path == "/admin" and "text/html" in response.headers.get("content-type", ""):
             raw = await _response_bytes(response)

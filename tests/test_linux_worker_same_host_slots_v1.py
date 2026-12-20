@@ -12,7 +12,7 @@ def test_v127_single_device_controller_retires_per_slot_agents_and_installers():
     bootstrap = (ROOT / "scripts" / "bootstrap_linux_worker.sh").read_text(encoding="utf-8")
     assert f'SERVER_RUNTIME_VERSION = "{RELEASE_VERSION}"' in runtime.splitlines()
     assert '"linux_worker_device_controller_agent_v127": True' in runtime
-    assert '"linux_worker_shared_device_pairing_v127": True' in runtime
+    assert '"linux_worker_shared_device_pairing_v127": False' in runtime
     assert '"linux_worker_shared_device_proxy_v127": True' in runtime
     assert '"linux_worker_profile_only_isolation_v127": True' in runtime
     assert '"linux_worker_same_host_slots_v1": False' in runtime
@@ -22,7 +22,7 @@ def test_v127_single_device_controller_retires_per_slot_agents_and_installers():
     assert 'linux_worker_slot_install_reported.sh' not in docker
 
 
-def test_v127_worker_add_is_direct_and_shares_device_pairing_and_proxy():
+def test_worker_add_uses_own_authorization_and_shares_device_proxy():
     authority = (ROOT / "app" / "linux_worker_device_authority_v124_patch.py").read_text(encoding="utf-8")
     ui = (ROOT / "app" / "admin_linux_device_authority_v124.js").read_text(encoding="utf-8")
     assert '"provision_worker"' in authority
@@ -33,7 +33,10 @@ def test_v127_worker_add_is_direct_and_shares_device_pairing_and_proxy():
     assert 'pairing_id' not in add
     assert 'proxy_id' not in add
     assert 'create_install(' not in add
-    assert 'provision_worker' in add
+    assert 'auth.reserve("linux:" + device_id' in add
+    service = (ROOT / "app" / "worker_authorization.py").read_text(encoding="utf-8")
+    assert '"shared_pairing": False' in service
+    assert '"provision_worker"' in service
     assert 'linux_worker_slot_install' not in authority
     assert 'slot_installations' not in authority
     assert 'id="linuxAddWorkerV124"' not in ui

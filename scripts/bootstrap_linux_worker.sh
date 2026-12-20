@@ -468,7 +468,7 @@ if [[ $BROWSER_READY -ne 1 ]]; then
 fi
 
 if [[ -n "$PAIRING_CODE" ]]; then
-  set_stage "extension-pairing" "使用所选设备码自动配对 Chrome Bridge"
+  set_stage "extension-pairing" "使用所选授权码自动配对 Chrome Bridge"
   if ! "$WORKER_DIR/../chat2api-worker-venv/bin/python" "$WORKER_DIR/scripts/linux_worker_extension_pair.py" --config /etc/chat2api-worker/worker.json --cdp-url http://127.0.0.1:9222; then
     LAST_MESSAGE="Chrome Bridge 自动配对失败"
     exit 1

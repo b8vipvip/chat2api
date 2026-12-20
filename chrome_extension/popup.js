@@ -70,10 +70,10 @@ function humanSocketError(value) {
   const text = String(value || "").trim();
   if (!text) return "";
   if (/WebSocket closed \(1006(?:, [^)]+)?\)/i.test(text)) {
-    return "连接异常断开（1006）。Worker 会自动重连；这通常表示服务端未完成 WebSocket 握手，或连接被反向代理中断。请先核对上方服务端地址是否与管理后台域名一致；地址正确后再检查服务端的 Worker 身份认证日志。不要反复更换设备码来修复地址或连接问题。";
+    return "连接异常断开（1006）。Worker 会自动重连；这通常表示服务端未完成 WebSocket 握手，或连接被反向代理中断。请先核对上方服务端地址是否与管理后台域名一致；地址正确后再检查服务端的 Worker 身份认证日志。不要反复更换授权码来修复地址或连接问题。";
   }
   if (/worker_active_request_lease|still has active requests/i.test(text)) {
-    return "当前 Worker 仍有请求未进入终态，暂不能更换设备码。请等待正在处理的请求结束后重试。";
+    return "当前 Worker 仍有请求未进入终态，暂不能更换授权码。请等待正在处理的请求结束后重试。";
   }
   return text;
 }
@@ -105,7 +105,7 @@ async function refresh() {
     catch (_) { target.textContent = "服务端地址无效，请检查高级设置"; }
   }
   const status = $("status");
-  const worker = settings.clientId ? `Worker ${settings.clientId}` : "尚未绑定设备码";
+  const worker = settings.clientId ? `Worker ${settings.clientId}` : "尚未绑定授权码";
   status.textContent = `${socketState === "connected" ? "已连接" : socketState === "connecting" ? "连接中" : socketState === "unpaired" ? "未绑定" : "未连接"} · ${worker} · ${networkLabel(settings)}`;
   status.className = `status ${socketState === "connected" ? "connected" : socketState === "error" ? "error" : ""}`;
   $("statusDot").className = `status-dot ${socketState === "connected" ? "connected" : socketState === "connecting" ? "connecting" : ""}`;
@@ -142,10 +142,10 @@ $("refreshLogin").addEventListener("click", async () => {
 $("pair").addEventListener("click", async () => {
   const pairingCode = $("pairingCode").value.trim();
   if (!pairingCode) {
-    setMessage("请输入新的设备码。", "error");
+    setMessage("请输入新的授权码。", "error");
     return;
   }
-  setMessage("正在使用设备码注册 Windows Worker…");
+  setMessage("正在使用授权码注册 Windows Worker…");
   await persistForm();
   // Manual Windows pairing is an explicit identity replacement. Always force a
   // fresh registration so a newly entered device code cannot silently reuse the
@@ -158,8 +158,8 @@ $("pair").addEventListener("click", async () => {
     force: true,
     autoBind: false,
   });
-  if (!response?.ok) setMessage(humanSocketError(response?.error) || "设备码绑定失败", "error", 12000);
-  else setMessage("设备码已提交，正在验证新 Worker 身份与服务端连接。", "success", 8000);
+  if (!response?.ok) setMessage(humanSocketError(response?.error) || "授权码绑定失败", "error", 12000);
+  else setMessage("授权码已提交，正在验证新 Worker 身份与服务端连接。", "success", 8000);
   await refresh();
 });
 $("connect").addEventListener("click", async () => {
