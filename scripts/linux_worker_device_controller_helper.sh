@@ -171,6 +171,37 @@ cleanup_device() {
     skipped+=("journalctl_not_installed")
   fi
 
+  # Remove only old, root-owned, single-link regular files from system temp
+  # directories, and only when fuser confirms no process currently holds them.
+  # Never recurse-delete directories, sockets, symlinks, Worker-owned files,
+  # browser profiles, proxy state, or application data.
+  local temp_root temp_age temp_file temp_removed temp_busy temp_failed
+  if command -v fuser >/dev/null 2>&1; then
+    for temp_root in /tmp /var/tmp; do
+      [[ -d "$temp_root" ]] || continue
+      if [[ "$temp_root" == "/tmp" ]]; then temp_age=7; else temp_age=30; fi
+      temp_removed=0
+      temp_busy=0
+      temp_failed=0
+      while IFS= read -r -d '' temp_file; do
+        if fuser -s "$temp_file" >/dev/null 2>&1; then
+          ((temp_busy+=1))
+          continue
+        fi
+        if rm -f -- "$temp_file"; then
+          ((temp_removed+=1))
+        else
+          ((temp_failed+=1))
+        fi
+      done < <(find "$temp_root" -xdev -type f -uid 0 -links 1 -mtime +"$temp_age" -print0 2>/dev/null)
+      (( temp_removed == 0 )) || cleaned+=("${temp_root#/}_stale_root_files_${temp_age}d:${temp_removed}")
+      (( temp_busy == 0 )) || skipped+=("${temp_root#/}_temp_files_in_use:${temp_busy}")
+      (( temp_failed == 0 )) || skipped+=("${temp_root#/}_temp_files_delete_failed:${temp_failed}")
+    done
+  else
+    skipped+=("system_temp_cleanup_requires_fuser")
+  fi
+
   after="$(df -PB1 / | awk 'NR==2 {print $4}')"
   [[ "$after" =~ ^[0-9]+$ ]] || { echo "cannot verify root filesystem free space" >&2; exit 1; }
   freed=$(( after > before ? after - before : 0 ))
