@@ -17,7 +17,7 @@ def test_bootstrap_installs_v44_agent_and_fixed_online_upgrade_helper():
     assert "${WORKER_DIR}/scripts/linux_worker_device_controller.py" in patched
     assert 'install -o root -g root -m 755 "$WORKER_DIR/scripts/linux_worker_upgrade.sh" /usr/local/sbin/chat2api-worker-upgrade' in patched
     assert "/usr/local/sbin/chat2api-worker-upgrade" in patched
-    assert 'echo "Worker Agent: 0.3.14 (支持后台一键更新 / 实时进度)"' in patched
+    assert 'echo "Worker Agent: 0.3.15 (支持后台一键更新 / 实时进度)"' in patched
 
 
 def test_online_upgrade_helper_and_agent_shim_have_valid_syntax():
@@ -64,7 +64,7 @@ def test_installed_device_controller_version_matches_server_upgrade_target_and_e
     controller = (ROOT / "scripts" / "linux_worker_device_controller.py").read_text(encoding="utf-8")
     bootstrap = (ROOT / "scripts" / "bootstrap_linux_worker.sh").read_text(encoding="utf-8")
     device_authority = (ROOT / "app" / "linux_worker_device_authority_v124_patch.py").read_text(encoding="utf-8")
-    assert TARGET_AGENT_VERSION == LINUX_WORKER_DEVICE_CONTROLLER_VERSION == "0.3.14"
+    assert TARGET_AGENT_VERSION == LINUX_WORKER_DEVICE_CONTROLLER_VERSION == "0.3.15"
     assert f'AGENT_VERSION = "{TARGET_AGENT_VERSION}"' in controller
     assert f'agent_version:"{TARGET_AGENT_VERSION}"' in bootstrap
     assert "LINUX_WORKER_DEVICE_CONTROLLER_VERSION" in device_authority
