@@ -214,3 +214,37 @@ def test_restore_does_not_emit_unverified_bytes_if_snapshot_changes_between_pass
     with pytest.raises(rootfs.SnapshotCorrupt):
         rootfs.restore_snapshot(directory, output, KEY, OWNER, TASK, BASE)
     assert output.getvalue() == b""
+
+
+def test_restore_when_python_omits_linux_seal_constants(tmp_path, monkeypatch):
+    for field in ("F_SEAL_SEAL", "F_SEAL_SHRINK", "F_SEAL_GROW", "F_SEAL_WRITE",
+                  "F_ADD_SEALS", "F_GET_SEALS"):
+        monkeypatch.delattr(rootfs.fcntl, field, raising=False)
+    monkeypatch.delattr(os, "MFD_ALLOW_SEALING", raising=False)
+    monkeypatch.delattr(os, "MFD_CLOEXEC", raising=False)
+    directory = private_dir(tmp_path / "rootfs")
+    rootfs.write_snapshot(directory, io.BytesIO(b"archive"), KEY, OWNER, TASK, BASE)
+    output = io.BytesIO()
+    rootfs.restore_snapshot(directory, output, KEY, OWNER, TASK, BASE)
+    assert output.getvalue() == b"archive"
+
+
+@pytest.mark.parametrize("failure", ["denied", "incomplete"])
+def test_kernel_seal_failure_never_releases_bytes(tmp_path, monkeypatch, failure):
+    directory = private_dir(tmp_path / "rootfs")
+    rootfs.write_snapshot(directory, io.BytesIO(b"old"), KEY, OWNER, TASK, BASE)
+    rootfs.write_snapshot(directory, io.BytesIO(b"current"), KEY, OWNER, TASK, BASE)
+    output = io.BytesIO()
+    real = rootfs.fcntl.fcntl
+
+    def check(fd, command, *args):
+        if command == 1033 and failure == "denied":
+            raise PermissionError("sealing denied")
+        if command == 1034 and failure == "incomplete":
+            return 7  # F_SEAL_WRITE was not confirmed.
+        return real(fd, command, *args)
+
+    monkeypatch.setattr(rootfs.fcntl, "fcntl", check)
+    with pytest.raises(rootfs.SnapshotError, match="seal"):
+        rootfs.restore_snapshot(directory, output, KEY, OWNER, TASK, BASE)
+    assert output.getvalue() == b""

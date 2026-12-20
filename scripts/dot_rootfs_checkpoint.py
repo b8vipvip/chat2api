@@ -13,6 +13,7 @@ import re
 import secrets
 import stat
 import struct
+import sys
 import time
 import uuid
 from contextlib import contextmanager
@@ -325,6 +326,24 @@ def _storage_lock(directory: Path):
         os.close(fd)
 
 
+def _seal_restore_staging(fd: int) -> None:
+    """Require a read-only, fixed-size archive before Docker can see any bytes."""
+    if sys.platform != "linux":
+        raise SnapshotError("Linux file sealing is required for rootfs restoration")
+    # Some standalone CPython builds expose memfd_create but omit the seal
+    # constants. Linux UAPI (linux/fcntl.h) defines these values independently
+    # of the Python build. Always require the kernel to confirm every seal.
+    seals = (getattr(fcntl, "F_SEAL_SEAL", 0x01) | getattr(fcntl, "F_SEAL_SHRINK", 0x02)
+             | getattr(fcntl, "F_SEAL_GROW", 0x04) | getattr(fcntl, "F_SEAL_WRITE", 0x08))
+    try:
+        fcntl.fcntl(fd, getattr(fcntl, "F_ADD_SEALS", 1033), seals)
+        applied = fcntl.fcntl(fd, getattr(fcntl, "F_GET_SEALS", 1034))
+    except OSError as exc:
+        raise SnapshotError("Cannot seal rootfs restore staging") from exc
+    if (applied & seals) != seals:
+        raise SnapshotError("Incomplete rootfs restore seals")
+
+
 def restore_snapshot(
     directory: str | Path, destination: BinaryIO, key: bytes,
     owner: str, task: str, base_image: str,
@@ -358,11 +377,11 @@ def restore_snapshot(
                     # Only after a second complete authentication and stable-source check
                     # do we emit bytes to the Docker import pipe.
                     memfd_create = getattr(os, "memfd_create", None)
-                    if memfd_create is None:
+                    if memfd_create is None or sys.platform != "linux":
                         raise SnapshotError("Anonymous memory-backed restore staging is required")
                     staging_fd = memfd_create(
                         "dot-rootfs-restore",
-                        getattr(os, "MFD_CLOEXEC", 0) | getattr(os, "MFD_ALLOW_SEALING", 0),
+                        getattr(os, "MFD_CLOEXEC", 0x01) | getattr(os, "MFD_ALLOW_SEALING", 0x02),
                     )
                     try:
                         with os.fdopen(staging_fd, "wb", closefd=False) as staging:
@@ -374,9 +393,7 @@ def restore_snapshot(
                         if (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (
                                 final.st_size, final.st_mtime_ns, final.st_ctime_ns):
                             raise SnapshotError("Rootfs snapshot changed during restoration")
-                        seals = (fcntl.F_SEAL_SEAL | fcntl.F_SEAL_SHRINK
-                                 | fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE)
-                        fcntl.fcntl(staging_fd, fcntl.F_ADD_SEALS, seals)
+                        _seal_restore_staging(staging_fd)
                         os.lseek(staging_fd, 0, os.SEEK_SET)
                         while True:
                             block = os.read(staging_fd, 1024 * 1024)
