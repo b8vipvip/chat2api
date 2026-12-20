@@ -82,6 +82,12 @@ def test_linux_device_cleanup_is_controller_only_and_never_touches_worker_state(
     cleanup = helper.split("cleanup_device() {", 1)[1].split("\nremove_worker() {", 1)[0]
     assert 'apt-get clean' in cleanup
     assert 'journalctl --vacuum-time=14d' in cleanup
+    assert 'command -v fuser' in cleanup
+    assert 'for temp_root in /tmp /var/tmp' in cleanup
+    assert '-uid 0 -links 1 -mtime +"$temp_age"' in cleanup
+    assert 'fuser -s "$temp_file"' in cleanup
+    assert 'if [[ "$temp_root" == "/tmp" ]]; then temp_age=7; else temp_age=30; fi' in cleanup
+    assert 'system_temp_cleanup_requires_fuser' in cleanup
     for forbidden in ("systemctl restart", "rm -rf", "PROFILE_DIR", "xray.json", "worker.json"):
         assert forbidden not in cleanup
     assert 'cleanup-device) cleanup_device ;;' in helper
