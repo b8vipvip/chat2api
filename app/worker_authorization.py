@@ -240,7 +240,7 @@ class WorkerAuthorizations:
         # orphan, even if its Worker row has disappeared.
         clients = getattr(getattr(self.app.state, "registry", None), "clients", {})
         for client in getattr(clients, "values", lambda: [])():
-            metadata = getattr(client, "metadata", {})
+            metadata = getattr(client, "metadata", None)
             if isinstance(metadata, dict) and str(metadata.get("linux_worker_id") or "") == owner_id:
                 return False
         return True

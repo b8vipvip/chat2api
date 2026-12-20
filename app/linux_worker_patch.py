@@ -196,10 +196,15 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                 from .linux_worker_device_authority_v124_patch import _merge_worker_metadata
 
                 previous_provision_state = str(meta.get("provision_state") or "provisioned")
+                previous_provision_stage = str(meta.get("provision_stage") or "")
                 # Block the heartbeat-driven provisioning loop before sending
                 # teardown. A provision task may already be outside prepare()'s
                 # device lock while waiting for its Agent acknowledgement.
-                _merge_worker_metadata(store, worker_id, {"provision_state": "deprovisioning"})
+                _merge_worker_metadata(store, worker_id, {
+                    "provision_state": "deprovisioning",
+                    "provision_stage": "deprovisioning",
+                    "provision_stage_updated_at": time.time(),
+                })
                 pending_task = getattr(authorizations, "tasks", {}).get(controller_id)
                 if pending_task and pending_task is not asyncio.current_task():
                     pending_task.cancel()
@@ -220,7 +225,11 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                     # the profile but its ACK was lost. Keep deprovisioning so
                     # the heartbeat loop cannot recreate the deleted Slot.
                     if exc.status_code != 504:
-                        _merge_worker_metadata(store, worker_id, {"provision_state": previous_provision_state})
+                        _merge_worker_metadata(store, worker_id, {
+                            "provision_state": previous_provision_state,
+                            "provision_stage": previous_provision_stage,
+                            "provision_stage_updated_at": time.time(),
+                        })
                     raise
                 except Exception as exc:
                     _merge_worker_metadata(store, worker_id, {"provision_state": previous_provision_state})
@@ -271,12 +280,18 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                         if (not isinstance(cleanup_result, dict)
                                 or cleanup_result.get("ok") is not True
                                 or cleanup_result.get("orphan_owner_removed") is not True
-                                or cleanup_result.get("previous_worker_id") != previous_id):
+                                or cleanup_result.get("previous_worker_id") != previous_id
+                                or cleanup_result.get("worker_id") != worker_id
+                                or int(cleanup_result.get("worker_slot") or 0) != slot):
                             detail = str((cleanup_result or {}).get("error") or "orphan_cleanup_unconfirmed") if isinstance(cleanup_result, dict) else "orphan_cleanup_unconfirmed"
                             raise HTTPException(502, "旧 Worker 主机环境未能确认清理：" + detail[:160] + "；中心端授权保持不变")
                         result = cleanup_result
                     else:
-                        _merge_worker_metadata(store, worker_id, {"provision_state": previous_provision_state})
+                        _merge_worker_metadata(store, worker_id, {
+                            "provision_state": previous_provision_state,
+                            "provision_stage": previous_provision_stage,
+                            "provision_stage_updated_at": time.time(),
+                        })
                         raise HTTPException(
                             409,
                             "Slot " + str(slot) + " 仍由另一有效 Worker 身份占用（" + previous_id +
