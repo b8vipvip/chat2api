@@ -53,14 +53,34 @@ def scenario():
                         return None
                 state.worker_sockets[controller_id] = FakeSocket()
                 previous_sender = state.send_linux_worker_command
+                scheduled_arguments = {}
                 async def schedule_uninstall(target_id, command, arguments, *, wait, timeout):
                     assert target_id == controller_id and command == "uninstall_device"
                     assert wait and timeout == 30
+                    assert arguments["device_id"] == device["device_id"]
+                    assert arguments["server_url"] == origin
+                    scheduled_arguments.update(arguments)
                     return {"result": {"ok": True, "scheduled": True, "delay_seconds": 15}}
                 state.send_linux_worker_command = schedule_uninstall
                 try:
-                    return call("admin/unified-devices", {"device_key": device["device_key"],
-                                 "confirm": "DELETE_DEVICE"}, method="DELETE")
+                    pending = call("admin/unified-devices", {"device_key": device["device_key"],
+                                    "confirm": "DELETE_DEVICE"}, method="DELETE")
+                    assert pending["pending"] and not pending["deleted"]
+                    assert state.linux_worker_installs.get(device["device_id"])["metadata"]["uninstall_state"] == "scheduled"
+                    call("admin/unified-devices/workers", {"device_key": device["device_key"],
+                         "request_id": "blocked-during-uninstall"}, status=409)
+                    call("workers/device-uninstall/complete",
+                         {"device_id": device["device_id"], "completion_token": "invalid-token"}, status=403)
+                    completed = call("workers/device-uninstall/complete",
+                                     {"device_id": device["device_id"],
+                                      "completion_token": scheduled_arguments["completion_token"]})
+                    assert completed["deleted"] and not completed["already_completed"]
+                    duplicate = call("workers/device-uninstall/complete",
+                                     {"device_id": device["device_id"],
+                                      "completion_token": scheduled_arguments["completion_token"]})
+                    assert duplicate["deleted"] and duplicate["already_completed"]
+                    assert state.linux_worker_installs.get(device["device_id"])["metadata"]["uninstall_state"] == "completed"
+                    return {**pending, **completed}
                 finally:
                     state.send_linux_worker_command = previous_sender
                     state.worker_sockets.pop(controller_id, None)
