@@ -263,6 +263,7 @@ for slot in $(seq 1 32); do
   exec {lock_fd}>"/run/lock/chat2api-worker-slot-${slot}.lock"
   flock -x "$lock_fd"
   lock_fds+=("$lock_fd")
+  unset lock_fd
 done
 
 units=(
