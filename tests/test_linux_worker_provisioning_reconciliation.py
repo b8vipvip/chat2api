@@ -200,7 +200,7 @@ def test_remove_worker_slot_refuses_unapproved_or_changed_orphan_identity(tmp_pa
     assert result["ok"] is False
     assert result["error"] == "worker_slot_owned_by_another_identity"
     assert called == []
-    assert controller._registry_rows()[2]["worker_id"] == "wrk_orphan"
+    assert controller._registry_rows()[0]["worker_id"] == "wrk_orphan"
 
 
 def test_worker_authorization_reclaims_only_server_proven_orphan_slots_and_reports_progress():
