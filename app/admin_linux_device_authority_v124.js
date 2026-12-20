@@ -2,6 +2,7 @@
   const KEY = "__CHAT2API_LINUX_DEVICE_AUTHORITY_V124__";
   if (globalThis[KEY]) return;
   const state = {revision:124, devices:[], extensions:[], pairings:[], proxies:[], health:new Map(), login:{workerId:"",ticket:"",sourceWidth:1920,sourceHeight:1080,timer:0,closing:false,screenshot:null}, selectedProxyWorker:"", selectedDevice:"", standbyTruth:new Map(), verifiedStandby:new Map()};
+  state.cleaning=new Set();
   globalThis[KEY] = state;
 
   const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
@@ -358,17 +359,24 @@
         const deviceId=String(t.dataset.deviceCleanup||"");
         const device=state.devices.find(x=>String(x.device_id)===deviceId);
         if(!device)throw new Error("Linux 设备不存在，请刷新后重试");
+        if(state.cleaning.has(deviceId))return;
+        if(["scheduling","scheduled","schedule_unknown"].includes(device.uninstall_state))throw new Error("设备正在卸载，不能执行清理");
         if(!device.controller_online)throw new Error("设备总控 Agent 当前离线，不能执行清理");
         const active=(device.workers||[]).filter(w=>Number(w.worker_slot||1)>1&&w.enabled!==false);
         const message="将执行安全的主机级垃圾清理（APT 下载缓存、14 天以前的 systemd journal）。不会停止或重启 Worker、Chrome、Xray、Agent，也不会触碰任何 Chrome Profile、Cookie、代理配置和授权信息。\n\n设备："+(device.device_name||deviceId)+"\n启用中的子 Worker："+active.length+"\n\n是否继续？";
         if(!confirm(message))return;
+        state.cleaning.add(deviceId);
         t.disabled=true;const original=t.textContent;t.textContent="清理中…";
         try{
           const result=await api("/api/admin/linux-devices/"+encodeURIComponent(deviceId)+"/cleanup",{method:"POST",body:{}});
           const info=result.cleanup||{};
           alert("设备安全清理完成。\n释放空间："+Number(info.freed_bytes||0).toLocaleString()+" bytes\n清理项："+(info.cleaned||[]).join("、")+"\n跳过项："+(info.skipped||[]).join("、"));
           await refreshAll(true);
-        }finally{t.disabled=false;t.textContent=original;}
+        }finally{
+          state.cleaning.delete(deviceId);
+          t.disabled=false;t.textContent=original;
+          document.dispatchEvent(new Event("chat2api:linux-devices-loaded"));
+        }
         return;
       }
       if(t.dataset.deviceUpgrade){const d=state.devices.find(x=>x.device_id===t.dataset.deviceUpgrade);const worker=primary(d)||(d?.controller_id?{worker_id:d.controller_id}:null);if(!worker)throw new Error("请先安装 Linux 设备");if(!confirm("将更新此设备的总控 Agent，可能暂时中断所有 Worker。继续？"))return;const r=await api(`/api/admin/linux-workers/${encodeURIComponent(worker.worker_id)}/upgrade`,{method:"POST",body:{}});if(r.accepted===false)throw new Error(r.message||"设备更新请求未被接受，请检查 Worker 在线状态");await refreshAll(true);return;}

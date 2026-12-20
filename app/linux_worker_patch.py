@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import secrets
 import time
 import uuid
@@ -14,6 +15,8 @@ from .admin_auth import SESSION_COOKIE
 from .linux_worker_login_sessions import LOGIN_SESSION_IDLE_SECONDS, LoginSessionStore
 from .linux_workers import ALLOWED_COMMANDS, LinuxWorkerStore
 
+
+logger = logging.getLogger(__name__)
 
 PATCH_VERSION = "0.22.8"
 PROXY_SCHEMES = frozenset({"vless", "vmess", "trojan", "ss"})
@@ -248,29 +251,9 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                     raise HTTPException(502, "Linux 主机端 Worker 清理结果无法确认；授权保持不变，请重试删除")
                 if result.get("ok") is not True and result.get("error") == "worker_slot_owned_by_another_identity":
                     previous_id = str(result.get("worker_id") or "")
-                    previous_worker = store.data.get("workers", {}).get(previous_id)
-                    previous_meta = (previous_worker or {}).get("metadata") or {}
-                    orphan_allowed = not previous_worker
-                    if previous_worker:
-                        try:
-                            previous_slot = int(previous_meta.get("worker_slot") or 0)
-                        except (TypeError, ValueError):
-                            previous_slot = 0
-                        orphan_allowed = bool(
-                            previous_worker.get("revoked_at")
-                            and str(previous_meta.get("device_id_v124") or "") == device_id
-                            and str(previous_meta.get("controller_worker_id") or "") == controller_id
-                            and previous_slot == slot
-                            and not app.state.worker_sockets.get(previous_id)
-                        )
-                    clients = getattr(app.state.registry, "clients", {})
-                    if any(
-                        isinstance(getattr(client, "metadata", None), dict)
-                        and str(client.metadata.get("linux_worker_id") or "") == previous_id
-                        for client in clients.values()
-                    ):
-                        orphan_allowed = False
-                    if previous_id.startswith("wrk_") and orphan_allowed:
+                    if (result.get("worker_slot") == slot and previous_id != worker_id
+                            and authorizations.orphan_slot_owner_is_reclaimable(
+                                previous_id, device_id, controller_id, slot)):
                         try:
                             cleanup_reply = await send_worker_command(
                                 controller_id, "remove_worker_slot",
@@ -305,6 +288,12 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                             "Slot " + str(slot) + " 仍由另一有效 Worker 身份占用（" + previous_id +
                             "）；服务端无法证明其已失效，因此拒绝停止该 Chrome Profile。请先核对设备身份和诊断日志。",
                         )
+                if (result.get("ok") is True
+                        and (result.get("worker_id") != worker_id or result.get("worker_slot") != slot
+                             or result.get("slot", slot) != slot)):
+                    raise HTTPException(502, "主机清理回执与目标 Worker 或 Slot 不符，保留授权，请重试删除")
+                if result.get("error") == "worker_disconnected":
+                    raise HTTPException(502, "设备连接中断，清理结果待核对，请恢复连接后重试删除")
                 if result.get("ok") is not True:
                     _merge_worker_metadata(store, worker_id, {
                         "provision_state": previous_provision_state,
@@ -352,6 +341,10 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
         admin(request)
         body = await request.json()
         command = str(body.get("command") or "")
+        # Only the dedicated lifecycle routes hold device locks, validate the
+        # current owner and persist the authorization/receipt for these jobs.
+        if command in {"provision_worker", "remove_worker_slot", "uninstall_device", "cleanup_device"}:
+            raise HTTPException(400, "请通过设备或 Worker 专用操作执行此命令")
         arguments = body.get("arguments") or {}
         if not isinstance(arguments, dict):
             raise HTTPException(400, "Command arguments must be an object")

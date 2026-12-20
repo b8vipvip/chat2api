@@ -424,10 +424,13 @@
     const bridgeBindingLabel=bridgeBindingConflict?"Bridge 绑定冲突":
       clients.some(c=>text(c.metadata?.linux_worker_id))?"Worker 关联缺失":"未绑定 Linux Worker";
     const uninstalled=group.linux&&!group.linux.controller_id&&!workers.length&&["pending","failed"].includes(group.linux.install_state);
-    const status=uninstalled?"未安装":live?"在线":disabled?"停用":
+    const uninstallState=text(group.linux?.uninstall_state);
+    const pending=["scheduling","scheduled","schedule_unknown"].includes(uninstallState);
+    const cleaning=globalThis.__CHAT2API_LINUX_DEVICE_AUTHORITY_V124__?.cleaning?.has(group.linux?.device_id);
+    const status=pending?(uninstallState==="schedule_unknown"?"卸载结果待核对":"卸载中，等待主机确认"):uninstalled?"未安装":live?"在线":disabled?"停用":
       group.linux?({"pending":group.linux.controller_id?"离线":"未安装","installing":"安装中","enrolling":"注册中","failed":"安装失败"}[group.linux.install_state]||"离线"):
       orphanLinuxBridge?"Bridge未关联":clients.length||paired?"离线":group.windows?"未连接":"待绑定";
-    const tone=live?"good":disabled?"bad":status==="离线"?"bad":"warn";
+    const tone=pending?"warn":live?"good":disabled?"bad":status==="离线"?"bad":"warn";
     const count=group.linux?group.linux.worker_count??workers.filter(w=>!w.revoked_at).length:
       clients.length+codes.filter(c=>!clients.some(client=>client.client_id===c.bound_client_id)).length;
     const primary=clients.find(c=>c.online===true&&c.connection_enabled!==false)||clients[0];
@@ -470,6 +473,11 @@
         if(group.linux.controller_id)actions+='<button type="button" class="action" data-proxy-worker="'+esc(group.linux.controller_id)+'">代理设置</button>';
         actions+='<button type="button" class="action" data-device-diagnostics="'+id+'">诊断日志</button>'+
           '<button type="button" class="action" data-device-upgrade="'+id+'">更新</button>';
+        if(group.linux.controller_id){
+          const offline=!group.linux.controller_online;
+          actions+='<button type="button" class="action" data-device-cleanup="'+id+'"'+
+            (offline?' disabled title="设备总控 Agent 离线"':cleaning?' disabled':"")+'>'+(cleaning?"清理中…":"清理")+'</button>';
+        }
       }
     }else if(primary?.client_id){
       actions+='<button type="button" class="action" data-windows-device-update="'+esc(primary.client_id)+'">更新</button>';
@@ -479,12 +487,19 @@
     // Physical-device deletion applies to all equipment rows, including
     // unpaired and orphan Chrome Bridge records with no pairing credential.
     actions+='<button type="button" class="action danger" data-unified-delete-device="'+esc(group.key)+'">删除设备</button>';
+    if(pending){
+      // Only an unconfirmed scheduling attempt can be explicitly retried.
+      actions='<button type="button" class="action" data-device-diagnostics="'+esc(group.linux.device_id)+'">诊断日志</button>';
+      if(uninstallState==="schedule_unknown"&&group.linux.controller_online){
+        actions+='<button type="button" class="action danger" data-unified-delete-device="'+esc(group.key)+'">重试卸载</button>';
+      }
+    }
     const physicalId=group.linux?.device_id||group.id||"";
     return '<tr data-v160-device-key="'+esc(group.key)+'"><td><b>'+esc(name)+'</b>'+
       (physicalId?'<div class="v153-muted">'+esc(physicalId)+'</div>':"")+
       (orphanLinuxBridge?'<div class="v153-muted" style="color:#f59e0b">'+esc(bridgeBindingLabel)+'</div>':"")+'</td>'+
       '<td><span class="v124-pill '+tone+'">'+esc(status)+'</span>'+command+
-        (group.linux?.controller_update_required?'<div class="v153-muted">请更新 Agent 以创建新 Worker</div>':"")+'</td>'+
+        (!pending&&group.linux?.controller_update_required?'<div class="v153-muted">请更新 Agent 以创建新 Worker</div>':"")+'</td>'+
       '<td>'+esc(os)+'</td><td>'+count+'</td>'+
 
       '<td>'+esc(net)+'</td><td>'+esc(lastDate)+'</td>'+
@@ -544,6 +559,8 @@
   function linuxWorkerState(worker,ext){
     if(!worker)return workerState("未确认","warn");
     if(worker.revoked_at)return workerState("已吊销","bad");
+    const meta=worker.metadata||{};
+    if(meta.provision_state==="deprovisioning")return workerState("清理中，等待主机确认","warn");
     if(worker.enabled===false)return workerState("停用","warn");
     // The extension connection is the transport used for API dispatch.
     // Linux Agent heartbeats can lag even when that Bridge is connected.
@@ -551,6 +568,19 @@
       return onlineRuntimeState(ext);
     }
     if(!worker.extension_client_id&&worker.metadata?.worker_scoped){
+      const phase={
+        creating_host_runtime:"正在创建运行环境",
+        reconciling_orphan_slot:"正在清理旧 Worker 槽位",
+        retrying_host_provision:"旧槽位已清理，正在重新创建",
+        waiting_extension_binding:"等待扩展自动授权",
+        agent_update_required:"请先更新设备 Agent",
+        retry_wait:"等待 Agent 重试",
+      };
+      if(Object.hasOwn(phase,meta.provision_stage)){
+        const error=meta.provision_stage==="retry_wait"?text(meta.provision_last_error).slice(0,120):"";
+        return workerState(phase[meta.provision_stage],"warn")+
+          (error?'<div class="v153-muted">'+esc(error)+'</div>':"");
+      }
       if(worker.metadata.provision_state==="provisioning_unknown")return workerState("等待 Agent 重试","warn");
       if(worker.metadata.provision_state==="provisioning")return workerState("等待 Agent 创建","warn");
       return workerState("等待 Agent 绑定","warn");
@@ -732,7 +762,7 @@
       Number(preview.pairing_codes||0)+" 个授权码、"+
       Number(preview.linux_installations||0)+" 条 Linux 安装记录。\n"+
       "已有连接将被断开，设备需要重新注册才能使用；已删除记录不可恢复。\n"+
-      (group?.linux?"如 Linux 主机仍运行 Agent，请在主机上另外卸载。":"")+
+      (group?.linux?"主机会停止该设备的全部 Worker、Chrome、Xvfb 和专用 Xray 服务，并删除独立 Chrome 配置和登录数据。收到主机完成回执后才删除服务端记录。":"")+
       "\n确认删除整个设备？";
     if(!confirm(message))return;
     const result=await fetch("/api/admin/unified-devices",{
@@ -742,6 +772,7 @@
     });
     const response=await result.json().catch(()=>({}));
     if(!result.ok)throw new Error(response.detail||"删除设备失败");
+    if(response.pending)alert("主机卸载任务已安排，正在等待主机确认。设备记录和授权暂时保留。");
     await refresh();
   }
   function boot(){

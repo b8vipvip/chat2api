@@ -930,7 +930,12 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
             controller_id = str(device.get("controller_id") or "")
             controller = next((row for row in workers.list_public()
                                if str(row.get("worker_id") or "") == controller_id), None)
-            if not controller or not _recent(controller):
+            controller_meta = (controller or {}).get("metadata") or {}
+            if (not controller_id or not controller or controller.get("revoked_at") or not _recent(controller)
+                    or not app.state.worker_sockets.get(controller_id)
+                    or str(controller_meta.get("device_id_v124") or "") != device_id
+                    or str(controller_meta.get("worker_slot") or 1) != "1"
+                    or controller_meta.get("controller_worker_id")):
                 raise HTTPException(409, "Linux 设备总控 Agent 当前离线，不能执行清理")
             try:
                 response = await app.state.send_linux_worker_command(
@@ -945,6 +950,8 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
             if not isinstance(result, dict) or result.get("ok") is not True:
                 detail = str((result or {}).get("error") or "device_cleanup_unconfirmed") if isinstance(result, dict) else "device_cleanup_unconfirmed"
                 raise HTTPException(502, "设备清理未通过验证：" + detail[:160])
+            logger.info("Linux device cleanup verified device_id=%s freed_bytes=%s", device_id,
+                        result.get("freed_bytes") if type(result.get("freed_bytes")) is int else None)
             return {"ok": True, "device_id": device_id, "cleanup": result}
 
     @app.post("/api/admin/linux-devices/{device_id}/workers")

@@ -138,7 +138,8 @@ def scenario():
             assert cmd["command"] == "provision_worker" and cmd["arguments"]["worker_slot"] == 2
             assert "pair-" not in str(cmd)
             child_id = cmd["arguments"]["worker_id"]
-            ws.send_json({"type": "command.result", "request_id": cmd["request_id"], "result": {"ok": True}})
+            ws.send_json({"type": "command.result", "request_id": cmd["request_id"], "result": {"ok": True,
+                          "worker_id": cmd["arguments"]["worker_id"], "worker_slot": cmd["arguments"]["worker_slot"]}})
             ws.send_json({"type": "worker.heartbeat", "worker_id": child_id, "data": {
                 "metadata": {"device_controller_revision": 130, "worker_slot": 1, "worker_pairing": {}}}})
             ws.send_json({"type": "heartbeat", "data": {"metadata": {"device_controller_revision": 130}}})
@@ -146,6 +147,9 @@ def scenario():
             workers = call("admin/linux-devices")["data"][0]["workers"]
             assert [w["worker_slot"] for w in workers] == [1, 2]
             assert workers[1]["metadata"]["worker_pairing"]["pairing_id"] == l2["pairing_id"]
+            for lifecycle_command in ("remove_worker_slot", "provision_worker", "uninstall_device", "cleanup_device"):
+                call("admin/linux-workers/" + controller["worker_id"] + "/commands",
+                     {"command": lifecycle_command}, status=400)
             assert not call("admin/linux-legacy-records")["workers"]
             for slot, worker in enumerate(workers, 1):
                 headers = {**auth, "x-target-worker-id": worker["worker_id"]}
@@ -170,12 +174,20 @@ def scenario():
             l3 = add(linux, "3")
             cmd = ws.receive_json()
             assert cmd["arguments"]["worker_slot"] == l3["worker_slot"] == 3
-            ws.send_json({"type": "command.result", "request_id": cmd["request_id"], "result": {"ok": True}})
+            ws.send_json({"type": "command.result", "request_id": cmd["request_id"], "result": {"ok": True,
+                          "worker_id": cmd["arguments"]["worker_id"], "worker_slot": cmd["arguments"]["worker_slot"]}})
             # Delete a child Worker through the real DELETE route while the
             # primary Agent is connected. The host ACK must precede revocation.
             import concurrent.futures
             child = next(w for w in workers if w["worker_slot"] == 2)
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                cleanup = pool.submit(call, "admin/linux-devices/" + linux["device_id"] + "/cleanup", {})
+                cleanup_cmd = ws.receive_json()
+                assert cleanup_cmd["command"] == "cleanup_device" and cleanup_cmd["arguments"] == {}
+                assert cleanup_cmd["target_worker_id"] == controller["worker_id"]
+                ws.send_json({"type": "command.result", "request_id": cleanup_cmd["request_id"],
+                              "result": {"ok": True, "freed_bytes": 42, "cleaned": ["apt_download_cache"], "skipped": []}})
+                assert cleanup.result(timeout=15)["cleanup"]["freed_bytes"] == 42
                 failed_delete = pool.submit(call, "admin/linux-workers/" + child["worker_id"],
                                             None, method="DELETE", status=502)
                 failed_removal = ws.receive_json()
@@ -187,6 +199,18 @@ def scenario():
                 still_present = app.state.linux_workers.data["workers"][child["worker_id"]]
                 assert still_present["metadata"].get("provision_state") != "deprovisioning"
 
+                for bad_ack in ({"ok": True}, {"ok": True, "worker_id": child["worker_id"], "worker_slot": 3},
+                                {"ok": True, "worker_id": "wrk_other", "worker_slot": 2},
+                                {"ok": False, "error": "worker_disconnected"}):
+                    uncertain = pool.submit(call, "admin/linux-workers/" + child["worker_id"],
+                                            None, method="DELETE", status=502)
+                    sent = ws.receive_json()
+                    assert sent["command"] == "remove_worker_slot"
+                    ws.send_json({"type": "command.result", "request_id": sent["request_id"], "result": bad_ack})
+                    assert uncertain.result(timeout=15)["detail"]
+                    assert state.linux_workers.data["workers"][child_id]["metadata"]["provision_state"] == "deprovisioning"
+                    assert secret(l2) == original_secret
+
                 pending_delete = pool.submit(call, "admin/linux-workers/" + child["worker_id"],
                                              None, method="DELETE", status=200)
                 removal = ws.receive_json()
@@ -194,7 +218,7 @@ def scenario():
                 assert removal["target_worker_id"] == controller["worker_id"]
                 assert removal["arguments"] == {"worker_id": child["worker_id"], "worker_slot": 2}
                 ws.send_json({"type": "command.result", "request_id": removal["request_id"],
-                              "result": {"ok": True, "slot": 2, "removed": ["chrome_unit", "xvfb_unit", "chrome_profile"]}})
+                              "result": {"ok": True, "worker_id": child_id, "worker_slot": 2, "slot": 2, "removed": ["chrome_unit", "xvfb_unit", "chrome_profile"]}})
                 deleted = pending_delete.result(timeout=15)
             assert deleted["deleted"] and deleted["host_removed"]
             remaining = call("admin/linux-devices")["data"][0]["workers"]
@@ -213,6 +237,7 @@ def scenario():
             assert recreate["arguments"]["worker_id"] == reused_worker["worker_id"]
             ws.send_json({"type": "command.result", "request_id": recreate["request_id"],
                           "result": {"ok": True, "worker_id": reused_worker["worker_id"], "worker_slot": 2}})
+        call("admin/linux-devices/" + linux["device_id"] + "/cleanup", {}, status=409)
         assert len(call("admin/linux-devices")["data"]) == 1
         # Enrolling an empty host must not mint a Worker or a usable binding ticket.
         empty = create("Linux")

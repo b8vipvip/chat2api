@@ -192,11 +192,10 @@ def _register_child(worker_id: str, slot: int, device_name: str) -> None:
 
 
 def _reconcile_stale_slot_owner(worker_id: str, slot: int, device_name: str) -> dict[str, Any]:
-    """Adopt an orphaned slot identity only when no runtime still owns the slot.
+    """A stopped browser can still hold another account's cookies.
 
-    The Chrome profile is deliberately preserved: it may contain the device's
-    authenticated session. Active services, a matching Chrome process, or a
-    responding CDP endpoint make the old owner non-reclaimable.
+    Report conflicting ownership to the server. Only an explicit, owner-bound
+    removal can release another identity's slot, even when the host is idle.
     """
     rows = _registry_rows()
     owner = next((row for row in rows if int(row["worker_slot"]) == int(slot)), None)
@@ -209,23 +208,11 @@ def _reconcile_stale_slot_owner(worker_id: str, slot: int, device_name: str) -> 
     runtime_in_use = any(bool(runtime.get(key)) for key in (
         "xvfb_active", "chrome_active", "profile_process", "cdp_ready"
     ))
-    if runtime_in_use:
-        return {
-            "reclaimed": False,
-            "reason": "slot_runtime_active",
-            "previous_worker_id": owner["worker_id"],
-            "runtime": runtime,
-        }
-
-    previous_worker_id = str(owner["worker_id"])
-    rows = [row for row in rows if int(row["worker_slot"]) != int(slot)]
-    rows.append({"worker_id": worker_id, "worker_slot": int(slot), "device_name": device_name[:80]})
-    _save_registry(rows)
     return {
-        "reclaimed": True,
-        "previous_worker_id": previous_worker_id,
+        "reclaimed": False,
+        "reason": "slot_runtime_active" if runtime_in_use else "slot_owner_confirmation_required",
+        "previous_worker_id": owner["worker_id"],
         "runtime": runtime,
-        "profile_preserved": True,
     }
 
 
@@ -407,7 +394,7 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
             # failure or lost acknowledgement. Do not mistake identity presence
             # for successful provisioning; continue through the idempotent helper.
             provision_event("registered_runtime_not_ready", runtime=runtime)
-        if slot_owner:
+        if slot_owner and slot_owner["worker_id"] != worker_id:
             reconciliation = _reconcile_stale_slot_owner(worker_id, child_slot, device_name)
             if not reconciliation.get("reclaimed"):
                 provision_event(
@@ -424,12 +411,6 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
                     "reason": reconciliation.get("reason"),
                     "runtime": reconciliation.get("runtime"),
                 }
-            provision_event(
-                "stale_slot_reclaimed",
-                previous_worker_id=reconciliation.get("previous_worker_id"),
-                profile_preserved=reconciliation.get("profile_preserved", False),
-                runtime=reconciliation.get("runtime"),
-            )
         provision_event("helper_started", timeout_seconds=120)
         try:
             result = _run_helper("provision", child_slot, timeout=120)
@@ -476,6 +457,10 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
         if not worker_id.startswith("wrk_") or not (2 <= child_slot <= 32):
             return {"ok": False, "error": "invalid_worker_identity"}
         registered = next((row for row in _registry_rows() if row["worker_id"] == worker_id), None)
+        if registered and arguments.get("expected_previous_worker_id"):
+            # A delayed orphan cleanup must never fall through to normal
+            # removal after the replacement Worker has been provisioned.
+            return {"ok": False, "error": "orphan_worker_owner_changed", "worker_slot": child_slot}
         if not registered:
             owner = next((row for row in _registry_rows() if int(row["worker_slot"]) == child_slot), None)
             if owner is not None:
@@ -503,6 +488,7 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
                 runtime = _slot_runtime_ready(child_slot)
                 profile_exists = Path(str(_slot_layout(child_slot)["profile"])).exists()
                 if (not isinstance(payload, dict) or payload.get("ok") is not True
+                        or payload.get("slot") != child_slot
                         or any(bool(runtime.get(key)) for key in ("xvfb_active", "chrome_active", "profile_process", "cdp_ready"))
                         or profile_exists):
                     return {"ok": False, "error": "orphan_worker_host_removal_unconfirmed",
@@ -523,7 +509,8 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
                 ["ss", "-ltnH", f"sport = :{int(layout['cdp'])}"],
                 capture_output=True, text=True, check=False,
             )
-            if (Path(str(layout["profile"])).exists() or chrome_unit.exists() or xvfb_unit.exists()
+            if (port.returncode != 0 or Path(str(layout["profile"])).exists()
+                    or chrome_unit.exists() or xvfb_unit.exists()
                     or _service_active(str(layout["chrome_unit"]))
                     or _service_active(str(layout["xvfb_unit"])) or (port.stdout or "").strip()):
                 return {"ok": False, "error": "worker_registry_missing_host_artifacts_present",
@@ -544,7 +531,7 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
         except (ValueError, IndexError):
             return {"ok": False, "error": "worker_host_removal_invalid_result",
                     "detail": (result.stdout or "")[-400:]}
-        if not isinstance(payload, dict) or payload.get("ok") is not True:
+        if not isinstance(payload, dict) or payload.get("ok") is not True or payload.get("slot") != child_slot:
             return {"ok": False, "error": "worker_host_removal_unconfirmed"}
         rows = [row for row in _registry_rows()
                 if not (row["worker_id"] == worker_id and int(row["worker_slot"]) == child_slot)]

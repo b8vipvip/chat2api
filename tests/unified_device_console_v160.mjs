@@ -171,3 +171,27 @@ assert.doesNotMatch(model.deviceMarkup(linked),/复制命令|待安装|未安装
 assert.match(model.deviceMarkup(linked),/离线/);
 assert.match(model.linuxWorkerState({metadata:{worker_scoped:true,provision_state:"provisioning_unknown"}}),/等待 Agent 重试/);
 assert.match(model.linuxWorkerState({metadata:{worker_scoped:true,provision_state:"provisioned"}}),/等待 Agent 绑定/);
+
+const installed={...linux,linux:{...linux.linux,controller_id:"wrk_control",controller_online:true}};
+assert.match(model.deviceMarkup(installed),/data-device-cleanup="install_linux">清理</);
+assert.match(model.deviceMarkup({...installed,linux:{...installed.linux,controller_online:false}}),
+  /data-device-cleanup="install_linux" disabled/);
+assert.doesNotMatch(winHtml,/data-device-cleanup/);
+runtime.__CHAT2API_LINUX_DEVICE_AUTHORITY_V124__={cleaning:new Set(["install_linux"])};
+assert.match(model.deviceMarkup(installed),/data-device-cleanup="install_linux" disabled>清理中…/);
+runtime.__CHAT2API_LINUX_DEVICE_AUTHORITY_V124__.cleaning.clear();
+for(const state of ["scheduled","scheduling","schedule_unknown"]){
+  const html=model.deviceMarkup({...installed,linux:{...installed.linux,uninstall_state:state}});
+  assert.match(html,/卸载/);
+  assert.doesNotMatch(html,/data-device-cleanup|data-device-upgrade|data-add-worker|data-proxy-worker/);
+  assert.equal(html.includes("重试卸载"),state==="schedule_unknown");
+}
+for(const [stage,label] of Object.entries({
+  reconciling_orphan_slot:"清理旧 Worker 槽位",retrying_host_provision:"正在重新创建",
+  waiting_extension_binding:"等待扩展自动授权",agent_update_required:"请先更新设备 Agent"
+})){
+  assert.ok(model.linuxWorkerState({metadata:{worker_scoped:true,provision_stage:stage}}).includes(label));
+}
+const retry=model.linuxWorkerState({metadata:{worker_scoped:true,provision_stage:"retry_wait",provision_last_error:"slot_conflict <test>"}});
+assert.match(retry,/slot_conflict &lt;test&gt;/);
+assert.match(model.linuxWorkerState({metadata:{provision_state:"deprovisioning"}},{online:true}),/等待主机确认/);

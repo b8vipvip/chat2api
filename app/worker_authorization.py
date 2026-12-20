@@ -220,6 +220,9 @@ class WorkerAuthorizations:
 
     def orphan_slot_owner_is_reclaimable(self, owner_id: str, device_id: str, controller_id: str, slot: int) -> bool:
         """Only reclaim a host Slot after the control plane proves its former identity is dead."""
+        if (not owner_id.startswith("wrk_") or owner_id == controller_id or not 2 <= slot <= 32
+                or self.app.state.worker_sockets.get(owner_id)):
+            return False
         owner = self.store.data.get("workers", {}).get(owner_id)
         if owner:
             meta = owner.get("metadata") if isinstance(owner.get("metadata"), dict) else {}
@@ -232,8 +235,6 @@ class WorkerAuthorizations:
                 if int(meta.get("worker_slot") or 0) != int(slot):
                     return False
             except (TypeError, ValueError):
-                return False
-            if self.app.state.worker_sockets.get(owner_id):
                 return False
 
         # A Bridge client still associated with the former identity is not an
@@ -298,7 +299,7 @@ class WorkerAuthorizations:
                 # (or revoked for this same device/slot) and has no live Bridge.
                 if result.get("ok") is not True and result.get("error") == "worker_slot_already_owned":
                     previous_id = str(result.get("worker_id") or "")
-                    if (previous_id.startswith("wrk_")
+                    if (result.get("worker_slot") == slot and previous_id != child_id
                             and self.orphan_slot_owner_is_reclaimable(previous_id, device_id, controller_id, slot)):
                         _merge_worker_metadata(self.store, child_id, {
                             "provision_stage": "reconciling_orphan_slot",
@@ -313,7 +314,9 @@ class WorkerAuthorizations:
                         cleanup = cleanup_reply["result"] if isinstance(cleanup_reply.get("result"), dict) else {}
                         if (cleanup.get("ok") is not True
                                 or cleanup.get("orphan_owner_removed") is not True
-                                or cleanup.get("previous_worker_id") != previous_id):
+                                or cleanup.get("previous_worker_id") != previous_id
+                                or cleanup.get("worker_id") != child_id
+                                or cleanup.get("worker_slot") != slot):
                             result = cleanup
                             raise ValueError("Host orphan Slot cleanup was not confirmed")
                         _merge_worker_metadata(self.store, child_id, {
@@ -327,8 +330,8 @@ class WorkerAuthorizations:
                             wait=True, timeout=150)
                         result = reply["result"] if isinstance(reply.get("result"), dict) else {}
 
-                if (result.get("ok") is not True or result.get("worker_id", child_id) != child_id
-                        or result.get("worker_slot", slot) != slot):
+                if (result.get("ok") is not True or result.get("worker_id") != child_id
+                        or result.get("worker_slot") != slot):
                     raise ValueError("Inconsistent Agent provisioning acknowledgement")
             except Exception as exc:
                 # A lost ACK is not evidence of failure. Retry the same profile,
