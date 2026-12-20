@@ -177,6 +177,139 @@ cleanup_device() {
   printf '],"protected":["worker_profiles","chatgpt_sessions","proxy_config","xray_runtime","worker_processes","agent_controller"]}\n'
 }
 
+remove_worker() {
+  (( SLOT >= 2 )) || { echo "refusing to remove primary Worker slot" >&2; exit 2; }
+  local expected_profile="/home/chat2api/.config/chat2api-chrome-worker-$(printf '%02d' "$SLOT")"
+  local expected_chrome="chat2api-chrome-slot${SLOT}.service"
+  local expected_xvfb="chat2api-xvfb-slot${SLOT}.service"
+  local chrome_unit="/etc/systemd/system/${expected_chrome}"
+  local xvfb_unit="/etc/systemd/system/${expected_xvfb}"
+  local pids
+
+  [[ "$PROFILE_DIR" == "$expected_profile" ]] || { echo "profile path identity mismatch" >&2; exit 3; }
+  [[ "$CHROME_UNIT" == "$expected_chrome" && "$XVFB_UNIT" == "$expected_xvfb" ]] || {
+    echo "systemd unit identity mismatch" >&2; exit 3;
+  }
+  [[ "$PROFILE_DIR" != "/" && "$PROFILE_DIR" != "/home/chat2api" ]] || {
+    echo "refusing unsafe profile path" >&2; exit 3;
+  }
+  [[ ! -L "$PROFILE_DIR" ]] || { echo "refusing symlinked Chrome profile" >&2; exit 3; }
+
+  # Stop only this logical Worker's dedicated services. Shared Xray and the
+  # primary Agent are deliberately outside this removal path.
+  if ! timeout 30 systemctl disable --now "$CHROME_UNIT" >/dev/null 2>&1; then
+    if systemctl is-active --quiet "$CHROME_UNIT"; then
+      echo "child Chrome unit did not stop" >&2
+      exit 4
+    fi
+  fi
+  if ! timeout 30 systemctl disable --now "$XVFB_UNIT" >/dev/null 2>&1; then
+    if systemctl is-active --quiet "$XVFB_UNIT"; then
+      echo "child Xvfb unit did not stop" >&2
+      exit 4
+    fi
+  fi
+  if systemctl is-active --quiet "$CHROME_UNIT" || systemctl is-active --quiet "$XVFB_UNIT"; then
+    echo "child Worker unit remains active after stop request" >&2
+    exit 4
+  fi
+
+  # Do not delete profile data while a Chrome process or CDP listener remains.
+  pids="$(ps -u chat2api -o pid=,args= | awk -v marker="--user-data-dir=$PROFILE_DIR" 'index($0, marker) {print $1}')"
+  [[ -z "$pids" ]] || { echo "Chrome still owns child profile; refusing deletion" >&2; exit 5; }
+  if ss -ltnH "sport = :${CDP_PORT}" 2>/dev/null | grep -q .; then
+    echo "child CDP port remains in use; refusing profile deletion" >&2
+    exit 5
+  fi
+
+  rm -f -- "$chrome_unit" "$xvfb_unit"
+  systemctl daemon-reload
+  if [[ -e "$PROFILE_DIR" ]]; then
+    [[ -d "$PROFILE_DIR" && ! -L "$PROFILE_DIR" ]] || { echo "profile is not a real directory" >&2; exit 6; }
+    rm -rf --one-file-system -- "$PROFILE_DIR"
+  fi
+  [[ ! -e "$PROFILE_DIR" && ! -e "$chrome_unit" && ! -e "$xvfb_unit" ]] || {
+    echo "child Worker files remain after removal" >&2; exit 7;
+  }
+  printf '{"ok":true,"slot":%s,"removed":["chrome_unit","xvfb_unit","chrome_profile"],"protected":["primary_worker","agent_controller","shared_xray","other_worker_profiles","device_pairing_store"]}\n' "$SLOT"
+}
+
+uninstall_device() {
+  (( SLOT == 1 )) || { echo "device uninstall is controller-only" >&2; exit 2; }
+  local script="/run/chat2api-device-uninstall.sh"
+  [[ ! -e "$script" ]] || { echo "device uninstall is already scheduled" >&2; exit 3; }
+  cat >"$script" <<'UNINSTALL'
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Run separately so the Agent can acknowledge before its own service stops.
+units=(
+  chat2api-worker-watchdog.timer chat2api-worker-watchdog.service
+  chat2api-extension-autoreload.timer chat2api-extension-autoreload.service
+  chat2api-chrome.service chat2api-xvfb.service chat2api-xray.service
+  chat2api-worker-agent.service
+)
+for slot in $(seq 2 32); do
+  units+=(
+    "chat2api-chrome-slot${slot}.service"
+    "chat2api-xvfb-slot${slot}.service"
+    "chat2api-worker-agent-slot${slot}.service"
+    "chat2api-xray-slot${slot}.service"
+  )
+done
+for unit in "${units[@]}"; do
+  systemctl disable --now "$unit" >/dev/null 2>&1 || true
+done
+
+if pgrep -u chat2api -af 'chat2api-worker|chat2api-chrome|chat2api-device-controller|chrome.*chat2api-chrome-worker|xray.*chat2api-worker' >/dev/null 2>&1; then
+  echo "chat2api Worker processes remain after service shutdown; unit definitions and data are preserved for recovery" >&2
+  exit 5
+fi
+
+for unit in "${units[@]}"; do
+  rm -f -- "/etc/systemd/system/$unit"
+done
+systemctl daemon-reload
+
+rm -rf --one-file-system -- \
+  /opt/chat2api-worker \
+  /opt/chat2api-worker-venv \
+  /etc/chat2api-worker \
+  /var/lib/chat2api-worker \
+  /etc/chat2api-worker-slot* \
+  /var/lib/chat2api-worker-slot* \
+  /opt/chat2api-worker-venv-slot* \
+  /home/chat2api/.config/chat2api-chrome-worker-*
+rm -rf --one-file-system -- /home/chat2api/.cache/chat2api-chrome-for-testing
+rm -f -- \
+  /etc/default/chat2api-worker-controller \
+  /etc/default/chat2api-worker-watchdog \
+  /etc/sudoers.d/chat2api-worker \
+  /usr/local/sbin/chat2api-linux-worker-watchdog \
+  /usr/local/sbin/chat2api-linux-extension-autoreload \
+  /usr/local/sbin/chat2api-worker-proxy-apply \
+  /usr/local/sbin/chat2api-worker-initialize \
+  /usr/local/sbin/chat2api-worker-diagnostics \
+  /usr/local/sbin/chat2api-device-controller \
+  /etc/systemd/journald.conf.d/chat2api-worker.conf
+systemctl daemon-reload
+systemctl reset-failed >/dev/null 2>&1 || true
+
+for path in /opt/chat2api-worker /opt/chat2api-worker-venv /etc/chat2api-worker /var/lib/chat2api-worker /usr/local/sbin/chat2api-device-controller; do
+  [[ ! -e "$path" ]] || { echo "Worker uninstall left files: $path" >&2; exit 6; }
+done
+printf '{"ok":true,"scheduled":true,"removed":["worker_services","slot_services","worker_bundle","python_venv","worker_identity","worker_registry","chrome_profiles","chrome_for_testing","worker_sudoers","worker_helpers","worker_journald_config"],"preserved":["system_packages","google_chrome_package","shared_xray_binary","chat2api_os_account","unrelated_host_data"]}\n'
+rm -f -- /run/chat2api-device-uninstall.sh
+UNINSTALL
+  chmod 700 "$script"
+  if ! systemd-run --quiet --unit=chat2api-device-uninstall --on-active=15s /bin/bash "$script"; then
+    rm -f -- "$script"
+    echo "could not schedule delayed device uninstall" >&2
+    exit 4
+  fi
+  printf '{"ok":true,"scheduled":true,"delay_seconds":15,"scope":"chat2api_worker_installation_only"}\n'
+}
+
 resource_diagnostic_paths() {
   [[ "$JOB_ID" =~ ^[a-f0-9]{32}$ ]] || { echo "invalid resource diagnostic job id" >&2; exit 2; }
   install -d -o root -g root -m 700 /run/chat2api-resource-diagnostics
@@ -265,6 +398,8 @@ resource_diagnostics_cancel() {
 }
 
 case "$ACTION" in
+  remove-worker) remove_worker ;;
+  uninstall-device) uninstall_device ;;
   cleanup-device) cleanup_device ;;
   provision) provision ;;
   initialize) initialize ;;
