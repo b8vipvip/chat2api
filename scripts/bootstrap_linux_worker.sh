@@ -167,7 +167,7 @@ if ! command -v google-chrome >/dev/null; then
 fi
 
 set_stage "worker-bundle" "从 chat2api 中心服务器下载并校验 Worker Bundle"
-BUNDLE_META="$(mktemp)"; BUNDLE_FILE="$(mktemp)"; BUNDLE_TMP="$(mktemp -d)"
+BUNDLE_META="$(mktemp -t chat2api-worker-manifest.XXXXXXXXXX)"; BUNDLE_FILE="$(mktemp -t chat2api-worker-bundle.XXXXXXXXXX)"; BUNDLE_TMP="$(mktemp -d)"
 curl -fSL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 120 -o "$BUNDLE_META" "$SERVER/bootstrap/linux-worker-bundle.json"
 EXPECTED_SHA="$(jq -er '.sha256' "$BUNDLE_META")"
 curl -fSL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 300 -o "$BUNDLE_FILE" "$SERVER/bootstrap/linux-worker-bundle.tar.gz"
@@ -241,7 +241,7 @@ else
   report_progress "enrolling" "$STAGE" "$LAST_MESSAGE"
 fi
 if [[ ! -s /etc/chat2api-worker/worker.json ]]; then
-  payload="$(jq -n --arg code "$ENROLL_CODE" --arg host "$(hostname)" --arg arch "$(uname -m)" --arg os "$PRETTY_NAME" '{enroll_code:$code,hostname:$host,device_id:$host,platform:"linux",arch:$arch,os_version:$os,agent_version:"0.3.14"}')"
+  payload="$(jq -n --arg code "$ENROLL_CODE" --arg host "$(hostname)" --arg arch "$(uname -m)" --arg os "$PRETTY_NAME" '{enroll_code:$code,hostname:$host,device_id:$host,platform:"linux",arch:$arch,os_version:$os,agent_version:"0.3.15"}')"
   ENROLL_RESPONSE="$(mktemp)"
   if ! printf '%s' "$payload" | curl -fsSL --retry 3 --retry-all-errors -H 'Content-Type: application/json' --data-binary @- -o "$ENROLL_RESPONSE" "$SERVER/api/workers/enroll"; then
     rm -f "$ENROLL_RESPONSE"

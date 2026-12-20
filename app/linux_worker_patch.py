@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import secrets
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,8 @@ from .admin_auth import SESSION_COOKIE
 from .linux_worker_login_sessions import LOGIN_SESSION_IDLE_SECONDS, LoginSessionStore
 from .linux_workers import ALLOWED_COMMANDS, LinuxWorkerStore
 
+
+logger = logging.getLogger(__name__)
 
 PATCH_VERSION = "0.22.8"
 PROXY_SCHEMES = frozenset({"vless", "vmess", "trojan", "ss"})
@@ -196,10 +200,15 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                 from .linux_worker_device_authority_v124_patch import _merge_worker_metadata
 
                 previous_provision_state = str(meta.get("provision_state") or "provisioned")
+                previous_provision_stage = str(meta.get("provision_stage") or "")
                 # Block the heartbeat-driven provisioning loop before sending
                 # teardown. A provision task may already be outside prepare()'s
                 # device lock while waiting for its Agent acknowledgement.
-                _merge_worker_metadata(store, worker_id, {"provision_state": "deprovisioning"})
+                _merge_worker_metadata(store, worker_id, {
+                    "provision_state": "deprovisioning",
+                    "provision_stage": "deprovisioning",
+                    "provision_stage_updated_at": time.time(),
+                })
                 pending_task = getattr(authorizations, "tasks", {}).get(controller_id)
                 if pending_task and pending_task is not asyncio.current_task():
                     pending_task.cancel()
@@ -220,10 +229,18 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                     # the profile but its ACK was lost. Keep deprovisioning so
                     # the heartbeat loop cannot recreate the deleted Slot.
                     if exc.status_code != 504:
-                        _merge_worker_metadata(store, worker_id, {"provision_state": previous_provision_state})
+                        _merge_worker_metadata(store, worker_id, {
+                            "provision_state": previous_provision_state,
+                            "provision_stage": previous_provision_stage,
+                            "provision_stage_updated_at": time.time(),
+                        })
                     raise
                 except Exception as exc:
-                    _merge_worker_metadata(store, worker_id, {"provision_state": previous_provision_state})
+                    _merge_worker_metadata(store, worker_id, {
+                        "provision_state": previous_provision_state,
+                        "provision_stage": previous_provision_stage,
+                        "provision_stage_updated_at": time.time(),
+                    })
                     logger.exception("Linux Worker host deprovision failed worker_id=%s", worker_id)
                     raise HTTPException(502, "Linux 主机端 Worker 卸载失败，中心端授权未撤销") from exc
                 result = reply.get("result") if isinstance(reply, dict) else None
@@ -232,8 +249,57 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                     # an unparseable acknowledgement. Fail closed and leave the
                     # child out of the provisioning queue for an idempotent retry.
                     raise HTTPException(502, "Linux 主机端 Worker 清理结果无法确认；授权保持不变，请重试删除")
+                if result.get("ok") is not True and result.get("error") == "worker_slot_owned_by_another_identity":
+                    previous_id = str(result.get("worker_id") or "")
+                    if (result.get("worker_slot") == slot and previous_id != worker_id
+                            and authorizations.orphan_slot_owner_is_reclaimable(
+                                previous_id, device_id, controller_id, slot)):
+                        try:
+                            cleanup_reply = await send_worker_command(
+                                controller_id, "remove_worker_slot",
+                                {"worker_id": worker_id, "worker_slot": slot,
+                                 "expected_previous_worker_id": previous_id},
+                                wait=True, timeout=150,
+                            )
+                        except HTTPException:
+                            raise
+                        except Exception as exc:
+                            logger.exception("Linux orphan Worker Slot cleanup failed worker_id=%s previous_worker_id=%s",
+                                             worker_id, previous_id)
+                            raise HTTPException(502, "旧 Worker 主机环境清理失败，中心端授权保持不变；请导出设备诊断日志后重试") from exc
+                        cleanup_result = cleanup_reply.get("result") if isinstance(cleanup_reply, dict) else None
+                        if (not isinstance(cleanup_result, dict)
+                                or cleanup_result.get("ok") is not True
+                                or cleanup_result.get("orphan_owner_removed") is not True
+                                or cleanup_result.get("previous_worker_id") != previous_id
+                                or cleanup_result.get("worker_id") != worker_id
+                                or cleanup_result.get("worker_slot") != slot):
+                            detail = str((cleanup_result or {}).get("error") or "orphan_cleanup_unconfirmed") if isinstance(cleanup_result, dict) else "orphan_cleanup_unconfirmed"
+                            raise HTTPException(502, "旧 Worker 主机环境未能确认清理：" + detail[:160] + "；中心端授权保持不变")
+                        result = cleanup_result
+                    else:
+                        _merge_worker_metadata(store, worker_id, {
+                            "provision_state": previous_provision_state,
+                            "provision_stage": previous_provision_stage,
+                            "provision_stage_updated_at": time.time(),
+                        })
+                        raise HTTPException(
+                            409,
+                            "Slot " + str(slot) + " 仍由另一有效 Worker 身份占用（" + previous_id +
+                            "）；服务端无法证明其已失效，因此拒绝停止该 Chrome Profile。请先核对设备身份和诊断日志。",
+                        )
+                if (result.get("ok") is True
+                        and (result.get("worker_id") != worker_id or result.get("worker_slot") != slot
+                             or result.get("slot", slot) != slot)):
+                    raise HTTPException(502, "主机清理回执与目标 Worker 或 Slot 不符，保留授权，请重试删除")
+                if result.get("error") == "worker_disconnected":
+                    raise HTTPException(502, "设备连接中断，清理结果待核对，请恢复连接后重试删除")
                 if result.get("ok") is not True:
-                    _merge_worker_metadata(store, worker_id, {"provision_state": previous_provision_state})
+                    _merge_worker_metadata(store, worker_id, {
+                        "provision_state": previous_provision_state,
+                        "provision_stage": previous_provision_stage,
+                        "provision_stage_updated_at": time.time(),
+                    })
                     detail = str(result.get("error") or "host_removal_unconfirmed")
                     raise HTTPException(502, "Linux 主机端 Worker 未完成卸载，中心端授权保持不变：" + detail[:180])
 
@@ -275,6 +341,10 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
         admin(request)
         body = await request.json()
         command = str(body.get("command") or "")
+        # Only the dedicated lifecycle routes hold device locks, validate the
+        # current owner and persist the authorization/receipt for these jobs.
+        if command in {"provision_worker", "remove_worker_slot", "uninstall_device", "cleanup_device", "preview_device_cleanup"}:
+            raise HTTPException(400, "请通过设备或 Worker 专用操作执行此命令")
         arguments = body.get("arguments") or {}
         if not isinstance(arguments, dict):
             raise HTTPException(400, "Command arguments must be an object")

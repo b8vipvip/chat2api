@@ -134,8 +134,8 @@ sync_central_extension() {
   fi
 
   local meta bundle tmp incoming expected known incoming_fp current_fp new_dir backup_dir
-  meta="$(mktemp)"
-  bundle="$(mktemp)"
+  meta="$(mktemp -t chat2api-worker-manifest.XXXXXXXXXX)"
+  bundle="$(mktemp -t chat2api-worker-bundle.XXXXXXXXXX)"
   tmp="$(mktemp -d)"
   cleanup_central_sync() { rm -f "${meta}" "${bundle}"; rm -rf "${tmp}"; }
 

@@ -34,8 +34,10 @@ fi
 
 slot_lock() {
   command -v flock >/dev/null 2>&1 || { echo "flock is required for safe Worker Slot lifecycle operations" >&2; exit 8; }
-  install -d -m 755 /run/lock
-  exec 9>"/run/lock/chat2api-worker-slot-${SLOT}.lock"
+  # sudo inherits the Agent's ProtectSystem=strict mount namespace.
+  # Keep lifecycle locks inside its root-managed writable configuration tree.
+  install -d -o root -g root -m 700 /etc/chat2api-worker/.slot-locks
+  exec 9>"/etc/chat2api-worker/.slot-locks/chat2api-worker-slot-${SLOT}.lock"
   flock -x 9
 }
 
@@ -153,53 +155,108 @@ diagnostics() {
 
 cleanup_device() {
   (( SLOT == 1 )) || { echo "device cleanup is controller-only" >&2; exit 2; }
-  local before after freed cleaned=() skipped=()
+  # The Agent's root filesystem is read-only. Use a fixed transient job with
+  # only the cache roots writable. Never accept a path or command from the API.
+  if [[ "$ACTION" == cleanup-device ]]; then
+    exec systemd-run --quiet --wait --pipe --collect --unit=chat2api-device-cleanup \
+      --property=RuntimeMaxSec=165s --property=ProtectSystem=strict --property=ProtectHome=yes \
+      --property=NoNewPrivileges=yes --property=PrivateDevices=yes \
+      --property='ReadWritePaths=-/var/cache/apt/archives -/var/log/journal -/run/log/journal -/tmp -/var/tmp' \
+      /usr/local/sbin/chat2api-device-controller cleanup-cache-job 1
+  fi
+  local before after freed cleaned=() skipped=() preview=0
+  [[ "$ACTION" != preview-cleanup ]] || preview=1
   before="$(df -PB1 / | awk 'NR==2 {print $4}')"
   [[ "$before" =~ ^[0-9]+$ ]] || { echo "cannot read root filesystem free space" >&2; exit 1; }
 
+  # Staging downloads have a dedicated prefix. Never walk arbitrary /tmp
+  # trees, follow symlinks or unlink an entry whose identity has changed.
+  local counts estimated candidates removed busy failed limited
+  if ! command -v fuser >/dev/null 2>&1; then skipped+=("system_temp_cleanup_requires_fuser"); fi
+  counts="$(timeout 20 python3 -I - "$preview" <<'CLEANUP_PY'
+import os, re, shutil, stat, subprocess, sys, time
+
+preview = sys.argv[1] == "1"
+fuser = shutil.which("fuser")
+deadline = time.monotonic() + 12
+estimated = candidates = removed = busy = failed = limited = temp_bytes = 0
+pattern = re.compile(r"chat2api-worker-(?:bundle|manifest)\.[A-Za-z0-9]{10}")
+for root, days in (("/var/cache/apt/archives", 0), ("/tmp", 7), ("/var/tmp", 30)):
+    if not fuser and days:
+        continue
+    try:
+        fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    except OSError:
+        continue
+    try:
+        directory = os.fstat(fd)
+        if directory.st_uid != 0 or (days and not directory.st_mode & stat.S_ISVTX):
+            failed += 1
+            continue
+        with os.scandir(fd) as files:
+            for i, entry in enumerate(files):
+                if i >= 4096 or time.monotonic() >= deadline or candidates >= 128:
+                    limited = 1
+                    break
+                if not (pattern.fullmatch(entry.name) if days else entry.name.endswith(".deb")):
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+                            or info.st_dev != directory.st_dev):
+                        continue
+                    if not days:
+                        estimated += info.st_blocks * 512
+                        continue
+                    if info.st_mtime >= time.time() - days * 86400 or info.st_mode & 0o077:
+                        continue
+                    if temp_bytes + info.st_size > 256 * 1024 * 1024:
+                        limited = 1
+                        continue
+                    check = subprocess.run([fuser, "-s", os.path.join(root, entry.name)],
+                                           capture_output=True, timeout=1, check=False)
+                    if check.returncode != 1 or check.stderr:
+                        busy += 1
+                        continue
+                    current = os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
+                    if (current.st_ino, current.st_dev, current.st_ctime_ns) != (info.st_ino, info.st_dev, info.st_ctime_ns):
+                        failed += 1
+                        continue
+                    candidates += 1
+                    temp_bytes += info.st_size
+                    estimated += info.st_blocks * 512
+                    if not preview:
+                        os.unlink(entry.name, dir_fd=fd)
+                        removed += 1
+                except (OSError, subprocess.TimeoutExpired):
+                    failed += 1
+    finally:
+        os.close(fd)
+print(estimated, candidates, removed, busy, failed, limited)
+CLEANUP_PY
+)" || { echo "temporary cache scan failed" >&2; exit 4; }
+  read -r estimated candidates removed busy failed limited <<<"$counts"
+  if (( preview )); then
+    printf '{"ok":true,"preview":true,"estimated_bytes":%s,"temp_files":%s,"limited":%s}\n' "$estimated" "$candidates" "$limited"
+    return 0
+  fi
+  (( removed == 0 )) || cleaned+=("stale_worker_downloads:${removed}")
+  (( busy == 0 )) || skipped+=("busy_or_unverified:${busy}")
+  (( failed == 0 )) || skipped+=("temp_check_failed:${failed}")
+  (( limited == 0 )) || skipped+=("temp_cleanup_limit")
+
   # APT package download cache is reproducible and contains no installed packages.
   if command -v apt-get >/dev/null 2>&1; then
-    if timeout 90 apt-get clean >/dev/null 2>&1; then cleaned+=("apt_download_cache"); else skipped+=("apt_download_cache"); fi
+    if timeout 70 apt-get clean >/dev/null 2>&1; then cleaned+=("apt_download_cache"); else skipped+=("apt_download_cache"); fi
   else
     skipped+=("apt_not_installed")
   fi
 
   # Vacuum only journal entries older than 14 days. Never truncate active logs.
   if command -v journalctl >/dev/null 2>&1; then
-    if timeout 60 journalctl --vacuum-time=14d >/dev/null 2>&1; then cleaned+=("systemd_journal_older_than_14d"); else skipped+=("systemd_journal"); fi
+    if timeout 45 journalctl --vacuum-time=14d >/dev/null 2>&1; then cleaned+=("systemd_journal_older_than_14d"); else skipped+=("systemd_journal"); fi
   else
     skipped+=("journalctl_not_installed")
-  fi
-
-  # Remove only old, root-owned, single-link regular files from system temp
-  # directories, and only when fuser confirms no process currently holds them.
-  # Never recurse-delete directories, sockets, symlinks, Worker-owned files,
-  # browser profiles, proxy state, or application data.
-  local temp_root temp_age temp_file temp_removed temp_busy temp_failed
-  if command -v fuser >/dev/null 2>&1; then
-    for temp_root in /tmp /var/tmp; do
-      [[ -d "$temp_root" ]] || continue
-      if [[ "$temp_root" == "/tmp" ]]; then temp_age=7; else temp_age=30; fi
-      temp_removed=0
-      temp_busy=0
-      temp_failed=0
-      while IFS= read -r -d '' temp_file; do
-        if fuser -s "$temp_file" >/dev/null 2>&1; then
-          ((temp_busy+=1))
-          continue
-        fi
-        if rm -f -- "$temp_file"; then
-          ((temp_removed+=1))
-        else
-          ((temp_failed+=1))
-        fi
-      done < <(find "$temp_root" -xdev -type f -uid 0 -links 1 -mtime +"$temp_age" -print0 2>/dev/null)
-      (( temp_removed == 0 )) || cleaned+=("${temp_root#/}_stale_root_files_${temp_age}d:${temp_removed}")
-      (( temp_busy == 0 )) || skipped+=("${temp_root#/}_temp_files_in_use:${temp_busy}")
-      (( temp_failed == 0 )) || skipped+=("${temp_root#/}_temp_files_delete_failed:${temp_failed}")
-    done
-  else
-    skipped+=("system_temp_cleanup_requires_fuser")
   fi
 
   after="$(df -PB1 / | awk 'NR==2 {print $4}')"
@@ -263,7 +320,9 @@ remove_worker() {
   # Do not delete profile data while a Chrome process or CDP listener remains.
   pids="$(ps -u chat2api -o pid=,args= | awk -v marker="--user-data-dir=$PROFILE_DIR" 'index($0, marker) {print $1}')"
   [[ -z "$pids" ]] || { echo "Chrome still owns child profile; refusing deletion" >&2; exit 5; }
-  if ss -ltnH "sport = :${CDP_PORT}" 2>/dev/null | grep -q .; then
+  local listeners
+  listeners="$(ss -ltnH "sport = :${CDP_PORT}")" || { echo "cannot verify child CDP port" >&2; exit 5; }
+  if [[ -n "$listeners" ]]; then
     echo "child CDP port remains in use; refusing profile deletion" >&2
     exit 5
   fi
@@ -286,7 +345,7 @@ uninstall_device() {
   [[ "$server_url" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || { echo "invalid uninstall callback URL" >&2; exit 2; }
   [[ "$device_id" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || { echo "invalid uninstall device identity" >&2; exit 2; }
   [[ "$completion_token" =~ ^[A-Za-z0-9_-]{32,}$ ]] || { echo "invalid uninstall completion token" >&2; exit 2; }
-  local script="/run/chat2api-device-uninstall.sh"
+  local script="/etc/chat2api-worker/.device-uninstall.sh"
   [[ ! -e "$script" ]] || { echo "device uninstall is already scheduled" >&2; exit 3; }
   cat >"$script" <<'UNINSTALL'
 #!/usr/bin/env bash
@@ -309,10 +368,10 @@ PY
 # Run separately so the Agent can acknowledge before its own service stops.
 # Acquire every Slot lock so a helper subprocess from a previous Agent process
 # cannot recreate a Profile while the device uninstall is removing it.
-install -d -m 755 /run/lock
+install -d -o root -g root -m 700 /etc/chat2api-worker/.slot-locks
 lock_fds=()
 for slot in $(seq 1 32); do
-  exec {lock_fd}>"/run/lock/chat2api-worker-slot-${slot}.lock"
+  exec {lock_fd}>"/etc/chat2api-worker/.slot-locks/chat2api-worker-slot-${slot}.lock"
   flock -x "$lock_fd"
   lock_fds+=("$lock_fd")
   unset lock_fd
@@ -394,7 +453,7 @@ done
 rm -f -- "$receipt_dir/receipt.json"
 rmdir "$receipt_dir" 2>/dev/null || true
 printf '{"ok":true,"completed":true,"removed":["worker_services","slot_services","worker_bundle","python_venv","worker_identity","worker_registry","chrome_profiles","chrome_for_testing","worker_sudoers","worker_helpers","worker_journald_config"],"preserved":["system_packages","google_chrome_package","shared_xray_binary","chat2api_os_account","unrelated_host_data"]}\n'
-rm -f -- /run/chat2api-device-uninstall.sh
+rm -f -- /etc/chat2api-worker/.device-uninstall.sh
 UNINSTALL
   chmod 700 "$script"
   if ! systemd-run --quiet --unit=chat2api-device-uninstall --on-active=15s \
@@ -500,6 +559,7 @@ case "$ACTION" in
   remove-worker) remove_worker ;;
   uninstall-device) uninstall_device ;;
   cleanup-device) cleanup_device ;;
+  preview-cleanup|cleanup-cache-job) cleanup_device ;;
   provision) provision ;;
   initialize) initialize ;;
   restart-chrome) restart_chrome ;;

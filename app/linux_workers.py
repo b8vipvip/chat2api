@@ -183,7 +183,8 @@ class LinuxWorkerStore:
             for key in ("controller_worker_id", "device_id_v124", "worker_slot",
                         "device_authority_revision", "device_controller_revision",
                         "worker_pairing", "device_pairing_id", "controller_only",
-                        "provision_state", "worker_scoped", "shared_device_pairing"):
+                        "provision_state", "provision_stage", "provision_stage_updated_at",
+                        "provision_last_error", "worker_scoped", "shared_device_pairing"):
                 incoming.pop(key, None)
             existing = dict(worker.get("metadata") or {}) if isinstance(worker.get("metadata"), dict) else {}
             bridge = existing.get("bridge") if isinstance(existing.get("bridge"), dict) else None
