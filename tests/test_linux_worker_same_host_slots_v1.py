@@ -178,6 +178,7 @@ def test_linux_device_delete_waits_for_host_completion_receipt_before_server_rev
     assert '"completion_token": completion_token' in deletion
     assert '"pending": True' in deletion and '"deleted": False' in deletion
     assert deletion.index('"uninstall_state": "scheduled"') < deletion.index('"pending": True')
+    assert deletion.index('latest_uninstall_state == "completed"') < deletion.index('"uninstall_state": "scheduled"')
     assert "token_hash(completion_token)" in deletion
     assert "secrets.compare_digest" in receipt
     assert 'metadata.get("uninstall_state") not in {"scheduling", "scheduled", "schedule_unknown"}' in receipt
