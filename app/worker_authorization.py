@@ -227,7 +227,7 @@ class WorkerAuthorizations:
         if not device_id:
             return
         install = self.installs.get(device_id)
-        if install and (install.get("metadata") or {}).get("uninstall_state") in {"scheduling", "scheduled", "completed"}:
+        if install and (install.get("metadata") or {}).get("uninstall_state") in {"scheduling", "scheduled", "schedule_unknown", "completed"}:
             return
         if controller.get("agent_version") != self.controller_version:
             self.retry_at[controller_id] = time.monotonic() + 30
