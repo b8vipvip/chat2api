@@ -137,6 +137,46 @@ diagnostics() {
   ps -u chat2api -o pid=,etimes=,args= | grep -F -- "--user-data-dir=${PROFILE_DIR}" | tail -20 || true
 }
 
+cleanup_device() {
+  (( SLOT == 1 )) || { echo "device cleanup is controller-only" >&2; exit 2; }
+  local before after freed cleaned=() skipped=()
+  before="$(df -PB1 / | awk 'NR==2 {print $4}')"
+  [[ "$before" =~ ^[0-9]+$ ]] || { echo "cannot read root filesystem free space" >&2; exit 1; }
+
+  # APT package download cache is reproducible and contains no installed packages.
+  if command -v apt-get >/dev/null 2>&1; then
+    if timeout 90 apt-get clean >/dev/null 2>&1; then cleaned+=("apt_download_cache"); else skipped+=("apt_download_cache"); fi
+  else
+    skipped+=("apt_not_installed")
+  fi
+
+  # Vacuum only journal entries older than 14 days. Never truncate active logs.
+  if command -v journalctl >/dev/null 2>&1; then
+    if timeout 60 journalctl --vacuum-time=14d >/dev/null 2>&1; then cleaned+=("systemd_journal_older_than_14d"); else skipped+=("systemd_journal"); fi
+  else
+    skipped+=("journalctl_not_installed")
+  fi
+
+  after="$(df -PB1 / | awk 'NR==2 {print $4}')"
+  [[ "$after" =~ ^[0-9]+$ ]] || { echo "cannot verify root filesystem free space" >&2; exit 1; }
+  freed=$(( after > before ? after - before : 0 ))
+  printf '{"ok":true,"freed_bytes":%s,"cleaned":[' "$freed"
+  local first=1 item
+  for item in "${cleaned[@]}"; do
+    (( first )) || printf ','
+    printf '"%s"' "$item"
+    first=0
+  done
+  printf '],"skipped":['
+  first=1
+  for item in "${skipped[@]}"; do
+    (( first )) || printf ','
+    printf '"%s"' "$item"
+    first=0
+  done
+  printf '],"protected":["worker_profiles","chatgpt_sessions","proxy_config","xray_runtime","worker_processes","agent_controller"]}\n'
+}
+
 resource_diagnostic_paths() {
   [[ "$JOB_ID" =~ ^[a-f0-9]{32}$ ]] || { echo "invalid resource diagnostic job id" >&2; exit 2; }
   install -d -o root -g root -m 700 /run/chat2api-resource-diagnostics
@@ -225,7 +265,7 @@ resource_diagnostics_cancel() {
 }
 
 case "$ACTION" in
-  provision) provision ;;
+  cleanup-device) cleanup_device ;;\n  provision) provision ;;
   initialize) initialize ;;
   restart-chrome) restart_chrome ;;
   restart-xvfb) restart_xvfb ;;
