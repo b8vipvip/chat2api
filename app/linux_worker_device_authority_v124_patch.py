@@ -1212,7 +1212,7 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
                     if auth.codes.windows_devices.pop(key, None) is not None:
                         await auth.codes.save()
                 _persist_install_fields(
-                    installs, device_id, state="deleted", enabled=False, install_command="",
+                    installs, device_id, state="deleted", enabled=False, install_command="", code_hash="",
                     metadata={"uninstall_state": "completed", "uninstall_completed_at": _utc_iso()},
                 )
                 return {"deleted": True, "already_completed": False, "device_id": device_id,
