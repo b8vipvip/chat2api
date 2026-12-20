@@ -196,7 +196,7 @@ def test_linux_device_delete_waits_for_host_completion_receipt_before_server_rev
         'if command == "cleanup_device":', 1)[0]
     assert 'extra_args=(server_url, device_id, completion_token)' in command
     assert "device_uninstall_invalid_receipt" in command
-    assert '"/api/workers/device-uninstall/complete"' in helper
+    assert "api/workers/device-uninstall/complete" in helper
     assert "CHAT2API_UNINSTALL_TOKEN" in helper
     assert "receipt.json" in helper
     assert "uninstallPending" in ui
