@@ -413,9 +413,8 @@ Wants=network-online.target
 StartLimitIntervalSec=0
 
 [Service]
-Type=oneshot
+Type=simple
 ExecStart=/usr/local/sbin/chat2api-device-uninstall
-RemainAfterExit=no
 Restart=on-failure
 RestartSec=60
 
