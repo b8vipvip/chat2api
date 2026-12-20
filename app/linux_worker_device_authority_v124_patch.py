@@ -1077,10 +1077,12 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
                     if uninstall_state in {"scheduling", "scheduled"}:
                         raise HTTPException(409, "设备卸载已在进行中，请等待 Linux 主机回报完成")
                     completion_token = secrets.token_urlsafe(32)
+                    accepted_token_hashes = [str(value) for value in (install_meta.get("uninstall_token_hashes") or []) if value]
+                    accepted_token_hashes.append(token_hash(completion_token))
                     _persist_install_fields(
                         installs, linux_device_id,
                         metadata={"uninstall_state": "scheduling",
-                                  "uninstall_token_hash": token_hash(completion_token),
+                                  "uninstall_token_hashes": accepted_token_hashes,
                                   "uninstall_started_at": _utc_iso()},
                     )
                     try:
@@ -1092,8 +1094,7 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
                         )
                     except HTTPException:
                         _persist_install_fields(installs, linux_device_id,
-                                                metadata={"uninstall_state": "schedule_failed",
-                                                          "uninstall_token_hash": None})
+                                                metadata={"uninstall_state": "schedule_unknown"})
                         raise
                     except Exception as exc:
                         _persist_install_fields(installs, linux_device_id,
@@ -1165,13 +1166,13 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
                 if not install_record or not _is_device_install(install_record):
                     raise HTTPException(404, "Linux device uninstall record not found")
                 metadata = _install_meta(install_record)
-                expected_hash = str(metadata.get("uninstall_token_hash") or "")
+                expected_hashes = [str(value) for value in (metadata.get("uninstall_token_hashes") or []) if value]
                 actual_hash = token_hash(completion_token)
-                if not expected_hash or not secrets.compare_digest(expected_hash, actual_hash):
+                if not any(secrets.compare_digest(expected_hash, actual_hash) for expected_hash in expected_hashes):
                     raise HTTPException(403, "Invalid Linux device uninstall receipt")
                 if metadata.get("uninstall_state") == "completed":
                     return {"deleted": True, "already_completed": True, "device_id": device_id}
-                if metadata.get("uninstall_state") != "scheduled":
+                if metadata.get("uninstall_state") not in {"scheduled", "schedule_unknown"}:
                     raise HTTPException(409, "Linux device uninstall was not scheduled")
                 plan = await unified_delete_plan(key)
                 if str(plan.get("install_id") or "") != device_id:
