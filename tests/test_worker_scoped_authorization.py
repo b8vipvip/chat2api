@@ -112,6 +112,16 @@ def scenario():
                 assert bridge["bound"] and bridge["worker_id"] == worker["worker_id"]
                 code = app.state.pairings.get((l1 if slot == 1 else l2)["pairing_id"])
                 assert code.bound_client_id == bridge["client_id"]
+            # Recreate a lost offline registry row only with this slot's ticket.
+            original_secret = secret(l2)
+            lost_id = bridge["client_id"]
+            state = app.state
+            state.registry.clients.pop(lost_id)
+            ticket = call("workers/extension-binding-ticket", {}, headers=headers)
+            restored = call("extensions/worker-bind", {"ticket": ticket["ticket"],
+                            "device_id": "linux-profile-2", "client_id": lost_id, "client_token": bridge["token"]})
+            assert restored["client_id"] != lost_id and code.bound_client_id == restored["client_id"]
+            assert secret(l2) == original_secret
             # Adding to a running controller uses its socket, no new install.
             l3 = add(linux, "3")
             cmd = ws.receive_json()
@@ -133,6 +143,39 @@ def scenario():
         remove(win)
         assert not call("admin/extensions")["pairing_codes"]
         assert not call("admin/extensions")["windows_devices"]
+
+        # Simulate an already installed v127 device with a v130 heartbeat, an
+        # existing primary secret and an unpaired child sharing the old ID.
+        legacy = create("Linux")
+        primary = enroll(legacy)
+        state = app.state
+        install = state.linux_worker_installs.data["installs"][legacy["device_id"]]
+        old = call("admin/pairing-codes", {"name": "legacy"})
+        pid = old["pairing"]["pairing_id"]
+        registered = call("extensions/register", {"device_id": "old-profile-id"},
+                          headers={"x-pairing-code": old["code"]})
+        store = state.linux_workers
+        host = store.data["workers"][primary["worker_id"]]
+        host["metadata"].update(controller_only=False, device_pairing_id=pid)
+        store.bind_extension(primary["worker_id"], registered["client_id"], "old-profile-id")
+        install["metadata"].update(worker_scoped=False, pairing_id=pid)
+        from app.linux_worker_device_authority_v124_patch import _create_controller_child
+        previous_child = _create_controller_child(store, device=legacy, primary=host, slot=2)
+        child_meta = store.data["workers"][previous_child["worker_id"]]["metadata"]
+        child_meta.update(device_controller_revision=130, shared_device_pairing=True, device_pairing_id=pid,
+                          provision_state="provisioning_unknown")
+        migrated = call("admin/linux-devices")["data"][0]
+        assert migrated["worker_count"] == 2
+        assert migrated["workers"][0]["extension_client_id"] == registered["client_id"]
+        assert secret(old["pairing"]) == old["code"]
+        second_pid = migrated["workers"][1]["metadata"]["worker_pairing"]["pairing_id"]
+        assert second_pid != pid
+        retry = call("admin/linux-devices/" + legacy["device_id"] + "/workers", {})
+        assert retry["reused"] and retry["worker_id"] == previous_child["worker_id"]
+        assert retry["worker"]["pairing_id"] == second_pid
+        assert len(call("admin/extensions")["pairing_codes"]) == 2
+        assert not call("admin/linux-legacy-records")["workers"]
+        assert len(remove(legacy)["pairing_ids"]) == 2
 
 
 if __name__ == "__main__":

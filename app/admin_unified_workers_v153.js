@@ -425,7 +425,7 @@
       clients.some(c=>text(c.metadata?.linux_worker_id))?"Worker 关联缺失":"未绑定 Linux Worker";
     const uninstalled=group.linux&&!group.linux.controller_id&&!workers.length&&["pending","failed"].includes(group.linux.install_state);
     const status=uninstalled?"未安装":live?"在线":disabled?"停用":
-      group.linux?({"pending":"待安装","installing":"安装中","enrolling":"注册中","failed":"安装失败"}[group.linux.install_state]||"离线"):
+      group.linux?({"pending":group.linux.controller_id?"离线":"未安装","installing":"安装中","enrolling":"注册中","failed":"安装失败"}[group.linux.install_state]||"离线"):
       orphanLinuxBridge?"Bridge未关联":clients.length||paired?"离线":group.windows?"未连接":"待绑定";
     const tone=live?"good":disabled?"bad":status==="离线"?"bad":"warn";
     const count=group.linux?group.linux.worker_count??workers.filter(w=>!w.revoked_at).length:
@@ -550,6 +550,11 @@
     if(ext?.online===true && ext.connection_enabled!==false){
       return onlineRuntimeState(ext);
     }
+    if(!worker.extension_client_id&&worker.metadata?.worker_scoped){
+      if(worker.metadata.provision_state==="provisioning_unknown")return workerState("等待 Agent 重试","warn");
+      if(worker.metadata.provision_state==="provisioning")return workerState("等待 Agent 创建","warn");
+      return workerState("等待 Agent 绑定","warn");
+    }
     const seen=Date.parse(worker.last_seen_at||"");
     if(Number.isFinite(seen)&&Date.now()-seen>45000)return workerState("离线","bad");
     const raw=text(worker.status).toLowerCase();
@@ -625,7 +630,9 @@
       const t=row.cells;if(t.length<8)continue;
       const worker=workerById.get(text(row.dataset.linuxWorkerId));
       const ext=clientsById.get(text(worker?.extension_client_id));
-      rows.push('<tr data-unified-worker-id="'+esc(text(worker?.extension_client_id)||"")+'"><td><code>'+esc(text(worker?.extension_client_id)||"—（扩展未绑定）")+'</code>'+
+      const displayId=worker?.metadata?.worker_scoped&&!text(worker.extension_client_id)?
+        esc("Worker "+worker.worker_slot):esc(text(worker?.extension_client_id)||"—（扩展未绑定）");
+      rows.push('<tr data-unified-worker-id="'+esc(text(worker?.extension_client_id)||"")+'"><td><code>'+displayId+'</code>'+
         '</td><td>'+t[5].innerHTML+'</td><td>Linux</td><td>'+workerVersion(ext,worker)+'</td><td>'+t[1].innerHTML+
         '</td><td>'+linuxWorkerState(worker,ext)+'</td><td>'+t[3].innerHTML+'</td><td>'+t[4].innerHTML+
         '</td><td>'+t[6].innerHTML+'</td><td>'+'<div class="v160-actions">'+copyButton(worker?.metadata?.worker_pairing?.pairing_id||codesByClient.get(text(worker?.extension_client_id))?.pairing_id)+t[7].innerHTML+'</div>'+'</td></tr>');

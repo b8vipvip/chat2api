@@ -82,6 +82,12 @@ class WorkerAuthorizations:
             name = await self.windows_name(key)
         slots = self.assignments(key)
         previous = next((c for c in slots.values() if request_id and c.request_id == request_id), None)
+        if linux and not request_id:
+            # The pre-upgrade console did not send an idempotency key.
+            # Reconcile its uncertain command instead of creating a second slot.
+            previous = next((slots.get(slot) for slot, worker in self.by_slot(device_id).items()
+                             if (worker.get("metadata") or {}).get("provision_state")
+                             in {"provisioning", "provisioning_unknown"}), None)
         if previous:
             row = previous.public()
         else:
@@ -102,10 +108,22 @@ class WorkerAuthorizations:
 
     def by_slot(self, device_id: str) -> dict[int, dict]:
         rows = {}
+        controller_id = (self.installs.get(device_id) or {}).get("worker_id")
+        if not controller_id:
+            return rows
         for worker in self.store.data["workers"].values():
             meta = worker.get("metadata") or {}
-            if meta.get("device_id_v124") == device_id and not worker.get("revoked_at"):
-                rows[int(meta.get("worker_slot") or 1)] = worker
+            if meta.get("device_id_v124") != device_id or worker.get("revoked_at"):
+                continue
+            if worker["worker_id"] == controller_id:
+                rows[1] = worker
+            elif meta.get("controller_worker_id") == controller_id:
+                try:
+                    slot = int(meta.get("worker_slot") or 0)
+                except (ValueError, TypeError):
+                    continue
+                if 2 <= slot <= 32:
+                    rows[slot] = worker
         return rows
 
     async def sync(self, install: dict) -> None:
@@ -124,9 +142,13 @@ class WorkerAuthorizations:
         for slot, worker in rows.items():
             if slot in slots or (slot == 1 and meta.get("worker_scoped")):
                 continue
-            # Only slot 1 owns the pre-upgrade device code. Never take it from
-            # a different registered Bridge or rotate an existing secret.
-            old = self.codes.get(meta.get("pairing_id")) if slot == 1 else None
+            # Preserve each exact binding. A shared reference on a legacy child
+            # cannot claim its parent's code just because the names match.
+            client_id = worker.get("extension_client_id")
+            old = next((c for c in self.codes.items.values()
+                        if client_id and c.bound_client_id == client_id and not c.device_key), None)
+            if not old and slot == 1:
+                old = self.codes.get(meta.get("pairing_id"))
             if old and not old.device_key and (not old.bound_client_id or
                                                old.bound_client_id == worker.get("extension_client_id")):
                 async with self.codes.lock:
@@ -152,7 +174,9 @@ class WorkerAuthorizations:
                     "worker_pairing": {"pairing_id": code.pairing_id, "prefix": code.prefix,
                                        "name": name, "status": "pending"},
                 })
-            if worker.get("extension_client_id") and code.enabled and not code.bound_client_id:
+            if (worker.get("extension_client_id") and code.enabled
+                    and (not code.bound_client_id or current.get("status") != "bound")
+                    and worker.get("enabled") is not False):
                 await self.app.state.reconcile_worker_authorization(wid)
 
     async def prepare(self, controller_id: str) -> None:
@@ -201,12 +225,12 @@ class WorkerAuthorizations:
         for slot, child in sorted(self.by_slot(device_id).items()):
             meta = child["metadata"]
             if (meta.get("controller_worker_id") != controller_id or child.get("revoked_at")
-                    or child.get("enabled") is False or not meta.get("worker_scoped")
+                    or not meta.get("worker_scoped")
                     or meta.get("provision_state") not in {"provisioning", "provisioning_unknown"}):
                 continue
             child_id = child["worker_id"]
             code = self.codes.get((meta.get("worker_pairing") or {}).get("pairing_id"))
-            if not code or not code.enabled:
+            if not code or not code.enabled or child.get("enabled") is False:
                 self.retry_at[controller_id] = time.monotonic() + 60
                 continue
             if child_id not in self.store.data["workers"]:

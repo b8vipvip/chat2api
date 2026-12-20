@@ -165,3 +165,9 @@ assert.match(model.deviceMarkup(windows),/Windows<\/td><td>2<\/td>/);
 assert.match(model.waitingWorker(windows,windows.codes[0]),/data-copy-authorization="first">复制授权码/);
 assert.doesNotMatch(model.deviceMarkup(windows),/复制/);
 assert.equal(model.choiceMarkup(windows,"copy"),"");
+
+const [linked]=model.aggregate([{...waiting,controller_id:"wrk_enrolled"}],{});
+assert.doesNotMatch(model.deviceMarkup(linked),/复制命令|待安装|未安装/);
+assert.match(model.deviceMarkup(linked),/离线/);
+assert.match(model.linuxWorkerState({metadata:{worker_scoped:true,provision_state:"provisioning_unknown"}}),/等待 Agent 重试/);
+assert.match(model.linuxWorkerState({metadata:{worker_scoped:true,provision_state:"provisioned"}}),/等待 Agent 绑定/);

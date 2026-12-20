@@ -302,6 +302,16 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
         }
         safe_metadata = {key: value for key, value in safe_metadata.items() if value not in {"", None}}
 
+        if (code and code.bound_client_id and code.bound_client_id not in registry.clients
+                and client_id in ("", code.bound_client_id)
+                and worker.get("extension_client_id") in ("", None, code.bound_client_id)):
+            # A one-use ticket for this exact slot can recover a missing registry
+            # row. Never bypass authentication for any existing client.
+            async with app.state.pairings.lock:
+                code.bound_client_id = code.bound_device_id = None
+                await app.state.pairings.save()
+            client_id = ""
+
         if client_id:
             if not await registry.authenticate(client_id, client_token):
                 raise HTTPException(401, "Invalid extension credentials")

@@ -273,6 +273,13 @@ def install_v17_patch(app: FastAPI) -> FastAPI:
                             pairing_id=pairing.pairing_id,
                         )
                     else:
+                        if pairing.device_key and pairing.bound_client_id:
+                            # authorize() already verified the same Chrome profile.
+                            # Recover a lost registry entry without leaving an orphan.
+                            async with pairings.lock:
+                                if pairing.bound_client_id not in registry.clients:
+                                    pairing.bound_client_id = None
+                                    await pairings.save()
                         client_id, token = await registry.register(
                             str(body.get("name") or "Chrome"),
                             str(body.get("browser_name") or "Chrome"),
