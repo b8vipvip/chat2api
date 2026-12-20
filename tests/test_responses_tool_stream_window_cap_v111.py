@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from app.runtime_contract import CHROME_BRIDGE_BUNDLE_VERSION
 from app.responses_tool_stream_v111_patch import (
     PATCH_REVISION,
     _canonical_done_item,
@@ -293,7 +294,7 @@ def test_terminal_event_can_reuse_same_worker_route_before_async_route_cleanup()
 
 def test_worker_extension_bundle_identity_remains_current_release() -> None:
     manifest = json.loads((ROOT / "chrome_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "0.22.391"
+    assert manifest["version"] == CHROME_BRIDGE_BUNDLE_VERSION
 
 
 def test_background_entry_retires_routed_window_cap_under_v30_authority() -> None:
