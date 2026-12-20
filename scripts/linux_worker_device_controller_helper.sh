@@ -4,6 +4,9 @@ set -euo pipefail
 ACTION="${1:-}"
 SLOT="${2:-}"
 JOB_ID="${3:-}"
+SERVER_URL="${4:-}"
+DEVICE_ID="${5:-}"
+COMPLETION_TOKEN="${6:-}"
 ENV_FILE="/etc/default/chat2api-worker-controller"
 [[ -r "$ENV_FILE" ]] || { echo "controller environment missing" >&2; exit 1; }
 # shellcheck disable=SC1090
@@ -248,6 +251,10 @@ remove_worker() {
 
 uninstall_device() {
   (( SLOT == 1 )) || { echo "device uninstall is controller-only" >&2; exit 2; }
+  local server_url="$SERVER_URL" device_id="$DEVICE_ID" completion_token="$COMPLETION_TOKEN"
+  [[ "$server_url" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || { echo "invalid uninstall callback URL" >&2; exit 2; }
+  [[ "$device_id" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || { echo "invalid uninstall device identity" >&2; exit 2; }
+  [[ "$completion_token" =~ ^[A-Za-z0-9_-]{32,}$ ]] || { echo "invalid uninstall completion token" >&2; exit 2; }
   local script="/run/chat2api-device-uninstall.sh"
   [[ ! -e "$script" ]] || { echo "device uninstall is already scheduled" >&2; exit 3; }
   cat >"$script" <<'UNINSTALL'
@@ -319,11 +326,41 @@ systemctl reset-failed >/dev/null 2>&1 || true
 for path in /opt/chat2api-worker /opt/chat2api-worker-venv /etc/chat2api-worker /var/lib/chat2api-worker /usr/local/sbin/chat2api-device-controller; do
   [[ ! -e "$path" ]] || { echo "Worker uninstall left files: $path" >&2; exit 6; }
 done
-printf '{"ok":true,"scheduled":true,"removed":["worker_services","slot_services","worker_bundle","python_venv","worker_identity","worker_registry","chrome_profiles","chrome_for_testing","worker_sudoers","worker_helpers","worker_journald_config"],"preserved":["system_packages","google_chrome_package","shared_xray_binary","chat2api_os_account","unrelated_host_data"]}\n'
+
+# Keep a root-only retry receipt if the control plane is temporarily unreachable.
+receipt_dir="/var/lib/chat2api-device-uninstall"
+install -d -o root -g root -m 700 "$receipt_dir"
+python3 - "$receipt_dir/receipt.json" "$CHAT2API_UNINSTALL_SERVER_URL" "$CHAT2API_UNINSTALL_DEVICE_ID" "$CHAT2API_UNINSTALL_TOKEN" <<'PY'
+import json, os, sys
+path, server, device, token = sys.argv[1:]
+tmp = path + ".tmp"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as stream:
+    json.dump({"server_url": server, "device_id": device, "completion_token": token}, stream)
+os.replace(tmp, path)
+PY
+payload="$(python3 - "$CHAT2API_UNINSTALL_DEVICE_ID" "$CHAT2API_UNINSTALL_TOKEN" <<'PY'
+import json, sys
+print(json.dumps({"device_id": sys.argv[1], "completion_token": sys.argv[2]}))
+PY
+)"
+if ! curl -fsS --connect-timeout 8 --max-time 20 --retry 5 --retry-all-errors --retry-delay 5 \
+  -H 'Content-Type: application/json' --data-binary "$payload" \
+  "$CHAT2API_UNINSTALL_SERVER_URL/api/workers/device-uninstall/complete" >/dev/null; then
+  echo "host uninstall completed but control-plane receipt is pending; protected receipt: $receipt_dir/receipt.json" >&2
+  exit 8
+fi
+rm -f -- "$receipt_dir/receipt.json"
+rmdir "$receipt_dir" 2>/dev/null || true
+printf '{"ok":true,"completed":true,"removed":["worker_services","slot_services","worker_bundle","python_venv","worker_identity","worker_registry","chrome_profiles","chrome_for_testing","worker_sudoers","worker_helpers","worker_journald_config"],"preserved":["system_packages","google_chrome_package","shared_xray_binary","chat2api_os_account","unrelated_host_data"]}\n'
 rm -f -- /run/chat2api-device-uninstall.sh
 UNINSTALL
   chmod 700 "$script"
-  if ! systemd-run --quiet --unit=chat2api-device-uninstall --on-active=15s /bin/bash "$script"; then
+  if ! systemd-run --quiet --unit=chat2api-device-uninstall --on-active=15s \
+    --setenv="CHAT2API_UNINSTALL_SERVER_URL=$server_url" \
+    --setenv="CHAT2API_UNINSTALL_DEVICE_ID=$device_id" \
+    --setenv="CHAT2API_UNINSTALL_TOKEN=$completion_token" \
+    /bin/bash "$script"; then
     rm -f -- "$script"
     echo "could not schedule delayed device uninstall" >&2
     exit 4
