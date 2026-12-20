@@ -464,6 +464,24 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
             return {"ok": False, "error": "worker_registry_commit_failed"}
         provision_event("completed", elapsed_ms=int((time.monotonic()-started)*1000))
         return {"ok": True, "worker_id": worker_id, "worker_slot": child_slot, "profile": _slot_layout(child_slot)["profile"]}
+    if command == "cleanup_device":
+        if not primary:
+            return {"ok": False, "error": "device_cleanup_via_primary_only"}
+        # Device cleanup is intentionally host-level and does not touch any
+        # Worker profile, browser process, proxy config, or running service.
+        try:
+            result = _run_helper("cleanup-device", 1, timeout=180)
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "device_cleanup_timeout"}
+        if result.returncode != 0:
+            return {"ok": False, "error": "device_cleanup_failed",
+                    "detail": (result.stderr or result.stdout or "")[-600:]}
+        try:
+            payload = json.loads((result.stdout or "").strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"ok": False, "error": "device_cleanup_invalid_result",
+                    "detail": (result.stdout or "")[-400:]}
+        return payload if isinstance(payload, dict) else {"ok": False, "error": "device_cleanup_invalid_result"}
     if command == "test_proxy":
         return legacy.base._proxy_test()
     if command == "apply_proxy_config":
