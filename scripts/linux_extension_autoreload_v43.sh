@@ -22,7 +22,7 @@ repair_base_script() {
   command -v tar >/dev/null 2>&1 || return 1
   command -v sha256sum >/dev/null 2>&1 || return 1
   local meta bundle tmp expected
-  meta="$(mktemp)"; bundle="$(mktemp)"; tmp="$(mktemp -d)"
+  meta="$(mktemp -t chat2api-worker-manifest.XXXXXXXXXX)"; bundle="$(mktemp -t chat2api-worker-bundle.XXXXXXXXXX)"; tmp="$(mktemp -d)"
   cleanup_repair() { rm -f "$meta" "$bundle"; rm -rf "$tmp"; }
   if ! curl -fsS --connect-timeout 5 --max-time 15 -o "$meta" "${SERVER_URL%/}/bootstrap/linux-worker-bundle.json"; then cleanup_repair; return 1; fi
   expected="$(python3 - "$meta" <<'PY'

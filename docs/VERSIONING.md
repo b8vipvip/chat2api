@@ -1,5 +1,16 @@
 # chat2api 版本契约
 
+## v0.22.396
+
+- 服务端、Chrome Bridge、Worker Bundle 和 manifest 同步至 `0.22.396`。Linux 总控 Agent 目标版本为 `0.3.16`，需在设备列表执行更新，新版清理预检与卸载恢复依赖该版本。
+- 清理前按设备预估 APT 下载缓存和过期的 Worker 下载文件。估算不包括旧归档日志。使用一次性确认，超时后须重新预检。只处理指定下载文件，最多 128 个、合计 256 MiB，跳过使用中的文件、链接和不明来源的文件。
+- 整机卸载会停止该设备的 Worker、Chrome、Xvfb 和专用 Xray 服务，删除专属配置和登录数据。清理完成后如回执中断，重启只重发回执。收到服务端对相同设备的确认后才移除恢复任务。
+- 升级前备份需要保留的配置和登录数据。不要用删除设备来测试普通清理。若需回退，先核实没有进行中的卸载任务，再通过宿主机更新器回到上一已验证版本。版本回退无法恢复已删除的主机数据。
+
+## v0.22.395
+
+- 统一管理页展示 Linux 设备清理、授权执行阶段、错误和卸载进度。Agent `0.3.15` 使用可写的专属锁目录，并在回收旧槽位前核对原身份。新 Worker 已接管时拒绝迟到的旧清理命令。
+
 ## v0.22.383
 
 - 修复最终 Broker FIFO 覆盖 Free 账号并发策略的问题：Free 账号保持 5 个物理预热窗口，但同时只允许 1 个生成请求；付费账号继续使用配置的并发上限。
@@ -52,9 +63,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.383`
-- Chrome Bridge：`0.22.383`
-- Chrome Bundle / manifest：`0.22.383`
+- Server runtime / console：`0.22.396`
+- Chrome Bridge：`0.22.396`
+- Chrome Bundle / manifest：`0.22.396`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 

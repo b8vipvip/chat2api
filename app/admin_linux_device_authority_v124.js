@@ -2,6 +2,7 @@
   const KEY = "__CHAT2API_LINUX_DEVICE_AUTHORITY_V124__";
   if (globalThis[KEY]) return;
   const state = {revision:124, devices:[], extensions:[], pairings:[], proxies:[], health:new Map(), login:{workerId:"",ticket:"",sourceWidth:1920,sourceHeight:1080,timer:0,closing:false,screenshot:null}, selectedProxyWorker:"", selectedDevice:"", standbyTruth:new Map(), verifiedStandby:new Map()};
+  state.cleaning=new Set();
   globalThis[KEY] = state;
 
   const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
@@ -235,7 +236,28 @@
         const concurrency=Math.max(1,Math.min(32,Number(ext.max_concurrency||capacity.limit_units||1)));
         // Single server-owned maximum concurrency, never a separate window count.
         const limits=ext.client_id?`<div data-v121-worker-limits="${esc(ext.client_id)}" style="display:inline-flex;gap:6px;align-items:center;white-space:nowrap;min-width:78px"><strong data-v121-limit-summary>${concurrency}</strong><button type="button" class="action" data-v121-edit-limits title="编辑最大并发请求数">✎</button></div>`:"-";
-                rows.push(`<tr data-linux-worker-id="${esc(id)}"><td><code title="公开扩展身份；内部 Controller ID 仅用于服务端路由">${esc(publicId)}</code><div class="v124-muted">Worker ${slot}</div></td><td>${esc(accountLabel)}</td><td><span class="v124-pill v124-worker-status ${mismatch?"bad":tone}">${esc(mismatch?"Bridge 绑定冲突":status==="运行正常"&&(ext.busy===true||Number(running)>0)?"忙碌":status)}</span>${String(w.metadata?.provision_state||"")==="provisioning_unknown"?`<div class="v124-muted" title="${esc(w.metadata?.provision_last_error||"")}">创建结果待核对</div>`:""}</td><td>${esc(running)} / ${reserve}</td><td>${limits}</td><td>${esc(d.device_name)}<div class="v124-muted">Slot ${slot}</div></td><td>${esc(chatgpt(w,ext))}</td><td><div class="v124-actions"><button class="action" data-worker-login-edit="${esc(id)}" ${deviceUninstallPending?"disabled title=设备正在卸载":""}>登录</button><button class="action" data-worker-action="initialize" data-worker="${esc(id)}" ${deviceUninstallPending?"disabled title=设备正在卸载":""}>初始化</button><button class="action" data-login-worker="${esc(id)}" data-name="${esc(d.device_name)} · Worker ${slot}" ${deviceUninstallPending?"disabled title=设备正在卸载":""}>远程</button><button class="action" ${deviceUninstallPending?"disabled title=设备正在卸载":""} data-diagnostics="${esc(id)}">诊断日志</button><button class="action ${w.enabled===false?"good":"danger"}" data-linux-worker-enable="${esc(id)}" data-enabled="${w.enabled===false?"1":"0"}" ${deviceUninstallPending?"disabled title=设备正在卸载":""}>${w.enabled===false?"启用":"禁用"}</button><button class="action danger" data-linux-worker-delete="${esc(id)}" data-worker-slot="${slot}" ${deviceUninstallPending?"disabled title=设备正在卸载":""}>删除</button></div></td></tr>`);
+                const provisionState=String(w.metadata?.provision_state||"");
+        const provisionStage=String(w.metadata?.provision_stage||"");
+        const provisionError=String(w.metadata?.provision_last_error||"");
+        const provisionLabels={
+          provisioning:"等待主控 Agent 执行",
+          provisioning_unknown:"执行结果待核对 · 自动重试",
+          creating_host_runtime:"正在创建主机运行环境",
+          reconciling_orphan_slot:"正在安全清理旧 Worker Slot",
+          retrying_host_provision:"旧 Slot 已清理 · 正在重新创建",
+          waiting_extension_binding:"主机环境已创建 · 等待 Extension 授权绑定",
+          agent_update_required:"主控 Agent 版本需要更新",
+          retry_wait:"执行失败 · 等待自动重试",
+          deprovisioning:"正在停止服务并清理 Profile",
+        };
+        const provisionNote=provisionStage==="waiting_extension_binding"&&w.extension_client_id
+          ? (w.last_seen_at?"Extension 已绑定 · 心跳已确认":"Extension 已绑定 · 等待首次心跳")
+          : provisionLabels[provisionStage] ||
+            (provisionState==="provisioning_unknown"?"执行结果待核对 · 自动重试":
+             provisionState==="provisioning"?"等待主控 Agent 执行":
+             provisionState==="provisioned"&&!w.extension_client_id?"主机已就绪 · 等待 Extension 绑定":"");
+        const provisionDetail=provisionError?(" · "+provisionError):"";
+        rows.push(`<tr data-linux-worker-id="${esc(id)}"><td><code title="公开扩展身份；内部 Controller ID 仅用于服务端路由">${esc(publicId)}</code><div class="v124-muted">Worker ${slot}</div></td><td>${esc(accountLabel)}</td><td><span class="v124-pill v124-worker-status ${mismatch?"bad":tone}">${esc(mismatch?"Bridge 绑定冲突":status==="运行正常"&&(ext.busy===true||Number(running)>0)?"忙碌":status)}</span>${provisionNote?`<div class="v124-muted" title="${esc(provisionError)}">${esc(provisionNote+provisionDetail)}</div>`:""}</td><td>${esc(running)} / ${reserve}</td><td>${limits}</td><td>${esc(d.device_name)}<div class="v124-muted">Slot ${slot}</div></td><td>${esc(chatgpt(w,ext))}</td><td><div class="v124-actions"><button class="action" data-worker-login-edit="${esc(id)}" ${deviceUninstallPending?"disabled title=设备正在卸载":""}>登录</button><button class="action" data-worker-action="initialize" data-worker="${esc(id)}" ${deviceUninstallPending?"disabled title=设备正在卸载":""}>初始化</button><button class="action" data-login-worker="${esc(id)}" data-name="${esc(d.device_name)} · Worker ${slot}" ${deviceUninstallPending?"disabled title=设备正在卸载":""}>远程</button><button class="action" ${deviceUninstallPending?"disabled title=设备正在卸载":""} data-diagnostics="${esc(id)}">诊断日志</button><button class="action ${w.enabled===false?"good":"danger"}" data-linux-worker-enable="${esc(id)}" data-enabled="${w.enabled===false?"1":"0"}" ${deviceUninstallPending?"disabled title=设备正在卸载":""}>${w.enabled===false?"启用":"禁用"}</button><button class="action danger" data-linux-worker-delete="${esc(id)}" data-worker-slot="${slot}" ${deviceUninstallPending?"disabled title=设备正在卸载":""}>删除</button></div></td></tr>`);
       }
     }
     body.innerHTML=rows.join("")||'<tr><td colspan="8" class="v124-muted">暂无 Linux Worker。请先在设备列表新增设备。</td></tr>';
@@ -337,17 +359,30 @@
         const deviceId=String(t.dataset.deviceCleanup||"");
         const device=state.devices.find(x=>String(x.device_id)===deviceId);
         if(!device)throw new Error("Linux 设备不存在，请刷新后重试");
+        if(state.cleaning.has(deviceId))return;
+        if(["scheduling","scheduled","schedule_unknown"].includes(device.uninstall_state))throw new Error("设备正在卸载，不能执行清理");
         if(!device.controller_online)throw new Error("设备总控 Agent 当前离线，不能执行清理");
         const active=(device.workers||[]).filter(w=>Number(w.worker_slot||1)>1&&w.enabled!==false);
-        const message="将执行安全的主机级垃圾清理（APT 下载缓存、14 天以前的 systemd journal）。不会停止或重启 Worker、Chrome、Xray、Agent，也不会触碰任何 Chrome Profile、Cookie、代理配置和授权信息。\n\n设备："+(device.device_name||deviceId)+"\n启用中的子 Worker："+active.length+"\n\n是否继续？";
-        if(!confirm(message))return;
-        t.disabled=true;const original=t.textContent;t.textContent="清理中…";
+        state.cleaning.add(deviceId);
+        t.disabled=true;const original=t.textContent;t.textContent="预检中…";
         try{
-          const result=await api("/api/admin/linux-devices/"+encodeURIComponent(deviceId)+"/cleanup",{method:"POST",body:{}});
+          const {preview,confirmation}=await api("/api/admin/linux-devices/"+encodeURIComponent(deviceId)+"/cleanup-preview",{method:"POST",body:{}});
+          if(!confirmation||!preview?.preview||!Number.isSafeInteger(preview.estimated_bytes))throw new Error("清理预检失败，请更新设备 Agent");
+          const message="设备："+(device.device_name||deviceId)+"，启用中的子 Worker："+active.length+
+            "\n预计可回收 "+Number(preview.estimated_bytes).toLocaleString()+" 字节，包含 APT 下载缓存和 "+Number(preview.temp_files||0)+" 个过期 Worker 下载文件。"+
+            (preview.limited?"已达到扫描上限，估算仅包含已扫描部分。":"")+
+            "\n同时清理超过 14 天的归档日志，日志空间未计入估算。保留所有浏览器登录数据、代理和运行中的服务。\n确认清理？";
+          if(!confirm(message))return;
+          t.textContent="清理中…";
+          const result=await api("/api/admin/linux-devices/"+encodeURIComponent(deviceId)+"/cleanup",{method:"POST",body:{confirmation}});
           const info=result.cleanup||{};
           alert("设备安全清理完成。\n释放空间："+Number(info.freed_bytes||0).toLocaleString()+" bytes\n清理项："+(info.cleaned||[]).join("、")+"\n跳过项："+(info.skipped||[]).join("、"));
           await refreshAll(true);
-        }finally{t.disabled=false;t.textContent=original;}
+        }finally{
+          state.cleaning.delete(deviceId);
+          t.disabled=false;t.textContent=original;
+          document.dispatchEvent(new Event("chat2api:linux-devices-loaded"));
+        }
         return;
       }
       if(t.dataset.deviceUpgrade){const d=state.devices.find(x=>x.device_id===t.dataset.deviceUpgrade);const worker=primary(d)||(d?.controller_id?{worker_id:d.controller_id}:null);if(!worker)throw new Error("请先安装 Linux 设备");if(!confirm("将更新此设备的总控 Agent，可能暂时中断所有 Worker。继续？"))return;const r=await api(`/api/admin/linux-workers/${encodeURIComponent(worker.worker_id)}/upgrade`,{method:"POST",body:{}});if(r.accepted===false)throw new Error(r.message||"设备更新请求未被接受，请检查 Worker 在线状态");await refreshAll(true);return;}

@@ -77,11 +77,22 @@ def test_linux_device_cleanup_is_controller_only_and_never_touches_worker_state(
     authority = (ROOT / "app" / "linux_worker_device_authority_v124_patch.py").read_text(encoding="utf-8")
     ui = (ROOT / "app" / "admin_linux_device_authority_v124.js").read_text(encoding="utf-8")
 
-    assert 'if command == "cleanup_device"' in controller
-    assert 'if not primary:' in controller.split('if command == "cleanup_device":', 1)[1].split('if command == "test_proxy":', 1)[0]
+    assert 'if command in {"cleanup_device", "preview_device_cleanup"}' in controller
+    assert 'if not primary:' in controller.split('if command in {"cleanup_device", "preview_device_cleanup"}:', 1)[1].split('if command == "test_proxy":', 1)[0]
     cleanup = helper.split("cleanup_device() {", 1)[1].split("\nremove_worker() {", 1)[0]
     assert 'apt-get clean' in cleanup
     assert 'journalctl --vacuum-time=14d' in cleanup
+    assert 'command -v fuser' in cleanup
+    assert '("/tmp", 7), ("/var/tmp", 30)' in cleanup
+    assert 'info.st_uid != 0 or info.st_nlink != 1' in cleanup
+    assert 'check.returncode != 1 or check.stderr' in cleanup
+    assert 'os.unlink(entry.name, dir_fd=fd)' in cleanup
+    assert 'os.O_NOFOLLOW' in cleanup and 'stat.S_ISREG' in cleanup
+    assert 'RuntimeMaxSec=165s' in cleanup and 'ProtectSystem=strict' in cleanup
+    assert 'candidates >= 128' in cleanup and '256 * 1024 * 1024' in cleanup
+    assert 'cleanup-preview' in ui and 'body:{confirmation}' in ui
+    assert 'cleanup_previews.pop(device_id, None)' in authority
+    assert 'system_temp_cleanup_requires_fuser' in cleanup
     for forbidden in ("systemctl restart", "rm -rf", "PROFILE_DIR", "xray.json", "worker.json"):
         assert forbidden not in cleanup
     assert 'cleanup-device) cleanup_device ;;' in helper
@@ -112,9 +123,9 @@ def test_linux_worker_delete_requires_verified_host_slot_removal():
     assert 'store._save()' in delete_route
     assert delete_route.index('result.get("ok") is not True') < delete_route.index('store.data.get("workers", {}).pop(worker_id, None)')
     assert delete_route.index('login_sessions.revoke(worker_id)') > delete_route.index('result.get("ok") is not True')
-    assert 'if not primary:' in controller.split('if command == "remove_worker_slot":', 1)[1].split('if command == "cleanup_device":', 1)[0]
+    assert 'if not primary:' in controller.split('if command == "remove_worker_slot":', 1)[1].split('if command in {"cleanup_device", "preview_device_cleanup"}:', 1)[0]
     assert '_run_helper("remove-worker", child_slot' in controller
-    removal = controller.split('if command == "remove_worker_slot":', 1)[1].split('if command == "cleanup_device":', 1)[0]
+    removal = controller.split('if command == "remove_worker_slot":', 1)[1].split('if command in {"cleanup_device", "preview_device_cleanup"}:', 1)[0]
     assert 'worker_registry_missing_host_artifacts_present' in removal
 
     removal = helper.split('remove_worker() {', 1)[1].split('resource_diagnostic_paths() {', 1)[0]
@@ -135,7 +146,7 @@ def test_linux_device_uninstall_is_scheduled_by_primary_and_scoped_to_chat2api()
     authority = (ROOT / "app" / "linux_worker_device_authority_v124_patch.py").read_text(encoding="utf-8")
     ui = (ROOT / "app" / "admin_linux_device_authority_v124.js").read_text(encoding="utf-8")
 
-    command = controller.split('if command == "uninstall_device":', 1)[1].split('if command == "cleanup_device":', 1)[0]
+    command = controller.split('if command == "uninstall_device":', 1)[1].split('if command in {"cleanup_device", "preview_device_cleanup"}:', 1)[0]
     assert 'if not primary:' in command
     assert '_run_helper("uninstall-device", 1' in command
     uninstall = helper[helper.index("uninstall_device() {"):helper.index("resource_diagnostic_paths() {")]
@@ -148,7 +159,10 @@ def test_linux_device_uninstall_is_scheduled_by_primary_and_scoped_to_chat2api()
     assert '/opt/chat2api-worker' in uninstall
     assert '/etc/chat2api-worker' in uninstall
     assert '/var/lib/chat2api-worker' in uninstall
-    assert '/home/chat2api/.config/chat2api-chrome-worker-*' in uninstall
+    assert '/home/chat2api/.config/chat2api-chrome-worker-$(printf' in uninstall
+    assert '/home/chat2api/.config/chat2api-chrome-worker-*' not in uninstall
+    assert '/etc/chat2api-worker-slot*' not in uninstall
+    assert 'for slot in $(seq 1 32)' in uninstall
     assert 'google_chrome_package' in uninstall
     assert 'uninstall-device) uninstall_device ;;' in helper
     deletion = authority.split('@app.delete("/api/admin/unified-devices")', 1)[1].split('@app.get("/api/admin/linux-legacy-records")', 1)[0]
@@ -197,7 +211,7 @@ def test_linux_device_delete_waits_for_host_completion_receipt_before_server_rev
     assert '"completed"}' in prepare
 
     command = controller.split('if command == "uninstall_device":', 1)[1].split(
-        'if command == "cleanup_device":', 1)[0]
+        'if command in {"cleanup_device", "preview_device_cleanup"}:', 1)[0]
     assert 'extra_args=(server_url, device_id, completion_token)' in command
     assert "device_uninstall_invalid_receipt" in command
     assert "api/workers/device-uninstall/complete" in helper

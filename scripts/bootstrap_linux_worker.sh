@@ -27,6 +27,11 @@ while (($#)); do
 done
 
 [[ $EUID -eq 0 ]] || { echo "Run with sudo/root" >&2; exit 1; }
+# Never install over an unfinished, boot-resumable host removal.
+if [[ -e /var/lib/chat2api-device-uninstall/receipt.json ]]; then
+  echo "Device uninstall pending; wait for the host completion receipt before installing" >&2
+  exit 3
+fi
 if [[ $UPGRADE_ONLY -ne 1 && -z "$ENROLL_CODE" ]]; then
   echo "--enroll-code is required for a new Worker; use --upgrade only on an already enrolled Worker" >&2
   exit 2
@@ -167,7 +172,7 @@ if ! command -v google-chrome >/dev/null; then
 fi
 
 set_stage "worker-bundle" "从 chat2api 中心服务器下载并校验 Worker Bundle"
-BUNDLE_META="$(mktemp)"; BUNDLE_FILE="$(mktemp)"; BUNDLE_TMP="$(mktemp -d)"
+BUNDLE_META="$(mktemp -t chat2api-worker-manifest.XXXXXXXXXX)"; BUNDLE_FILE="$(mktemp -t chat2api-worker-bundle.XXXXXXXXXX)"; BUNDLE_TMP="$(mktemp -d)"
 curl -fSL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 120 -o "$BUNDLE_META" "$SERVER/bootstrap/linux-worker-bundle.json"
 EXPECTED_SHA="$(jq -er '.sha256' "$BUNDLE_META")"
 curl -fSL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 300 -o "$BUNDLE_FILE" "$SERVER/bootstrap/linux-worker-bundle.tar.gz"
@@ -241,7 +246,7 @@ else
   report_progress "enrolling" "$STAGE" "$LAST_MESSAGE"
 fi
 if [[ ! -s /etc/chat2api-worker/worker.json ]]; then
-  payload="$(jq -n --arg code "$ENROLL_CODE" --arg host "$(hostname)" --arg arch "$(uname -m)" --arg os "$PRETTY_NAME" '{enroll_code:$code,hostname:$host,device_id:$host,platform:"linux",arch:$arch,os_version:$os,agent_version:"0.3.14"}')"
+  payload="$(jq -n --arg code "$ENROLL_CODE" --arg host "$(hostname)" --arg arch "$(uname -m)" --arg os "$PRETTY_NAME" '{enroll_code:$code,hostname:$host,device_id:$host,platform:"linux",arch:$arch,os_version:$os,agent_version:"0.3.16"}')"
   ENROLL_RESPONSE="$(mktemp)"
   if ! printf '%s' "$payload" | curl -fsSL --retry 3 --retry-all-errors -H 'Content-Type: application/json' --data-binary @- -o "$ENROLL_RESPONSE" "$SERVER/api/workers/enroll"; then
     rm -f "$ENROLL_RESPONSE"
@@ -317,6 +322,7 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 UNIT
+install -d -o root -g root -m 700 /var/lib/chat2api-device-uninstall
 cat >/etc/systemd/system/chat2api-worker-agent.service <<UNIT
 [Unit]
 After=network-online.target chat2api-chrome.service
@@ -331,6 +337,7 @@ Restart=always
 RestartSec=5
 ProtectSystem=strict
 ReadWritePaths=/etc/chat2api-worker /var/lib/chat2api-worker/controller /etc/systemd/system /home/chat2api/.config
+ReadWritePaths=/var/lib/chat2api-device-uninstall
 [Install]
 WantedBy=multi-user.target
 UNIT
