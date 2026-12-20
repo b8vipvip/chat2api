@@ -45,7 +45,7 @@ def test_register_child_rejects_moving_an_existing_worker_to_another_slot(tmp_pa
     assert registry.read_text(encoding="utf-8") == before
 
 
-def test_reconcile_stale_slot_owner_reclaims_only_when_runtime_is_fully_stopped(tmp_path, monkeypatch):
+def test_stopped_slot_still_needs_server_authorization_before_reuse(tmp_path, monkeypatch):
     registry = tmp_path / "workers.json"
     monkeypatch.setattr(controller, "REGISTRY", registry)
     controller._register_child("wrk_orphan", 2, "tx-03a")
@@ -57,12 +57,12 @@ def test_reconcile_stale_slot_owner_reclaims_only_when_runtime_is_fully_stopped(
 
     result = controller._reconcile_stale_slot_owner("wrk_current", 2, "tx-03a")
 
-    assert result["reclaimed"] is True
+    assert result["reclaimed"] is False
     assert result["previous_worker_id"] == "wrk_orphan"
-    assert result["profile_preserved"] is True
+    assert result["reason"] == "slot_owner_confirmation_required"
     payload = json.loads(registry.read_text(encoding="utf-8"))
     assert {row["worker_slot"]: row["worker_id"] for row in payload["workers"]} == {
-        2: "wrk_current", 3: "wrk_other"
+        2: "wrk_orphan", 3: "wrk_other"
     }
 
 
@@ -95,8 +95,13 @@ def test_reconcile_stale_slot_owner_preserves_existing_chrome_profile(tmp_path, 
         "cdp_ready": False, "ready": False,
     })
 
-    controller._reconcile_stale_slot_owner("wrk_current", 2, "tx-03a")
-
+    monkeypatch.setattr(controller, "_slot_layout", lambda slot: {"profile": str(profile)})
+    monkeypatch.setattr(controller, "_run_helper", lambda *a, **kw: pytest.fail("unapproved helper call"))
+    result = controller._execute({"worker_id": "wrk_controller"},
+                                 {"worker_id": "wrk_controller", "worker_slot": 1},
+                                 "provision_worker", {"worker_id": "wrk_current", "worker_slot": 2})
+    assert result["error"] == "worker_slot_already_owned"
+    assert result["worker_id"] == "wrk_orphan"
     assert (profile / "Preferences").read_text(encoding="utf-8") == "keep-session"
 
 
@@ -225,6 +230,11 @@ def test_server_authorization_only_reclaims_missing_or_revoked_exact_same_device
     ))
 
     assert auth.orphan_slot_owner_is_reclaimable("wrk_missing", "device_a", "wrk_primary", 2)
+    auth.app.state.worker_sockets["wrk_missing"] = object()
+    assert not auth.orphan_slot_owner_is_reclaimable("wrk_missing", "device_a", "wrk_primary", 2)
+    auth.app.state.worker_sockets.clear()
+    assert not auth.orphan_slot_owner_is_reclaimable("wrk_primary", "device_a", "wrk_primary", 2)
+    assert not auth.orphan_slot_owner_is_reclaimable("wrk_missing", "device_a", "wrk_primary", 1)
 
     auth.store.data["workers"]["wrk_live"] = {
         "worker_id": "wrk_live",
@@ -255,3 +265,51 @@ def test_server_authorization_only_reclaims_missing_or_revoked_exact_same_device
     auth.app.state.worker_sockets.clear()
     auth.app.state.registry.clients["ext_stale"] = SimpleNamespace(metadata={"linux_worker_id": "wrk_revoked"})
     assert not auth.orphan_slot_owner_is_reclaimable("wrk_revoked", "device_a", "wrk_primary", 2)
+
+
+def test_delayed_orphan_cleanup_never_deletes_the_replacement(tmp_path, monkeypatch):
+    monkeypatch.setattr(controller, "REGISTRY", tmp_path / "workers.json")
+    controller._register_child("wrk_new", 2, "device")
+    monkeypatch.setattr(controller, "_run_helper", lambda *a, **kw: pytest.fail("stale cleanup ran"))
+    result = controller._execute({"worker_id": "wrk_controller"},
+                                 {"worker_id": "wrk_controller", "worker_slot": 1},
+                                 "remove_worker_slot", {"worker_id": "wrk_new", "worker_slot": 2,
+                                                        "expected_previous_worker_id": "wrk_old"})
+    assert result["error"] == "orphan_worker_owner_changed"
+    assert controller._registry_rows()[0]["worker_id"] == "wrk_new"
+
+
+def test_wrong_helper_slot_keeps_registry(tmp_path, monkeypatch):
+    from subprocess import CompletedProcess
+
+    monkeypatch.setattr(controller, "REGISTRY", tmp_path / "workers.json")
+    controller._register_child("wrk_target", 2, "device")
+    monkeypatch.setattr(controller, "_run_helper", lambda *a, **kw: CompletedProcess(
+        [], 0, '{"ok":true,"slot":3}', ""))
+    result = controller._execute({"worker_id": "wrk_controller"},
+                                 {"worker_id": "wrk_controller", "worker_slot": 1},
+                                 "remove_worker_slot", {"worker_id": "wrk_target", "worker_slot": 2})
+    assert result["error"] == "worker_host_removal_unconfirmed"
+    assert controller._registry_rows()[0]["worker_id"] == "wrk_target"
+
+
+def test_server_owns_provisioning_progress_across_heartbeats(tmp_path):
+    from app.linux_workers import LinuxWorkerStore
+
+    store = LinuxWorkerStore(tmp_path)
+    progress = {"provision_state": "provisioning_unknown", "provision_stage": "retry_wait",
+                "provision_stage_updated_at": 123, "provision_last_error": "worker_provision_timeout"}
+    store.data["workers"]["wrk_child"] = {"worker_id": "wrk_child", "metadata": progress.copy()}
+    store.heartbeat("wrk_child", {"metadata": {k: "forged" for k in progress}})
+    assert all(store.data["workers"]["wrk_child"]["metadata"][k] == v for k, v in progress.items())
+
+
+def test_slot_locks_use_same_root_managed_directory_inside_agent_sandbox():
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    helper = (scripts / "linux_worker_device_controller_helper.sh").read_text()
+    bootstrap = (scripts / "bootstrap_linux_worker.sh").read_text()
+    assert "ProtectSystem=strict" in bootstrap and "ReadWritePaths=/etc/chat2api-worker " in bootstrap
+    assert "install -d -o root -g root -m 700 /etc/chat2api-worker/.slot-locks" in helper
+    for var in ("SLOT", "slot"):
+        assert "/etc/chat2api-worker/.slot-locks/chat2api-worker-slot-${" + var + "}.lock" in helper
+    assert "/run/lock/chat2api-worker-slot-" not in helper

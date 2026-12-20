@@ -34,8 +34,10 @@ fi
 
 slot_lock() {
   command -v flock >/dev/null 2>&1 || { echo "flock is required for safe Worker Slot lifecycle operations" >&2; exit 8; }
-  install -d -m 755 /run/lock
-  exec 9>"/run/lock/chat2api-worker-slot-${SLOT}.lock"
+  # sudo inherits the Agent's ProtectSystem=strict mount namespace.
+  # Keep lifecycle locks inside its root-managed writable configuration tree.
+  install -d -o root -g root -m 700 /etc/chat2api-worker/.slot-locks
+  exec 9>"/etc/chat2api-worker/.slot-locks/chat2api-worker-slot-${SLOT}.lock"
   flock -x 9
 }
 
@@ -232,7 +234,9 @@ remove_worker() {
   # Do not delete profile data while a Chrome process or CDP listener remains.
   pids="$(ps -u chat2api -o pid=,args= | awk -v marker="--user-data-dir=$PROFILE_DIR" 'index($0, marker) {print $1}')"
   [[ -z "$pids" ]] || { echo "Chrome still owns child profile; refusing deletion" >&2; exit 5; }
-  if ss -ltnH "sport = :${CDP_PORT}" 2>/dev/null | grep -q .; then
+  local listeners
+  listeners="$(ss -ltnH "sport = :${CDP_PORT}")" || { echo "cannot verify child CDP port" >&2; exit 5; }
+  if [[ -n "$listeners" ]]; then
     echo "child CDP port remains in use; refusing profile deletion" >&2
     exit 5
   fi
@@ -255,7 +259,7 @@ uninstall_device() {
   [[ "$server_url" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || { echo "invalid uninstall callback URL" >&2; exit 2; }
   [[ "$device_id" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || { echo "invalid uninstall device identity" >&2; exit 2; }
   [[ "$completion_token" =~ ^[A-Za-z0-9_-]{32,}$ ]] || { echo "invalid uninstall completion token" >&2; exit 2; }
-  local script="/run/chat2api-device-uninstall.sh"
+  local script="/etc/chat2api-worker/.device-uninstall.sh"
   [[ ! -e "$script" ]] || { echo "device uninstall is already scheduled" >&2; exit 3; }
   cat >"$script" <<'UNINSTALL'
 #!/usr/bin/env bash
@@ -278,10 +282,10 @@ PY
 # Run separately so the Agent can acknowledge before its own service stops.
 # Acquire every Slot lock so a helper subprocess from a previous Agent process
 # cannot recreate a Profile while the device uninstall is removing it.
-install -d -m 755 /run/lock
+install -d -o root -g root -m 700 /etc/chat2api-worker/.slot-locks
 lock_fds=()
 for slot in $(seq 1 32); do
-  exec {lock_fd}>"/run/lock/chat2api-worker-slot-${slot}.lock"
+  exec {lock_fd}>"/etc/chat2api-worker/.slot-locks/chat2api-worker-slot-${slot}.lock"
   flock -x "$lock_fd"
   lock_fds+=("$lock_fd")
   unset lock_fd
@@ -363,7 +367,7 @@ done
 rm -f -- "$receipt_dir/receipt.json"
 rmdir "$receipt_dir" 2>/dev/null || true
 printf '{"ok":true,"completed":true,"removed":["worker_services","slot_services","worker_bundle","python_venv","worker_identity","worker_registry","chrome_profiles","chrome_for_testing","worker_sudoers","worker_helpers","worker_journald_config"],"preserved":["system_packages","google_chrome_package","shared_xray_binary","chat2api_os_account","unrelated_host_data"]}\n'
-rm -f -- /run/chat2api-device-uninstall.sh
+rm -f -- /etc/chat2api-worker/.device-uninstall.sh
 UNINSTALL
   chmod 700 "$script"
   if ! systemd-run --quiet --unit=chat2api-device-uninstall --on-active=15s \

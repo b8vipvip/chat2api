@@ -104,7 +104,9 @@ jobs:
           bootstrap_text = bootstrap.read_text()
           assert "--pairing-code" in bootstrap_text
           assert "ReadWritePaths=/etc/chat2api-worker /var/lib/chat2api-worker/controller /etc/systemd/system /home/chat2api/.config" in bootstrap_text
-          assert "agent_version:\"0.3.14\"" in bootstrap_text
+          contract_lines = Path("/app/app/runtime_contract.py").read_text().splitlines()
+          expected_agent, = [line.split(chr(34))[1] for line in contract_lines if line.startswith("LINUX_WORKER_DEVICE_CONTROLLER_VERSION = ")]
+          assert expected_agent and f"agent_version:\"{expected_agent}\"" in bootstrap_text
           assert "linux_worker_extension_pair.py" in bootstrap_text
           assert "linux_worker_device_controller.py" in bootstrap_text
           assert "linux_worker_device_controller_helper.sh" in bootstrap_text
@@ -147,10 +149,11 @@ jobs:
               limiter = archive.extractfile("chrome_extension/background_window_limit_v121.js").read().decode("utf-8")
               choice_policy = archive.extractfile("chrome_extension/content_chatgpt_choice_policy_v143.js").read().decode("utf-8")
               pairer = archive.extractfile("scripts/linux_worker_extension_pair.py").read().decode("utf-8")
+              agent_shim = archive.extractfile("scripts/linux_worker_agent_v44.py").read().decode("utf-8")
               controller = archive.extractfile("scripts/linux_worker_device_controller.py").read().decode("utf-8")
               controller_helper = archive.extractfile("scripts/linux_worker_device_controller_helper.sh").read().decode("utf-8")
               resource_tool_control = archive.extractfile("scripts/linux_worker_resource_tool_control.py").read().decode("utf-8")
-          expected_bundle = next(line.split(chr(34))[1] for line in Path("/app/app/runtime_contract.py").read_text().splitlines() if line.startswith("CHROME_BRIDGE_BUNDLE_VERSION = "))
+          expected_bundle = next(line.split(chr(34))[1] for line in contract_lines if line.startswith("CHROME_BRIDGE_BUNDLE_VERSION = "))
           assert manifest["version"] == expected_bundle
           main_scripts = manifest["content_scripts"][0]["js"]
           isolated_scripts = manifest["content_scripts"][1]["js"]
@@ -195,7 +198,8 @@ jobs:
           assert "Runtime.evaluate" in pairer and "extension_pairing_code" in pairer
           assert "worker.heartbeat" in controller and "target_worker_id" in controller
           assert "provision_worker" in controller and "shared_proxy_via_primary_only" in controller
-          assert "AGENT_VERSION = \"0.3.14\"" in controller
+          for agent_source in (controller, agent_shim):
+              assert f"AGENT_VERSION = \"{expected_agent}\"" in agent_source.splitlines()
           assert "\"device_controller_revision\": 130" in controller
           assert "resource_diagnostic_cancel" in controller
           assert "resource_diagnostic_cancel" in resource_tool_control
