@@ -347,12 +347,19 @@ import json, sys
 print(json.dumps({"device_id": sys.argv[1], "completion_token": sys.argv[2]}))
 PY
 )"
-if ! curl -fsS --connect-timeout 8 --max-time 20 --retry 5 --retry-all-errors --retry-delay 5 \
-  -H 'Content-Type: application/json' --data-binary "$payload" \
-  "$CHAT2API_UNINSTALL_SERVER_URL/api/workers/device-uninstall/complete" >/dev/null; then
-  echo "host uninstall completed but control-plane receipt is pending; protected receipt: $receipt_dir/receipt.json" >&2
-  exit 8
-fi
+# The Agent and Worker services have already been removed. Keep this
+# transient uninstall job alive until the idempotent receipt is accepted;
+# otherwise a temporary outage would strand a root-only receipt with no
+# remaining process capable of retrying it.
+while true; do
+  if curl -fsS --connect-timeout 8 --max-time 20 --retry 5 --retry-all-errors --retry-delay 5 \
+    -H 'Content-Type: application/json' --data-binary "$payload" \
+    "$CHAT2API_UNINSTALL_SERVER_URL/api/workers/device-uninstall/complete" >/dev/null; then
+    break
+  fi
+  echo "host uninstall completed; control-plane receipt still pending, retrying in 60s; protected receipt: $receipt_dir/receipt.json" >&2
+  sleep 60
+done
 rm -f -- "$receipt_dir/receipt.json"
 rmdir "$receipt_dir" 2>/dev/null || true
 printf '{"ok":true,"completed":true,"removed":["worker_services","slot_services","worker_bundle","python_venv","worker_identity","worker_registry","chrome_profiles","chrome_for_testing","worker_sudoers","worker_helpers","worker_journald_config"],"preserved":["system_packages","google_chrome_package","shared_xray_binary","chat2api_os_account","unrelated_host_data"]}\n'
