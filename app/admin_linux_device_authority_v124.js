@@ -183,7 +183,7 @@
     const rows=state.devices.map((d,i)=>{
       const workers=Array.isArray(d.workers)?d.workers:[];
       const main=primary(d);
-      const uninstallPending=["scheduling","scheduled"].includes(String(d.uninstall_state||""));
+      const uninstallPending=["scheduling","scheduled","schedule_unknown"].includes(String(d.uninstall_state||""));
       const [baseStatus,baseTone]=workers.length ? deviceInstallStatus({...d,install_state:workers.some(w=>workerStatus(w)[1]==="good")?"installed":d.install_state}) : deviceInstallStatus(d);
       const status=uninstallPending?"卸载等待主机确认":baseStatus,tone=uninstallPending?"warn":baseTone;
       const version=workerVersionView(d);
