@@ -1102,8 +1102,7 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
                         raise
                     except Exception as exc:
                         _persist_install_fields(installs, linux_device_id,
-                                                metadata={"uninstall_state": "schedule_failed",
-                                                          "uninstall_token_hash": None})
+                                                metadata={"uninstall_state": "schedule_unknown"})
                         logger.exception("Linux device host uninstall scheduling failed device_id=%s", linux_device_id)
                         raise HTTPException(502, "Linux 主机卸载任务未能安排，中心端记录保持不变") from exc
                     uninstall_result = (uninstall_reply or {}).get("result") if isinstance(uninstall_reply, dict) else None
