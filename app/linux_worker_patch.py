@@ -157,22 +157,110 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
     @app.delete("/api/admin/linux-workers/{worker_id}")
     async def revoke_worker(worker_id: str, request: Request) -> dict[str, bool]:
         admin(request)
-        if worker_id not in store.data["workers"]:
+        worker = store.data.get("workers", {}).get(worker_id)
+        if not worker:
             raise HTTPException(404, "Worker not found")
-        login_sessions.revoke(worker_id)
-        worker = store.data["workers"][worker_id]
         meta = worker.get("metadata") or {}
         if (meta.get("worker_scoped") or meta.get("controller_only")) and not meta.get("controller_worker_id"):
             raise HTTPException(409, "请从设备列表删除总控 Agent")
-        store.revoke(worker_id)
+
         if meta.get("worker_scoped"):
-            codes = app.state.pairings
-            await codes.ensure_loaded()
-            item = codes.get((meta.get("worker_pairing") or {}).get("pairing_id"))
-            if item and item.device_key == "linux:" + str(meta.get("device_id_v124")):
-                await codes.delete(item.pairing_id)
-                if item.bound_client_id in app.state.registry.clients:
-                    await app.state.registry.delete_client(item.bound_client_id)
+            device_id = str(meta.get("device_id_v124") or "")
+            authorizations = getattr(app.state, "worker_authorizations", None)
+            locks = getattr(authorizations, "locks", None)
+            if not device_id or not isinstance(locks, dict):
+                raise HTTPException(503, "设备 Worker 并发锁尚未就绪，拒绝删除")
+            async with locks.setdefault(device_id, asyncio.Lock()):
+                # Re-read under the same device lock used by reservation/provisioning.
+                worker = store.data.get("workers", {}).get(worker_id)
+                if not worker:
+                    raise HTTPException(404, "Worker not found")
+                meta = worker.get("metadata") or {}
+                controller_id = str(meta.get("controller_worker_id") or "")
+                current_device_id = str(meta.get("device_id_v124") or "")
+                try:
+                    slot = int(meta.get("worker_slot") or 0)
+                except (TypeError, ValueError):
+                    raise HTTPException(409, "Worker Slot 身份信息无效，拒绝删除")
+                if current_device_id != device_id or not controller_id or not (2 <= slot <= 32):
+                    raise HTTPException(409, "Worker 缺少有效设备总控或 Slot 关联，拒绝仅删除中心端记录")
+                controller = store.data.get("workers", {}).get(controller_id)
+                controller_meta = (controller or {}).get("metadata") or {}
+                if (not controller or str(controller_meta.get("device_id_v124") or "") != device_id
+                        or not app.state.worker_sockets.get(controller_id)):
+                    raise HTTPException(409, "同一设备的总控 Agent 离线，暂不能安全卸载主机端 Worker；请恢复连接后重试")
+                from .linux_worker_device_authority_v124_patch import _merge_worker_metadata
+
+                previous_provision_state = str(meta.get("provision_state") or "provisioned")
+                # Block the heartbeat-driven provisioning loop before sending
+                # teardown. A provision task may already be outside prepare()'s
+                # device lock while waiting for its Agent acknowledgement.
+                _merge_worker_metadata(store, worker_id, {"provision_state": "deprovisioning"})
+                pending_task = getattr(authorizations, "tasks", {}).get(controller_id)
+                if pending_task and pending_task is not asyncio.current_task():
+                    pending_task.cancel()
+                    try:
+                        await pending_task
+                    except asyncio.CancelledError:
+                        pass
+                    except Exception:
+                        logger.exception("Worker provision task failed while being cancelled worker_id=%s", worker_id)
+                try:
+                    reply = await send_worker_command(
+                        controller_id, "remove_worker_slot",
+                        {"worker_id": worker_id, "worker_slot": slot},
+                        wait=True, timeout=150,
+                    )
+                except HTTPException as exc:
+                    # A timeout is ambiguous: the host may already have removed
+                    # the profile but its ACK was lost. Keep deprovisioning so
+                    # the heartbeat loop cannot recreate the deleted Slot.
+                    if exc.status_code != 504:
+                        _merge_worker_metadata(store, worker_id, {"provision_state": previous_provision_state})
+                    raise
+                except Exception as exc:
+                    _merge_worker_metadata(store, worker_id, {"provision_state": previous_provision_state})
+                    logger.exception("Linux Worker host deprovision failed worker_id=%s", worker_id)
+                    raise HTTPException(502, "Linux 主机端 Worker 卸载失败，中心端授权未撤销") from exc
+                result = reply.get("result") if isinstance(reply, dict) else None
+                if not isinstance(result, dict):
+                    # The controller may have completed teardown but returned
+                    # an unparseable acknowledgement. Fail closed and leave the
+                    # child out of the provisioning queue for an idempotent retry.
+                    raise HTTPException(502, "Linux 主机端 Worker 清理结果无法确认；授权保持不变，请重试删除")
+                if result.get("ok") is not True:
+                    _merge_worker_metadata(store, worker_id, {"provision_state": previous_provision_state})
+                    detail = str(result.get("error") or "host_removal_unconfirmed")
+                    raise HTTPException(502, "Linux 主机端 Worker 未完成卸载，中心端授权保持不变：" + detail[:180])
+
+                # Only revoke credentials after the host confirms that the exact
+                # Slot services, profile, and local registry identity are gone.
+                login_sessions.revoke(worker_id)
+                # This is a delete operation, not a soft revoke: remove the
+                # exact Worker row and any enrollment index only after the host
+                # confirms its Slot/Profile teardown.
+                with store._lock:
+                    store.data.get("workers", {}).pop(worker_id, None)
+                    store.data["enrollments"] = {
+                        digest: enrollment
+                        for digest, enrollment in store.data.get("enrollments", {}).items()
+                        if str(enrollment.get("worker_id") or "") != worker_id
+                    }
+                    store._save()
+                codes = app.state.pairings
+                await codes.ensure_loaded()
+                item = codes.get((meta.get("worker_pairing") or {}).get("pairing_id"))
+                if item and item.device_key == "linux:" + device_id:
+                    await codes.delete(item.pairing_id)
+                    if item.bound_client_id in app.state.registry.clients:
+                        await app.state.registry.delete_client(item.bound_client_id)
+                socket = app.state.worker_sockets.pop(worker_id, None)
+                if socket:
+                    await socket.close(code=4003, reason="Worker deleted")
+                return {"deleted": True, "host_removed": True}
+
+        login_sessions.revoke(worker_id)
+        store.revoke(worker_id)
         socket = app.state.worker_sockets.pop(worker_id, None)
         if socket:
             await socket.close(code=4003, reason="Worker revoked")
