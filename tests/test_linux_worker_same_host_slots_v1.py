@@ -210,6 +210,7 @@ def test_linux_device_delete_waits_for_host_completion_receipt_before_server_rev
     assert 'Type=simple' in helper
     assert 'systemctl enable chat2api-device-uninstall.service' in helper
     assert 'systemctl enable --now chat2api-device-uninstall.timer' in helper
+    assert helper.count('systemctl disable chat2api-device-uninstall.service') >= 3
     assert 'fsync(stream.fileno())' in helper and 'fsync(dir_fd)' in helper
     assert 'systemd-run --quiet --unit=chat2api-device-uninstall' not in helper
     assert 'rm -f -- "$receipt_file" "$receipt_file.tmp"' in helper
