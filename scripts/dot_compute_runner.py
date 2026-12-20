@@ -2214,9 +2214,13 @@ def cleanup_orphaned_containers():
                 desktop_rootfs_remove_image(info["owner"],info["task"])
                 removed+=1
                 continue
-            directory,key=desktop_rootfs_config()
-            rootfs_lifecycle.save_container_rootfs(
-                name,directory,key,info["owner"],info["task"],info["base_image"])
+            # Workspace persistence and full-rootfs persistence are separate
+            # opt-in features. Do not create encrypted system snapshots when
+            # only the workspace checkpoint feature is enabled.
+            if desktop_rootfs_enabled():
+                directory,key=desktop_rootfs_config()
+                rootfs_lifecycle.save_container_rootfs(
+                    name,directory,key,info["owner"],info["task"],info["base_image"])
         ensure_removed(name)
         removed+=1
     return removed
