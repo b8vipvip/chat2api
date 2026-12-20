@@ -410,10 +410,12 @@ UNINSTALL
 Description=chat2api Linux device uninstall and receipt recovery
 After=network-online.target
 Wants=network-online.target
+ConditionPathExists=/var/lib/chat2api-device-uninstall/receipt.json
 StartLimitIntervalSec=0
 
 [Service]
 Type=simple
+ExecStartPre=/bin/sleep 15
 ExecStart=/usr/local/sbin/chat2api-device-uninstall
 Restart=on-failure
 RestartSec=60
@@ -427,8 +429,7 @@ UNIT
 Description=Delayed chat2api Linux device uninstall
 
 [Timer]
-OnActiveSec=15s
-OnBootSec=15s
+OnActiveSec=1s
 Unit=chat2api-device-uninstall.service
 
 [Install]
@@ -437,6 +438,13 @@ TIMER
 
   chmod 644 "$service" "$timer"
   systemctl daemon-reload
+  if ! systemctl enable chat2api-device-uninstall.service >/dev/null 2>&1; then
+    rm -f -- "$script" "$service" "$timer" "$receipt_file" "$receipt_file.tmp"
+    rmdir "$receipt_dir" 2>/dev/null || true
+    systemctl daemon-reload
+    echo "could not enable persistent device uninstall service" >&2
+    exit 4
+  fi
   if ! systemctl enable --now chat2api-device-uninstall.timer >/dev/null 2>&1; then
     systemctl disable --now chat2api-device-uninstall.timer >/dev/null 2>&1 || true
     rm -f -- "$script" "$service" "$timer" "$receipt_file" "$receipt_file.tmp"
