@@ -9,6 +9,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from .private_storage import write_private_bytes_atomic
+
 
 WORKER_STATES = frozenset({"installing", "enrolling", "waiting_proxy", "proxy_checking", "waiting_login", "login_checking", "ready", "degraded", "offline", "error"})
 ALLOWED_COMMANDS = frozenset({
@@ -60,11 +62,8 @@ class LinuxWorkerStore:
             self.data = json.loads(self.path.read_text(encoding="utf-8"))
 
     def _save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temp = self.path.with_suffix(".tmp")
-        temp.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8")
-        temp.chmod(0o600)
-        temp.replace(self.path)
+        payload = json.dumps(self.data, ensure_ascii=False, indent=2).encode("utf-8")
+        write_private_bytes_atomic(self.path, payload)
 
     @staticmethod
     def _bridge(worker: dict[str, Any]) -> dict[str, Any]:
@@ -309,6 +308,8 @@ class LinuxWorkerStore:
             worker = self.data["workers"].get(worker_id)
             if not worker or worker.get("revoked_at"):
                 raise ValueError("Worker is unavailable")
+            if worker.get("slot_cleanup"):
+                raise ValueError("Worker is pending slot cleanup")
             for other_id, other in self.data["workers"].items():
                 if other_id == worker_id or other.get("revoked_at"):
                     continue

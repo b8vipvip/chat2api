@@ -85,6 +85,8 @@ def install_linux_worker_enable_patch(app: FastAPI) -> FastAPI:
             raise HTTPException(400, "enabled must be a boolean")
         target = bool(body["enabled"])
         _worker, extension_id, _previous_enabled = read_worker(worker_id)
+        if _worker.get("slot_cleanup"):
+            raise HTTPException(409, "Worker 正在清理，暂时不能切换启用状态")
         # The v62 master switch is the sole durable writer for both admin APIs.
         # No local persistence, control transport, or capacity decision remains
         # in this compatibility endpoint.
