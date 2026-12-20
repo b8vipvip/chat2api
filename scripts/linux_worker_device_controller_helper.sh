@@ -305,10 +305,10 @@ for key in ("server_url", "device_id", "completion_token"):
     print(value)
 PY
 )
-[[ "\${#uninstall_values[@]}" -eq 3 ]] || { echo "invalid uninstall receipt fields" >&2; exit 7; }
-CHAT2API_UNINSTALL_SERVER_URL="\${uninstall_values[0]}"
-CHAT2API_UNINSTALL_DEVICE_ID="\${uninstall_values[1]}"
-CHAT2API_UNINSTALL_TOKEN="\${uninstall_values[2]}"
+[[ "${#uninstall_values[@]}" -eq 3 ]] || { echo "invalid uninstall receipt fields" >&2; exit 7; }
+CHAT2API_UNINSTALL_SERVER_URL="${uninstall_values[0]}"
+CHAT2API_UNINSTALL_DEVICE_ID="${uninstall_values[1]}"
+CHAT2API_UNINSTALL_TOKEN="${uninstall_values[2]}"
 [[ "$CHAT2API_UNINSTALL_SERVER_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || { echo "invalid receipt server URL" >&2; exit 7; }
 [[ "$CHAT2API_UNINSTALL_DEVICE_ID" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || { echo "invalid receipt device identity" >&2; exit 7; }
 [[ "$CHAT2API_UNINSTALL_TOKEN" =~ ^[A-Za-z0-9_-]{32,}$ ]] || { echo "invalid receipt completion token" >&2; exit 7; }
@@ -317,7 +317,7 @@ CHAT2API_UNINSTALL_TOKEN="\${uninstall_values[2]}"
 install -d -m 755 /run/lock
 lock_fds=()
 for slot in $(seq 1 32); do
-  exec {lock_fd}>"/run/lock/chat2api-worker-slot-\${slot}.lock"
+  exec {lock_fd}>"/run/lock/chat2api-worker-slot-${slot}.lock"
   flock -x "$lock_fd"
   lock_fds+=("$lock_fd")
   unset lock_fd
@@ -331,11 +331,11 @@ units=(
 )
 for slot in $(seq 2 32); do
   units+=(
-    "chat2api-chrome-slot\${slot}.service"
-    "chat2api-xvfb-slot\${slot}.service"
+    "chat2api-chrome-slot${slot}.service"
+    "chat2api-xvfb-slot${slot}.service"
   )
 done
-for unit in "\${units[@]}"; do
+for unit in "${units[@]}"; do
   systemctl disable --now "$unit" >/dev/null 2>&1 || true
 done
 
@@ -344,7 +344,7 @@ if pgrep -u chat2api -af 'chat2api-worker|chat2api-chrome|chat2api-device-contro
   exit 5
 fi
 
-for unit in "\${units[@]}"; do
+for unit in "${units[@]}"; do
   rm -f -- "/etc/systemd/system/$unit"
 done
 systemctl daemon-reload
