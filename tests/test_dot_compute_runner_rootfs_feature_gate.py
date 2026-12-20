@@ -5,7 +5,7 @@ def test_orphan_cleanup_does_not_snapshot_rootfs_when_feature_is_disabled(monkey
     name = "dot-" + "a" * 32
     removed = []
     monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED", "1")
-    monkeypatch.setattr(runner.subprocess, "check_output", lambda *args, **kwargs: (name + "\\n").encode())
+    monkeypatch.setattr(runner.subprocess, "check_output", lambda *args, **kwargs: (name + "\n").encode())
     monkeypatch.setattr(runner.rootfs_lifecycle, "inspect_desktop_container", lambda _name: {
         "owner": "b" * 64,
         "task": "12345678-1234-1234-1234-123456789abc",
