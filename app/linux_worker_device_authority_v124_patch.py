@@ -1116,7 +1116,7 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
                     }
                     return {"deleted": False, "pending": True, "device_key": key,
                             "host_uninstall": host_uninstall_result,
-                            "message": "Linux 主机卸载已安排，等待主机完成回执后再删除服务端记录"}
+                            "message": "Linux 主机卸载已安排，等待主机完成回执后再删除服务端记录", **plan}
 
                 # Close live sockets and revoke remote/login sessions before
                 # deleting persistent Worker identities and enrollments.
