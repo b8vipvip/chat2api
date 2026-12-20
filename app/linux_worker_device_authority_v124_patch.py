@@ -768,7 +768,7 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
         return result
 
     workers.enroll = enroll_with_device_authority
-    worker_control.ALLOWED_COMMANDS = frozenset(set(worker_control.ALLOWED_COMMANDS) | {"provision_worker"})
+    worker_control.ALLOWED_COMMANDS = frozenset(set(worker_control.ALLOWED_COMMANDS) | {"provision_worker", "cleanup_device"})
 
     @app.get("/api/admin/linux-devices")
     async def list_linux_devices(request: Request) -> dict[str, Any]:
@@ -911,6 +911,34 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
                 }
             pairing_code, _ = await app.state.pairings.reveal_or_rotate(pairing_id)
             return create_install(request, pairing=pairing, pairing_code=pairing_code, proxy=proxy)
+
+    @app.post("/api/admin/linux-devices/{device_id}/cleanup")
+    async def cleanup_linux_device(device_id: str, request: Request) -> dict[str, Any]:
+        admin(request)
+        lock = device_worker_locks.setdefault(device_id, asyncio.Lock())
+        async with lock:
+            device = next((row for row in _device_rows(app) if row["device_id"] == device_id), None)
+            if not device:
+                raise HTTPException(404, "Linux 设备不存在")
+            controller_id = str(device.get("controller_id") or "")
+            controller = next((row for row in workers.list_public()
+                               if str(row.get("worker_id") or "") == controller_id), None)
+            if not controller or not _recent(controller):
+                raise HTTPException(409, "Linux 设备总控 Agent 当前离线，不能执行清理")
+            try:
+                response = await app.state.send_linux_worker_command(
+                    controller_id, "cleanup_device", {}, wait=True, timeout=190,
+                )
+            except HTTPException:
+                raise
+            except Exception as exc:
+                logger.exception("Linux device cleanup command failed device_id=%s", device_id)
+                raise HTTPException(502, "设备清理命令执行失败，请导出诊断日志后重试") from exc
+            result = response.get("result") if isinstance(response, dict) else None
+            if not isinstance(result, dict) or result.get("ok") is not True:
+                detail = str((result or {}).get("error") or "device_cleanup_unconfirmed") if isinstance(result, dict) else "device_cleanup_unconfirmed"
+                raise HTTPException(502, "设备清理未通过验证：" + detail[:160])
+            return {"ok": True, "device_id": device_id, "cleanup": result}
 
     @app.post("/api/admin/linux-devices/{device_id}/workers")
     async def add_linux_device_worker(device_id: str, request: Request) -> dict[str, Any]:
