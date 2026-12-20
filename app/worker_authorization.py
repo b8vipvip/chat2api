@@ -191,7 +191,7 @@ class WorkerAuthorizations:
             return
         async with self.locks.setdefault(device_id, asyncio.Lock()):
             install = self.installs.get(device_id)
-            if install and (install.get("metadata") or {}).get("uninstall_state") in {"scheduling", "scheduled", "completed"}:
+            if install and (install.get("metadata") or {}).get("uninstall_state") in {"scheduling", "scheduled", "schedule_unknown", "completed"}:
                 return
             if install and install.get("worker_id") == controller_id:
                 await self.sync(install)
