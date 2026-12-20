@@ -842,6 +842,8 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
                 install = installs.get(device_id)
                 if not install or not _is_device_install(install):
                     raise HTTPException(404, "设备不存在")
+                if (install.get("metadata") or {}).get("uninstall_state") in {"scheduling", "scheduled", "schedule_unknown", "completed"}:
+                    raise HTTPException(409, "设备正在卸载，不能修改设备信息")
                 _persist_install_fields(installs, device_id, name=name, metadata={"device_name": name})
                 with workers._lock:
                     for enrollment in workers.data["enrollments"].values():
@@ -923,6 +925,8 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
             device = next((row for row in _device_rows(app) if row["device_id"] == device_id), None)
             if not device:
                 raise HTTPException(404, "Linux 设备不存在")
+            if device.get("uninstall_state") in {"scheduling", "scheduled", "schedule_unknown", "completed"}:
+                raise HTTPException(409, "设备正在卸载，不能执行清理")
             controller_id = str(device.get("controller_id") or "")
             controller = next((row for row in workers.list_public()
                                if str(row.get("worker_id") or "") == controller_id), None)
