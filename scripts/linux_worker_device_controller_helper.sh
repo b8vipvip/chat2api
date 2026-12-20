@@ -261,6 +261,20 @@ uninstall_device() {
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Persist the completion receipt before stopping services or deleting files.
+# If the host loses power mid-teardown, the control plane can still be reconciled.
+receipt_dir="/var/lib/chat2api-device-uninstall"
+install -d -o root -g root -m 700 "$receipt_dir"
+python3 - "$receipt_dir/receipt.json" "$CHAT2API_UNINSTALL_SERVER_URL" "$CHAT2API_UNINSTALL_DEVICE_ID" "$CHAT2API_UNINSTALL_TOKEN" <<'PY'
+import json, os, sys
+path, server, device, token = sys.argv[1:]
+tmp = path + ".tmp"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as stream:
+    json.dump({"server_url": server, "device_id": device, "completion_token": token}, stream)
+os.replace(tmp, path)
+PY
+
 # Run separately so the Agent can acknowledge before its own service stops.
 # Acquire every Slot lock so a helper subprocess from a previous Agent process
 # cannot recreate a Profile while the device uninstall is removing it.
@@ -328,17 +342,6 @@ for path in /opt/chat2api-worker /opt/chat2api-worker-venv /etc/chat2api-worker 
 done
 
 # Keep a root-only retry receipt if the control plane is temporarily unreachable.
-receipt_dir="/var/lib/chat2api-device-uninstall"
-install -d -o root -g root -m 700 "$receipt_dir"
-python3 - "$receipt_dir/receipt.json" "$CHAT2API_UNINSTALL_SERVER_URL" "$CHAT2API_UNINSTALL_DEVICE_ID" "$CHAT2API_UNINSTALL_TOKEN" <<'PY'
-import json, os, sys
-path, server, device, token = sys.argv[1:]
-tmp = path + ".tmp"
-fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, "w", encoding="utf-8") as stream:
-    json.dump({"server_url": server, "device_id": device, "completion_token": token}, stream)
-os.replace(tmp, path)
-PY
 payload="$(python3 - "$CHAT2API_UNINSTALL_DEVICE_ID" "$CHAT2API_UNINSTALL_TOKEN" <<'PY'
 import json, sys
 print(json.dumps({"device_id": sys.argv[1], "completion_token": sys.argv[2]}))
