@@ -768,7 +768,7 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
         return result
 
     workers.enroll = enroll_with_device_authority
-    worker_control.ALLOWED_COMMANDS = frozenset(set(worker_control.ALLOWED_COMMANDS) | {"provision_worker", "cleanup_device"})
+    worker_control.ALLOWED_COMMANDS = frozenset(set(worker_control.ALLOWED_COMMANDS) | {"provision_worker", "cleanup_device", "remove_worker_slot", "uninstall_device"})
 
     @app.get("/api/admin/linux-devices")
     async def list_linux_devices(request: Request) -> dict[str, Any]:
@@ -1044,6 +1044,46 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
                 except ValueError as exc:
                     raise HTTPException(409, str(exc)) from exc
 
+                # A Linux device deletion must first arrange host-side teardown
+                # while its primary Agent is still connected. The Agent schedules
+                # delayed removal so it can acknowledge before its own service stops.
+                host_uninstall_result = None
+                kind, _, linux_device_id = key.partition(":")
+                if kind == "linux":
+                    linux_device = next((row for row in _device_rows(app)
+                                         if str(row.get("device_id") or "") == linux_device_id), None)
+                    controller_id = str((linux_device or {}).get("controller_id") or "")
+                    controller_row = next((row for row in workers.list_public()
+                                           if str(row.get("worker_id") or "") == controller_id), None)
+                    controller_meta = (controller_row or {}).get("metadata") or {}
+                    try:
+                        controller_slot = int(controller_meta.get("worker_slot") or 1)
+                    except (TypeError, ValueError):
+                        controller_slot = 0
+                    if (not controller_id or not controller_row
+                            or str(controller_meta.get("device_id_v124") or "") != linux_device_id
+                            or controller_slot != 1
+                            or not _recent(controller_row)
+                            or not app.state.worker_sockets.get(controller_id)):
+                        raise HTTPException(409, "设备总控 Agent 未在线或身份不匹配；为避免只删除中心端记录，暂不删除设备。请恢复 Agent 连接后重试")
+                    try:
+                        uninstall_reply = await app.state.send_linux_worker_command(
+                            controller_id, "uninstall_device", {}, wait=True, timeout=30,
+                        )
+                    except HTTPException:
+                        raise
+                    except Exception as exc:
+                        logger.exception("Linux device host uninstall scheduling failed device_id=%s", linux_device_id)
+                        raise HTTPException(502, "Linux 主机卸载任务未能安排，中心端记录保持不变") from exc
+                    uninstall_result = (uninstall_reply or {}).get("result") if isinstance(uninstall_reply, dict) else None
+                    if not isinstance(uninstall_result, dict) or uninstall_result.get("ok") is not True or uninstall_result.get("scheduled") is not True:
+                        raise HTTPException(502, "Linux 主机未确认安排完整卸载，中心端记录保持不变")
+                    host_uninstall_result = {
+                        "scheduled": True,
+                        "delay_seconds": int(uninstall_result.get("delay_seconds") or 15),
+                        "scope": str(uninstall_result.get("scope") or "chat2api_worker_installation_only"),
+                    }
+
                 # Close live sockets and revoke remote/login sessions before
                 # deleting persistent Worker identities and enrollments.
                 for worker_id in plan["worker_ids"]:
@@ -1072,7 +1112,7 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
                 async with auth.codes.lock:
                     if auth.codes.windows_devices.pop(key, None) is not None:
                         await auth.codes.save()
-                return {"deleted": True, **plan}
+                return {"deleted": True, "host_uninstall": host_uninstall_result, **plan}
             finally:
                 for lock in reversed(acquired_locks):
                     lock.release()
