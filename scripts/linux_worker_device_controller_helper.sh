@@ -439,6 +439,7 @@ TIMER
   chmod 644 "$service" "$timer"
   systemctl daemon-reload
   if ! systemctl enable chat2api-device-uninstall.service >/dev/null 2>&1; then
+    systemctl disable chat2api-device-uninstall.service >/dev/null 2>&1 || true
     rm -f -- "$script" "$service" "$timer" "$receipt_file" "$receipt_file.tmp"
     rmdir "$receipt_dir" 2>/dev/null || true
     systemctl daemon-reload
@@ -447,6 +448,7 @@ TIMER
   fi
   if ! systemctl enable --now chat2api-device-uninstall.timer >/dev/null 2>&1; then
     systemctl disable --now chat2api-device-uninstall.timer >/dev/null 2>&1 || true
+    systemctl disable chat2api-device-uninstall.service >/dev/null 2>&1 || true
     rm -f -- "$script" "$service" "$timer" "$receipt_file" "$receipt_file.tmp"
     rmdir "$receipt_dir" 2>/dev/null || true
     systemctl daemon-reload
