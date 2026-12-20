@@ -17,6 +17,7 @@ from . import linux_worker_patch as worker_control
 from .admin_auth import SESSION_COOKIE
 from .linux_worker_installs import code_hash
 from .linux_workers import iso, token_hash, utcnow
+from .worker_authorization import WorkerAuthorizations
 from .runtime_contract import LINUX_WORKER_DEVICE_CONTROLLER_VERSION
 
 
@@ -220,6 +221,7 @@ def _device_rows(app: FastAPI) -> list[dict[str, Any]]:
         device_id = _device_id(device)
         primary_id = str(device.get("worker_id") or "")
         worker_rows: list[dict[str, Any]] = []
+        controller = None
         for source in workers:
             if source.get("revoked_at"):
                 continue  # Revoked Workers are not active device slots.
@@ -227,12 +229,16 @@ def _device_rows(app: FastAPI) -> list[dict[str, Any]]:
             worker_meta = source.get("metadata") if isinstance(source.get("metadata"), dict) else {}
             is_primary = bool(primary_id and worker_id == primary_id)
             is_controller_child = (
-                int(worker_meta.get("device_controller_revision") or 0) == 127
+                str(worker_meta.get("device_controller_revision")) in {"127", "130"}
                 and str(worker_meta.get("controller_worker_id") or "") == primary_id
                 and str(worker_meta.get("device_id_v124") or "") == device_id
             )
             if not is_primary and not is_controller_child:
                 continue
+            if is_primary:
+                controller = source
+                if worker_meta.get("controller_only"):
+                    continue
             worker = dict(source)
             try:
                 slot = int(worker_meta.get("worker_slot") or (1 if is_primary else 0))
@@ -243,8 +249,17 @@ def _device_rows(app: FastAPI) -> list[dict[str, Any]]:
             worker["worker_slot"] = slot
             worker_rows.append(worker)
         worker_rows.sort(key=lambda row: int(row.get("worker_slot") or 1))
+        codes = getattr(getattr(app.state, "pairings", None), "items", {})
+        assigned = [c.public() for c in codes.values() if c.device_key == "linux:" + device_id]
+        occupied = {w["worker_slot"] for w in worker_rows}
+        pending = [c for c in assigned if c["worker_slot"] not in occupied]
         result.append({
             "device_id": device_id,
+            "controller_id": primary_id,
+            "controller_online": bool(controller and _recent(controller)),
+            "controller_update_required": bool(controller and controller.get("agent_version") != LINUX_WORKER_DEVICE_CONTROLLER_VERSION),
+            "controller_last_seen_at": (controller or {}).get("last_seen_at"),
+            "pending_workers": pending,
             "device_name": str(meta.get("device_name") or device.get("name") or "Linux 设备"),
             "device_pairing_id": str(meta.get("pairing_id") or ""),
             "proxy_id": str(meta.get("proxy_id") or ""),
@@ -258,7 +273,7 @@ def _device_rows(app: FastAPI) -> list[dict[str, Any]]:
             "install_created_at": device.get("created_at"),
             "install_updated_at": device.get("updated_at"),
             "workers": worker_rows,
-            "worker_count": len(worker_rows),
+            "worker_count": len(worker_rows) + len(pending),
             "authority": "linux-device-v124",
             "device_controller_revision": 127,
         })
@@ -272,6 +287,7 @@ def _unified_device_delete_plan(
     clients: list[dict[str, Any]],
     pairings: list[dict[str, Any]],
     worker_rows: list[dict[str, Any]],
+    windows_devices: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Resolve deletion against authoritative IDs; never group by visible names.
 
@@ -280,7 +296,7 @@ def _unified_device_delete_plan(
     calculated server-side from stored identities, not client-supplied lists.
     """
     kind, sep, identity = str(key).partition(":")
-    if not sep or not identity or kind not in {"linux", "physical", "client", "pairing"}:
+    if not sep or not identity or kind not in {"linux", "windows", "physical", "client", "pairing"}:
         raise ValueError("Invalid device identity")
     devices_by_id = {str(d.get("device_id") or ""): d for d in devices}
     clients_by_id = {str(c.get("client_id") or ""): c for c in clients}
@@ -300,7 +316,11 @@ def _unified_device_delete_plan(
 
     selected_clients: set[str] = set()
     selected_workers: set[str] = set()
-    selected_codes: set[str] = set()
+    managed = key in (windows_devices or {})
+    selected_codes = {pid for pid, code in codes_by_id.items() if code.get("device_key") == key}
+    if managed:
+        selected_clients.update(str(codes_by_id[pid]["bound_client_id"]) for pid in selected_codes
+                                if codes_by_id[pid].get("bound_client_id") in clients_by_id)
     install_id = ""
     if kind == "linux":
         device = devices_by_id.get(identity)
@@ -338,6 +358,10 @@ def _unified_device_delete_plan(
             meta = client.get("metadata") or {}
             if str(meta.get("linux_worker_id") or "") in selected_workers:
                 selected_clients.add(cid)
+    elif kind == "windows" and not managed:
+        raise KeyError("Windows device not found")
+    elif managed:
+        pass
     elif kind == "physical":
         selected_clients = {
             cid for cid, c in clients_by_id.items()
@@ -389,6 +413,8 @@ def _unified_device_delete_plan(
             if str(pair.get("bound_client_id") or "") == cid:
                 selected_codes.add(pair_id)
     for pid in selected_codes:
+        if codes_by_id[pid].get("device_key") not in (None, "", key):
+            raise ValueError("Authorization belongs to another device")
         bound = str(codes_by_id[pid].get("bound_client_id") or "")
         if bound and bound in clients_by_id and bound not in selected_clients:
             raise ValueError("Pairing credential belongs to another device")
@@ -400,7 +426,7 @@ def _unified_device_delete_plan(
             wid = str((clients_by_id[cid].get("metadata") or {}).get("linux_worker_id") or "")
             if wid and worker_owners.get(wid, set()) - {identity}:
                 raise ValueError("Bridge worker identity conflicts with another device")
-    if not (install_id or selected_clients or selected_workers or selected_codes):
+    if not (managed or install_id or selected_clients or selected_workers or selected_codes):
         raise KeyError("Device has no deletable records")
     return {
         "device_key": key,
@@ -446,6 +472,17 @@ def _device_lock_ids_for_delete(
         device_ids.add(identity)
     return sorted(device_ids)
 
+def _provision_failure(result: dict[str, Any], error: Exception) -> str:
+    """Keep the Agent's failure class and helper exit status, never raw stderr."""
+    name = str(result.get("error") or "")
+    if not re.fullmatch(r"[a-z][a-z_0-9]{0,79}", name):
+        name = type(error).__name__
+    helper_exit_code = result.get("helper_exit_code")
+    if type(helper_exit_code) is int:
+        return f"{name} · exit={helper_exit_code}"
+    return name
+
+
 def _create_controller_child(
     store: Any, *, device: dict[str, Any], primary: dict[str, Any], slot: int,
     worker_id: str | None = None,
@@ -463,7 +500,7 @@ def _create_controller_child(
         "worker_slot": slot,
         "provision_state": "provisioning",
         "controller_worker_id": str(primary.get("worker_id") or ""),
-        "shared_device_pairing": True,
+        "shared_device_pairing": False,
         "shared_device_proxy": True,
         "profile_only_isolation": True,
         "proxy_catalog_id": str(device.get("proxy_id") or ""),
@@ -490,7 +527,7 @@ def _create_controller_child(
         "platform": "linux",
         "arch": str(primary.get("arch") or ""),
         "os_version": str(primary.get("os_version") or ""),
-        "agent_version": "0.3.9",
+        "agent_version": primary.get("agent_version") or "",
         "chrome_bridge_version": "",
     }
     with store._lock:
@@ -509,7 +546,7 @@ def _legacy_snapshot(app: FastAPI) -> dict[str, Any]:
         worker_id = str(row.get("worker_id") or "")
         metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
         if (
-            int(metadata.get("device_controller_revision") or 0) == 127
+            str(metadata.get("device_controller_revision")) in {"127", "130"}
             and str(metadata.get("controller_worker_id") or "") in current_primary_ids
             and str(metadata.get("device_id_v124") or "") in current_device_ids
         ):
@@ -587,7 +624,7 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
                     "paired": bool(item.get("bound_client_id")),
                 }
                 for item in pairings
-                if isinstance(item, dict)
+                if isinstance(item, dict) and not item.get("device_key")
             ],
             "proxies": proxies,
         }
@@ -606,6 +643,7 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
             "device_authority_revision": PATCH_REVISION,
             "device_controller_revision": 127,
             "device_id": device_id,
+            "worker_scoped": not pairing_code,
             "device_name": device_name,
             "pairing_id": str(pairing.get("pairing_id") or ""),
             "pairing_prefix": str(pairing.get("prefix") or ""),
@@ -621,7 +659,8 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
         command = (
             f"curl -fsSL {shlex.quote(server + '/bootstrap/linux-worker.sh')} | "
             f"sudo bash -s -- --server {shlex.quote(server)} --enroll-code {shlex.quote(code)} "
-            f"--pairing-code {shlex.quote(pairing_code)} --device-name {shlex.quote(device_name)}"
+            + (f"--pairing-code {shlex.quote(pairing_code)} " if pairing_code else "")
+            + f"--device-name {shlex.quote(device_name)}"
         )
         _persist_install_fields(installs, str(install["install_id"]), metadata=metadata, install_command=command)
         digest = code_hash(code.strip().upper())
@@ -656,6 +695,7 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
             "device_authority_revision": PATCH_REVISION,
             "device_controller_revision": 127,
             "device_id_v124": str(enroll_meta.get("device_id") or ""),
+            "controller_only": bool(enroll_meta.get("worker_scoped")),
             "device_name": pairing_name,
             "device_pairing_id": pairing_id,
             "device_pairing_prefix": str(enroll_meta.get("pairing_prefix") or ""),
@@ -733,6 +773,10 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
     @app.get("/api/admin/linux-devices")
     async def list_linux_devices(request: Request) -> dict[str, Any]:
         admin(request)
+        await app.state.pairings.ensure_loaded()
+        for entry in installs.list_admin():
+            if _is_device_install(entry) and entry.get("worker_id"):
+                await auth.prepare(entry["worker_id"])
         rows = _device_rows(app)
         public_url = _server_url(app, request)
         for device in rows:
@@ -747,6 +791,84 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
     device_create_lock = asyncio.Lock()
     # Serialize slot allocation and provisioning per physical device.
     device_worker_locks: dict[str, asyncio.Lock] = {}
+    auth = WorkerAuthorizations(app, device_worker_locks, LINUX_WORKER_DEVICE_CONTROLLER_VERSION)
+    app.state.worker_authorizations = auth
+
+    async def device_body(request: Request) -> dict:
+        try:
+            body = await request.json()
+        except ValueError as exc:
+            raise HTTPException(400, "无效的请求") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(400, "无效的请求")
+        return body
+
+    def device_name(body: dict) -> str:
+        name = body.get("device_name")
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80 or not name.isprintable():
+            raise HTTPException(422, "请输入 1 到 80 个字符的设备名称")
+        return name.strip()
+
+    @app.post("/api/admin/unified-devices")
+    async def create_device(request: Request) -> dict:
+        admin(request)
+        body = await device_body(request)
+        name = device_name(body)
+        system = str(body.get("system", "")).lower()
+        async with device_create_lock:
+            if system == "windows":
+                return await auth.create_windows(name)
+            if system != "linux":
+                raise HTTPException(422, "请选择 Linux 或 Windows")
+            result = create_install(request, pairing={"device_name": name}, pairing_code="", proxy={})
+            return {"device_key": "linux:" + result["device_id"], "system": "Linux",
+                    "device_id": result["device_id"], "device_name": name,
+                    "install_command": result["install_command"]}
+
+    @app.patch("/api/admin/unified-devices")
+    async def rename_device(request: Request) -> dict:
+        admin(request)
+        body = await device_body(request)
+        name = device_name(body)
+        key = str(body.get("device_key", ""))
+        linux = key.startswith("linux:")
+        device_id = key[6:] if linux else key
+        async with device_worker_locks.setdefault(device_id, asyncio.Lock()):
+            await app.state.pairings.ensure_loaded()
+            if linux:
+                install = installs.get(device_id)
+                if not install or not _is_device_install(install):
+                    raise HTTPException(404, "设备不存在")
+                _persist_install_fields(installs, device_id, name=name, metadata={"device_name": name})
+                with workers._lock:
+                    for enrollment in workers.data["enrollments"].values():
+                        if enrollment.get("install_id") == device_id:
+                            enrollment["name"] = name
+                            enrollment["metadata"]["device_name"] = name
+                    for slot, worker in auth.by_slot(device_id).items():
+                        worker["name"] = name if slot == 1 else f"{name} · Worker {slot}"
+                        worker["metadata"]["device_name"] = name
+                        if worker["metadata"].get("worker_pairing"):
+                            worker["metadata"]["worker_pairing"]["name"] = name
+                    workers._save()
+            else:
+                await auth.windows_name(key)
+            async with auth.codes.lock:
+                if not linux:
+                    auth.codes.windows_devices[key] = name
+                for code in auth.assignments(key).values():
+                    code.name = name
+                await auth.codes.save()
+        return {"device_name": name}
+
+    @app.post("/api/admin/unified-devices/workers")
+    async def add_device_worker(request: Request) -> dict:
+        admin(request)
+        body = await device_body(request)
+        key = str(body.get("device_key", ""))
+        lock_id = key[6:] if key.startswith("linux:") else key
+        async with device_worker_locks.setdefault(lock_id, asyncio.Lock()):
+            return await auth.reserve(key, str(body.get("request_id") or "")[:100])
 
     @app.get("/api/admin/linux-devices/setup-options")
     async def linux_device_setup_options(request: Request) -> dict[str, Any]:
@@ -756,7 +878,10 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
     @app.post("/api/admin/linux-devices")
     async def create_linux_device(request: Request) -> dict[str, Any]:
         admin(request)
-        body = await request.json()
+        body = await device_body(request)
+        if "device_name" in body and "pairing_id" not in body:
+            async with device_create_lock:
+                return create_install(request, pairing={"device_name": device_name(body)}, pairing_code="", proxy={})
         pairing_id = str(body.get("pairing_id") or "").strip()
         proxy_id = str(body.get("proxy_id") or "").strip()
         async with device_create_lock:
@@ -764,7 +889,7 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
             pairing = next((item for item in options["pairing_codes"] if item["pairing_id"] == pairing_id), None)
             proxy = next((item for item in options["proxies"] if item["proxy_id"] == proxy_id), None)
             if not pairing or not pairing.get("enabled") or pairing.get("paired"):
-                raise HTTPException(409, "请选择启用且未配对的设备码")
+                raise HTTPException(409, "请选择启用且未绑定的授权码")
             if not proxy:
                 raise HTTPException(404, "代理不存在，请先在代理管理中添加")
             existing = next(
@@ -790,86 +915,9 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
     @app.post("/api/admin/linux-devices/{device_id}/workers")
     async def add_linux_device_worker(device_id: str, request: Request) -> dict[str, Any]:
         admin(request)
-        lock = device_worker_locks.setdefault(device_id, asyncio.Lock())
-        async with lock:
-            device = next((row for row in _device_rows(app) if row["device_id"] == device_id), None)
-            if not device:
-                raise HTTPException(404, "Linux 设备不存在")
-            primary = next((row for row in device.get("workers", []) if int(row.get("worker_slot") or 0) == 1), None)
-            if not primary:
-                raise HTTPException(409, "请先完成设备首次安装，再增加 Worker")
-            if str(primary.get("agent_version") or "") != LINUX_WORKER_DEVICE_CONTROLLER_VERSION:
-                raise HTTPException(409, f"请先点击设备列表中的更新，将该设备升级到总控 Agent {LINUX_WORKER_DEVICE_CONTROLLER_VERSION} 后再增加 Worker")
-
-            # Reuse unfinished logical identities after a lost acknowledgement.
-            existing_child = next((
-                row for row in workers.list_public()
-                if not row.get("revoked_at")
-                and str((row.get("metadata") or {}).get("device_id_v124") or "") == device_id
-                and str((row.get("metadata") or {}).get("controller_worker_id") or "") == str(primary.get("worker_id") or "")
-                and str((row.get("metadata") or {}).get("provision_state") or "") in {"provisioning", "provisioning_unknown"}
-            ), None)
-            if existing_child:
-                child_id = str(existing_child.get("worker_id") or "")
-                slot = int((existing_child.get("metadata") or {}).get("worker_slot") or 0)
-            else:
-                occupied = {int(row.get("worker_slot") or 0) for row in device.get("workers", [])}
-                occupied.update(
-                    int((row.get("metadata") or {}).get("worker_slot") or 0)
-                    for row in workers.list_public()
-                    if not row.get("revoked_at")
-                    and str((row.get("metadata") or {}).get("device_id_v124") or "") == device_id
-                )
-                slot = next((value for value in range(MIN_SLOT, MAX_SLOT + 1) if value not in occupied), None)
-                if slot is None:
-                    raise HTTPException(409, "此设备已达到 32 个 Worker 上限")
-                child = _create_controller_child(workers, device=device, primary=primary, slot=slot)
-                child_id = str(child.get("worker_id") or "")
-
-            try:
-                command = await app.state.send_linux_worker_command(
-                    str(primary.get("worker_id") or ""),
-                    "provision_worker",
-                    {"worker_id": child_id, "worker_slot": slot, "device_name": str(device.get("device_name") or "")},
-                    wait=True,
-                    timeout=150,
-                )
-                result = command.get("result") if isinstance(command, dict) else {}
-                if not isinstance(result, dict) or result.get("ok") is not True:
-                    failure = result if isinstance(result, dict) else {}
-                    error = str(failure.get("error") or "unknown_error").replace("\r", " ").replace("\n", " ").strip()[:120]
-                    detail = str(failure.get("detail") or "").replace("\r", " ").replace("\n", " ").strip()[:360]
-                    helper_exit = failure.get("helper_exit_code")
-                    suffix = (f" · exit={helper_exit}" if helper_exit is not None else "") + (f" · {detail}" if detail else "")
-                    raise RuntimeError(f"{error}{suffix}")
-            except Exception as exc:
-                # A timeout/lost acknowledgement is not proof of host failure.
-                # Keep the ID so retries reconcile the same profile and slot.
-                _merge_worker_metadata(workers, child_id, {
-                    "provision_state": "provisioning_unknown",
-                    "provision_last_error": str(exc).replace("\r", " ").replace("\n", " ")[:360],
-                })
-                logger.warning(
-                    "Linux Worker provisioning outcome uncertain; retaining identity device_id=%s worker_id=%s slot=%s error=%s",
-                    device_id, child_id, slot, type(exc).__name__,
-                )
-                raise HTTPException(502, "Worker 创建结果暂时无法确认，已保留原 Worker 身份；请稍后重试，系统将继续核对，不会重复创建。")
-
-            _merge_worker_metadata(workers, child_id, {
-                "provision_state": "provisioned",
-                "provision_last_error": "",
-            })
-            return {
-                "created": True,
-                "reused": bool(existing_child),
-                "device_id": device_id,
-                "worker_id": child_id,
-                "worker_slot": slot,
-                "shared_pairing": True,
-                "shared_proxy": True,
-                "profile_only_isolation": True,
-                "worker": next((row for row in _device_rows(app) if row["device_id"] == device_id), {}).get("workers", []),
-            }
+        body = await device_body(request) if await request.body() else {}
+        async with device_worker_locks.setdefault(device_id, asyncio.Lock()):
+            return await auth.reserve("linux:" + device_id, str(body.get("request_id") or "")[:100])
 
     @app.delete("/api/admin/linux-devices/{device_id}")
     async def delete_linux_device(device_id: str, request: Request) -> dict[str, Any]:
@@ -879,6 +927,9 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
             device = next((row for row in _device_rows(app) if row["device_id"] == device_id), None)
             if not device:
                 raise HTTPException(404, "Linux 设备不存在")
+            await auth.codes.ensure_loaded()
+            if auth.assignments("linux:" + device_id) or device.get("controller_id"):
+                raise HTTPException(409, "请使用设备列表中的删除设备操作，确保同时清理授权和连接")
             online = [row for row in device.get("workers", []) if _recent(row)]
             if online:
                 raise HTTPException(409, "设备仍有在线 Worker，请先在目标 Linux 主机卸载后再彻底删除")
@@ -913,6 +964,7 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
             [dict(vars(row)) for row in app.state.registry.clients.values()],
             app.state.pairings.list_public(),
             app.state.linux_workers.list_public(),
+            app.state.pairings.windows_devices,
         )
 
     @app.get("/api/admin/unified-devices/delete-preview")
@@ -949,6 +1001,8 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
             lock_ids = _device_lock_ids_for_delete(
                 initial_plan, _device_rows(app), workers.list_public(),
             )
+            if not key.startswith("linux:"):
+                lock_ids.append(key)
             acquired_locks: list[asyncio.Lock] = []
             try:
                 for lock_id in lock_ids:
@@ -987,6 +1041,9 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
                         await app.state.pairings.delete(pairing_id)
                     except KeyError:
                         pass
+                async with auth.codes.lock:
+                    if auth.codes.windows_devices.pop(key, None) is not None:
+                        await auth.codes.save()
                 return {"deleted": True, **plan}
             finally:
                 for lock in reversed(acquired_locks):

@@ -173,6 +173,8 @@ def install_v17_patch(app: FastAPI) -> FastAPI:
             pairing_rows.append({**row, "connection_status": state, "client": client})
         return {
             "pairing_codes": pairing_rows,
+            "windows_devices": [{"device_key": key, "device_name": name}
+                                for key, name in pairings.windows_devices.items()],
             "clients": clients,
             "routing": dict(registry.api_key_routes),
         }
@@ -243,39 +245,53 @@ def install_v17_patch(app: FastAPI) -> FastAPI:
             device_id = str(body.get("device_id") or (body.get("metadata") or {}).get("device_id") or "").strip()
             if len(device_id) < 8:
                 return JSONResponse({"detail": "Extension device_id is required; update the Chrome Bridge"}, status_code=400)
-            try:
-                pairing = pairings.authorize(raw_code, device_id)
-            except PermissionError as error:
-                return JSONResponse({"detail": str(error)}, status_code=409)
-            if not pairing:
-                return JSONResponse({"detail": "Invalid or disabled pairing code"}, status_code=401)
-            metadata = dict(body.get("metadata") or {})
-            metadata["device_id"] = device_id
-            metadata["pairing_id"] = pairing.pairing_id
-            try:
-                if pairing.bound_client_id and pairing.bound_client_id in registry.clients:
-                    client_id, token = await registry.rotate_token(
-                        pairing.bound_client_id,
-                        name=str(body.get("name") or "Chrome"),
-                        browser_name=str(body.get("browser_name") or "Chrome"),
-                        version=str(body.get("version") or "unknown"),
-                        metadata=metadata,
-                        device_id=device_id,
-                        pairing_id=pairing.pairing_id,
-                    )
-                else:
-                    client_id, token = await registry.register(
-                        str(body.get("name") or "Chrome"),
-                        str(body.get("browser_name") or "Chrome"),
-                        str(body.get("version") or "unknown"),
-                        metadata,
-                        device_id=device_id,
-                        pairing_id=pairing.pairing_id,
-                    )
-                await pairings.bind(pairing.pairing_id, client_id, device_id)
-            except (KeyError, PermissionError) as error:
-                return JSONResponse({"detail": str(error)}, status_code=409)
-            return JSONResponse({"client_id": client_id, "token": token})
+            # Serialize authorization through durable binding. A second first-use
+            # registration must see the first client's ID before minting a token.
+            async with pairings.registration_lock:
+                try:
+                    pairing = pairings.authorize(raw_code, device_id)
+                except PermissionError as error:
+                    return JSONResponse({"detail": str(error)}, status_code=409)
+                if not pairing:
+                    return JSONResponse({"detail": "Invalid or disabled pairing code"}, status_code=401)
+                metadata = dict(body.get("metadata") or {})
+                if pairing.device_key:
+                    # A Windows registration cannot claim a Linux controller or slot.
+                    for key in ("linux_worker_id", "controller_worker_id", "worker_id", "device_key"):
+                        metadata.pop(key, None)
+                metadata["device_id"] = device_id
+                metadata["pairing_id"] = pairing.pairing_id
+                try:
+                    if pairing.bound_client_id and pairing.bound_client_id in registry.clients:
+                        client_id, token = await registry.rotate_token(
+                            pairing.bound_client_id,
+                            name=str(body.get("name") or "Chrome"),
+                            browser_name=str(body.get("browser_name") or "Chrome"),
+                            version=str(body.get("version") or "unknown"),
+                            metadata=metadata,
+                            device_id=device_id,
+                            pairing_id=pairing.pairing_id,
+                        )
+                    else:
+                        if pairing.device_key and pairing.bound_client_id:
+                            # authorize() already verified the same Chrome profile.
+                            # Recover a lost registry entry without leaving an orphan.
+                            async with pairings.lock:
+                                if pairing.bound_client_id not in registry.clients:
+                                    pairing.bound_client_id = None
+                                    await pairings.save()
+                        client_id, token = await registry.register(
+                            str(body.get("name") or "Chrome"),
+                            str(body.get("browser_name") or "Chrome"),
+                            str(body.get("version") or "unknown"),
+                            metadata,
+                            device_id=device_id,
+                            pairing_id=pairing.pairing_id,
+                        )
+                    await pairings.bind(pairing.pairing_id, client_id, device_id)
+                except (KeyError, PermissionError) as error:
+                    return JSONResponse({"detail": str(error)}, status_code=409)
+                return JSONResponse({"client_id": client_id, "token": token})
 
         auth_path = path.startswith("/api/admin/auth/")
         admin_path = path.startswith("/api/admin/") or path == "/api/clients"

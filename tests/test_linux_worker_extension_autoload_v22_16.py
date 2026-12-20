@@ -51,7 +51,9 @@ def test_linux_worker_extension_binding_remains_automatic_and_has_no_manual_pair
     assert "/api/workers/extension-binding-ticket" in agent
     assert "inject_worker_binding" in agent
     assert "/api/extensions/worker-bind" in binding
-    assert "pairing_id=None" in binding
+    assert "pairing_id=code.pairing_id if code else None" in binding
+    assert 'body.get("pairing_code")' not in binding
+    assert 'code.worker_slot != meta.get("worker_slot")' in binding
     assert 'pairingCode: ""' in extension
     assert "X-Pairing-Code" not in extension
 
@@ -65,4 +67,4 @@ def test_shell_launchers_are_syntax_valid():
 def test_runtime_marks_extension_autoload_release_without_changing_bridge_protocol_version():
     runtime = (ROOT / "app" / "runtime_contract.py").read_text(encoding="utf-8")
     assert _runtime_version(runtime) >= (0, 22, 16)
-    assert 'CHROME_BRIDGE_VERSION = "0.22.392"' in runtime
+    assert 'CHROME_BRIDGE_VERSION = "0.22.393"' in runtime

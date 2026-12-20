@@ -160,7 +160,19 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
         if worker_id not in store.data["workers"]:
             raise HTTPException(404, "Worker not found")
         login_sessions.revoke(worker_id)
+        worker = store.data["workers"][worker_id]
+        meta = worker.get("metadata") or {}
+        if (meta.get("worker_scoped") or meta.get("controller_only")) and not meta.get("controller_worker_id"):
+            raise HTTPException(409, "请从设备列表删除总控 Agent")
         store.revoke(worker_id)
+        if meta.get("worker_scoped"):
+            codes = app.state.pairings
+            await codes.ensure_loaded()
+            item = codes.get((meta.get("worker_pairing") or {}).get("pairing_id"))
+            if item and item.device_key == "linux:" + str(meta.get("device_id_v124")):
+                await codes.delete(item.pairing_id)
+                if item.bound_client_id in app.state.registry.clients:
+                    await app.state.registry.delete_client(item.bound_client_id)
         socket = app.state.worker_sockets.pop(worker_id, None)
         if socket:
             await socket.close(code=4003, reason="Worker revoked")
@@ -369,12 +381,17 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
             return
         await websocket.accept()
         app.state.worker_sockets[worker_id] = websocket
+        authorizations = getattr(app.state, "worker_authorizations", None)
+        if authorizations:
+            authorizations.schedule(worker_id)
         try:
             while True:
                 message = await websocket.receive_json()
                 message_type = message.get("type")
                 if message_type == "heartbeat":
                     await websocket.send_json({"type": "heartbeat.ack", "worker": store.heartbeat(worker_id, message.get("data") or {})})
+                    if authorizations and worker_id in authorizations.retry_at:
+                        authorizations.schedule(worker_id)
                 elif message_type == "worker.heartbeat":
                     child_id = str(message.get("worker_id") or "")
                     child = store.data.get("workers", {}).get(child_id)

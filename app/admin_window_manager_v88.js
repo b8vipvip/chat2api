@@ -100,9 +100,9 @@
           <div id="wmTruthStatus" class="muted" style="margin-top:10px"></div>
           <div id="wmSchedulerCapacity" style="margin:12px 0"></div>
           <h3>当前窗口</h3>
-          <div class="scroll"><table><thead><tr><th>窗口标识</th><th>设备码名称</th><th>请求ID</th><th>开启时间</th><th>状态</th><th>截图当前界面</th><th>查看</th></tr></thead><tbody id="wmActiveBody"></tbody></table></div>
+          <div class="scroll"><table><thead><tr><th>窗口标识</th><th>设备名称</th><th>请求ID</th><th>开启时间</th><th>状态</th><th>截图当前界面</th><th>查看</th></tr></thead><tbody id="wmActiveBody"></tbody></table></div>
           <h3 style="margin-top:22px">已关闭窗口</h3>
-          <div class="scroll"><table><thead><tr><th>窗口标识</th><th>设备码名称</th><th>请求ID</th><th>开启时间</th><th>状态</th><th>截图当前界面</th><th>查看</th></tr></thead><tbody id="wmClosedBody"></tbody></table></div>
+          <div class="scroll"><table><thead><tr><th>窗口标识</th><th>设备名称</th><th>请求ID</th><th>开启时间</th><th>状态</th><th>截图当前界面</th><th>查看</th></tr></thead><tbody id="wmClosedBody"></tbody></table></div>
         </div>`;
       content.appendChild(section);
       section.querySelector("#wmRefresh")?.addEventListener("click", () => refresh(true).finally(() => schedulePoll(POLL_MS)));

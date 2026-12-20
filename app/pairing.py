@@ -38,6 +38,10 @@ class PairingCode:
     bound_device_id: str | None = None
     last_paired_at: str | None = None
     source: str = "console"
+    # Server-owned logical device. bound_device_id is the Chrome profile ID.
+    device_key: str = ""
+    worker_slot: int = 0
+    request_id: str = ""
 
     def public(self) -> dict[str, Any]:
         return {
@@ -50,12 +54,14 @@ class PairingCode:
             "bound_device_id": self.bound_device_id,
             "last_paired_at": to_beijing_iso(self.last_paired_at) if self.last_paired_at else None,
             "source": self.source,
+            "device_key": self.device_key,
+            "worker_slot": self.worker_slot,
             "secret_recoverable": bool(self.code_ciphertext),
         }
 
 
 class PairingStore:
-    """Persistent one-device pairing codes.
+    """Persistent per-Worker authorizations and Windows device inventory.
 
     Pairing authentication still compares SHA-256 digests. Starting with v0.18,
     the raw pairing code is additionally encrypted with the server-local data key
@@ -66,6 +72,8 @@ class PairingStore:
     def __init__(self, data_dir: Path) -> None:
         self.path = data_dir / "pairing_codes.json"
         self.items: dict[str, PairingCode] = {}
+        self.windows_devices: dict[str, str] = {}
+        self.registration_lock = asyncio.Lock()
         self.lock = asyncio.Lock()
         self.cipher = _cipher(load_or_create_data_secret(data_dir))
         self.loaded = False
@@ -83,7 +91,12 @@ class PairingStore:
                 if not isinstance(raw, dict):
                     continue
                 item = PairingCode(**raw)
+                owner = payload.get("worker_assignments", {}).get(item.pairing_id, {})
+                item.device_key = owner.get("device_key", "")
+                item.worker_slot = owner.get("worker_slot", 0)
+                item.request_id = owner.get("request_id", "")
                 loaded[item.pairing_id] = item
+            self.windows_devices = dict(payload.get("windows_devices", {}))
             self.items = loaded
         except (OSError, ValueError, TypeError):
             self.items = {}
@@ -95,14 +108,24 @@ class PairingStore:
 
     async def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"pairing_codes": [asdict(item) for item in self.items.values()]}
+        # Keep the previous PairingCode schema readable on rollback.
+        codes, assignments = [], {}
+        for item in self.items.values():
+            fields = asdict(item)
+            owner = {k: fields.pop(k) for k in ("device_key", "worker_slot", "request_id")}
+            if item.device_key:
+                assignments[item.pairing_id] = owner
+            codes.append(fields)
+        payload = {"pairing_codes": codes, "windows_devices": self.windows_devices,
+                   "worker_assignments": assignments}
         serialized = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
         write_private_bytes_atomic(self.path, serialized)
 
     def _encrypt(self, raw: str) -> str:
         return self.cipher.encrypt(raw.encode("utf-8")).decode("ascii")
 
-    async def create(self, name: str = "Chrome 扩展") -> tuple[dict[str, Any], str]:
+    async def create(self, name: str = "Chrome 扩展", *, device_key: str = "",
+                     worker_slot: int = 0, request_id: str = "") -> tuple[dict[str, Any], str]:
         await self.ensure_loaded()
         raw = "pair-" + secrets.token_urlsafe(18)
         item = PairingCode(
@@ -112,10 +135,16 @@ class PairingStore:
             prefix=raw[:12],
             created_at=beijing_now_iso(),
             code_ciphertext=self._encrypt(raw),
+            device_key=device_key, worker_slot=worker_slot, request_id=request_id,
+            source="worker" if device_key else "console",
         )
         async with self.lock:
             self.items[item.pairing_id] = item
-            await self.save()
+            try:
+                await self.save()
+            except Exception:
+                self.items.pop(item.pairing_id, None)
+                raise
         return item.public(), raw
 
     async def seed_legacy(self, code: str) -> None:
@@ -154,6 +183,8 @@ class PairingStore:
                 continue
             if not secrets.compare_digest(item.code_hash, digest):
                 continue
+            if item.device_key.startswith("linux:"):
+                raise PermissionError("Linux Worker authorization requires its device Agent")
             if item.bound_device_id and item.bound_device_id != clean_device:
                 raise PermissionError("Pairing code is already bound to another extension device")
             return item
@@ -163,6 +194,10 @@ class PairingStore:
         await self.ensure_loaded()
         async with self.lock:
             item = self.items[pairing_id]
+            if not item.enabled:
+                raise PermissionError("Worker authorization is disabled")
+            if item.device_key and item.bound_client_id and item.bound_client_id != client_id:
+                raise PermissionError("Worker authorization is already in use")
             if item.bound_device_id and item.bound_device_id != device_id:
                 raise PermissionError("Pairing code is already bound to another extension device")
             item.bound_client_id = client_id

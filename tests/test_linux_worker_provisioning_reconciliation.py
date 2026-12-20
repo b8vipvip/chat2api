@@ -106,11 +106,13 @@ def test_admin_provisioning_keeps_uncertain_worker_identity_and_serializes_per_d
     route = route.split("\n    @app.", 1)[0]
 
     assert "device_worker_locks.setdefault(device_id, asyncio.Lock())" in route
+    assert 'auth.reserve("linux:" + device_id' in route
+    route = (Path(__file__).resolve().parents[1] / "app" / "worker_authorization.py").read_text(encoding="utf-8")
     assert 'in {"provisioning", "provisioning_unknown"}' in route
     assert '"provision_state": "provisioning_unknown"' in route
     assert '"provision_state": "provisioned"' in route
     assert "_delete_worker(workers, child_id)" not in route
-    assert "已保留原 Worker 身份" in route
+    assert "self.retry_at[controller_id]" in route
 
 
 def test_missing_registry_is_a_valid_empty_first_boot_state(tmp_path, monkeypatch):

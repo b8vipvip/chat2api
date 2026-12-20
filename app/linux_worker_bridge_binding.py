@@ -198,12 +198,28 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
         registry.delete_client = delete_client_with_worker_cleanup
         registry._chat2api_linux_worker_binding_v30 = True
 
+    async def authorization(worker):
+        meta = worker.get("metadata") or {}
+        if worker.get("enabled") is False or meta.get("controller_only"):
+            raise HTTPException(409, "Worker is disabled or has not been created")
+        if not meta.get("worker_scoped"):
+            return None
+        await app.state.pairings.ensure_loaded()
+        code = app.state.pairings.get((meta.get("worker_pairing") or {}).get("pairing_id"))
+        if (not code or not code.enabled or code.worker_slot != meta.get("worker_slot")
+                or code.device_key != "linux:" + str(meta.get("device_id_v124"))):
+            raise HTTPException(409, "Worker authorization is unavailable")
+        return code
+
     @app.post("/api/workers/extension-binding-ticket")
     async def issue_extension_binding_ticket(request: Request) -> dict[str, Any]:
         auth_worker_id = _safe_text(request.headers.get("x-worker-id"), 120)
         worker_token = str(request.headers.get("x-worker-token") or "")
         if not auth_worker_id or not worker_token or not workers.authenticate(auth_worker_id, worker_token):
             raise HTTPException(401, "Invalid Worker credentials")
+        auth = getattr(app.state, "worker_authorizations", None)
+        if auth and (workers.data["workers"][auth_worker_id].get("metadata") or {}).get("controller_only"):
+            await auth.prepare(auth_worker_id)
         worker_id = _safe_text(request.headers.get("x-target-worker-id"), 120) or auth_worker_id
         worker = workers.data["workers"].get(worker_id)
         if not worker or worker.get("revoked_at"):
@@ -213,6 +229,7 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
             if str(metadata.get("controller_worker_id") or "") != auth_worker_id:
                 raise HTTPException(403, "Target Worker does not belong to this device controller")
 
+        await authorization(worker)
         current_client_id = _safe_text(worker.get("extension_client_id"), 160)
         if current_client_id:
             if current_client_id in registry.clients:
@@ -273,6 +290,7 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
         if not worker or worker.get("revoked_at"):
             raise HTTPException(409, "Worker is unavailable")
 
+        code = await authorization(worker)
         metadata = dict(body.get("metadata") or {}) if isinstance(body.get("metadata"), dict) else {}
         safe_metadata = {
             "runtime_id": _safe_text(metadata.get("runtime_id"), 160),
@@ -284,10 +302,22 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
         }
         safe_metadata = {key: value for key, value in safe_metadata.items() if value not in {"", None}}
 
+        if (code and code.bound_client_id and code.bound_client_id not in registry.clients
+                and client_id in ("", code.bound_client_id)
+                and worker.get("extension_client_id") in ("", None, code.bound_client_id)):
+            # A one-use ticket for this exact slot can recover a missing registry
+            # row. Never bypass authentication for any existing client.
+            async with app.state.pairings.lock:
+                code.bound_client_id = code.bound_device_id = None
+                await app.state.pairings.save()
+            client_id = ""
+
         if client_id:
             if not await registry.authenticate(client_id, client_token):
                 raise HTTPException(401, "Invalid extension credentials")
             item = registry.clients.get(client_id)
+            if code and item and item.pairing_id and item.pairing_id != code.pairing_id:
+                raise HTTPException(409, "Extension belongs to another Worker authorization")
             if item and item.device_id and str(item.device_id) != device_id:
                 raise HTTPException(409, "Extension credentials belong to another device_id")
             previous_worker = _safe_text((item.metadata or {}).get("linux_worker_id"), 120) if item else ""
@@ -297,9 +327,19 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
                     raise HTTPException(409, "Extension is already bound to another active Linux Worker")
 
         current_client_id = _safe_text(worker.get("extension_client_id"), 180)
+        if code and code.bound_client_id and code.bound_client_id not in (current_client_id, client_id):
+            raise HTTPException(409, "Worker authorization is already bound")
         if current_client_id and current_client_id != client_id:
             if client_online(current_client_id):
                 raise HTTPException(409, "Linux Worker already has an online bound extension")
+            if code and code.bound_client_id == current_client_id:
+                # Only an authenticated, single-use ticket for this exact slot
+                # may replace the offline Bridge after profile storage loss.
+                async with app.state.pairings.lock:
+                    code.bound_client_id = code.bound_device_id = None
+                    await app.state.pairings.save()
+                if current_client_id in registry.clients:
+                    await registry.delete_client(current_client_id)
             workers.clear_extension_binding(binding.worker_id, expected_client_id=current_client_id)
             await clear_registry_binding_metadata(current_client_id)
 
@@ -312,7 +352,7 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
                 _safe_text(body.get("version"), 40) or "unknown",
                 safe_metadata,
                 device_id=device_id,
-                pairing_id=None,
+                pairing_id=code.pairing_id if code else None,
             )
             created = True
 
@@ -325,6 +365,12 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
 
         await ensure_binding_metadata(client_id, binding.worker_id, device_id)
         await sync_client(client_id)
+        if code:
+            state = await app.state.reconcile_worker_authorization(binding.worker_id)
+            if state.get("status") != "bound":
+                if created:
+                    await registry.delete_client(client_id)
+                raise HTTPException(409, "Worker authorization could not be bound")
 
         result: dict[str, Any] = {
             "bound": True,

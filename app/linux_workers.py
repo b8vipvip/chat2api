@@ -178,6 +178,13 @@ class LinuxWorkerStore:
             incoming = dict(payload.get("metadata") or {}) if isinstance(payload.get("metadata"), dict) else {}
             # Resource history is server-owned; never accept a client-supplied replacement.
             incoming.pop("host_resources_history", None)
+            # Agent versions report different controller revisions. A heartbeat
+            # cannot change the server's ownership, authorization or slot.
+            for key in ("controller_worker_id", "device_id_v124", "worker_slot",
+                        "device_authority_revision", "device_controller_revision",
+                        "worker_pairing", "device_pairing_id", "controller_only",
+                        "provision_state", "worker_scoped", "shared_device_pairing"):
+                incoming.pop(key, None)
             existing = dict(worker.get("metadata") or {}) if isinstance(worker.get("metadata"), dict) else {}
             bridge = existing.get("bridge") if isinstance(existing.get("bridge"), dict) else None
             existing.update(incoming)

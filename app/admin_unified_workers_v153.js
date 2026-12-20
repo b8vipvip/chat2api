@@ -24,7 +24,7 @@
     const panel=document.createElement("div");
     panel.className="panel";
     panel.id="windowsDeviceListPanelV155";
-    panel.innerHTML='<h3 style="margin:0 0 12px">设备列表</h3><div class="toolbar"><button type="button" class="action" id="refreshWindowsDevicesV155">刷新设备</button><button type="button" class="action good" id="newWindowsDeviceV155">新增设备码</button></div><div class="v153-muted" id="windowsDeviceSummaryV155"></div><div class="scroll"><table id="windowsDeviceTableV155"><thead><tr><th>设备名称</th><th>设备标识</th><th>状态</th><th>Worker数量</th><th>系统</th><th>网络</th><th>最后在线</th><th>操作</th></tr></thead><tbody id="windowsDeviceRowsV155"><tr><td colspan="8">正在获取设备信息…</td></tr></tbody></table></div>';
+    panel.innerHTML='<h3 style="margin:0 0 12px">设备列表</h3><div class="toolbar"><button type="button" class="action" id="refreshWindowsDevicesV155">刷新设备</button><button type="button" class="action good" id="newWindowsDeviceV155">新增设备</button></div><div class="v153-muted" id="windowsDeviceSummaryV155"></div><div class="scroll"><table id="windowsDeviceTableV155"><thead><tr><th>设备名称</th><th>设备标识</th><th>状态</th><th>Worker数量</th><th>系统</th><th>网络</th><th>最后在线</th><th>操作</th></tr></thead><tbody id="windowsDeviceRowsV155"><tr><td colspan="8">正在获取设备信息…</td></tr></tbody></table></div>';
     return panel;
   }
   async function refreshWindowsDevices() {
@@ -338,6 +338,10 @@
       if(used.has(id))return;
       group.clients.push(client);used.add(id);ownerByClient.set(id,group);
     };
+    for(const d of payload?.windows_devices||[]){
+      const key=text(d.device_key);
+      if(key)ensure(key,{id:key.slice(key.indexOf(":")+1),windows:d});
+    }
     const workerById=new Map();
     for(const d of devices||[]){
       const id=text(d.device_id);if(!id)continue;
@@ -346,6 +350,8 @@
       if(pairing)byPair.set(pairing,group);
       for(const w of d.workers||[]){
         const workerId=text(w.worker_id);if(workerId)workerById.set(workerId,group);
+        const authorization=text(w.metadata?.worker_pairing?.pairing_id);
+        if(authorization)byPair.set(authorization,group);
         attach(group,w.extension_client_id);
       }
     }
@@ -356,7 +362,9 @@
       const physical=text(code.bound_device_id||client?.device_id||client?.metadata?.device_id);
       const key=physical?"physical:"+physical:
         (text(code.bound_client_id)?"client:"+text(code.bound_client_id):"pairing:"+pairing);
-      const group=byPair.get(pairing)||ownerByClient.get(text(code.bound_client_id))||ensure(key,{id:physical});
+      const owner=text(code.device_key);
+      if(owner&&!groups.has(owner))continue;
+      const group=groups.get(owner)||byPair.get(pairing)||ownerByClient.get(text(code.bound_client_id))||ensure(key,{id:physical});
       if(!group.codes.some(row=>text(row.pairing_id)===pairing))group.codes.push(code);
       attach(group,code.bound_client_id);
     }
@@ -384,6 +392,7 @@
   }
   function systemOf(group){
     if(group.linux)return "Linux";
+    if(group.windows)return "Windows";
     for(const client of group.clients){
       const m=client.metadata||{};
       // Chrome runtime.getPlatformInfo() reports "win", "mac" and "linux".
@@ -403,28 +412,30 @@
     const codes=group.codes;
     const clients=group.clients;
     const workers=group.linux?.workers||[];
-    const live=clients.some(c=>c.online===true&&c.connection_enabled!==false) ||
+    const live=group.linux?.controller_online||clients.some(c=>c.online===true&&c.connection_enabled!==false) ||
       workers.some(linuxOnline);
     const paired=codes.some(c=>c.pairing_status==="paired"||c.paired===true||c.bound_client_id);
     const disabled=codes.length>0&&codes.every(c=>c.enabled===false);
-    const name=codes[0]?.name||group.linux?.device_name||clients[0]?.device_name||
+    const name=group.windows?.device_name||group.linux?.device_name||codes[0]?.name||clients[0]?.device_name||
       clients[0]?.name||group.id||"待命名设备";
     const os=systemOf(group);
     const orphanLinuxBridge=!group.linux&&os==="Linux";
     const bridgeBindingConflict=clients.some(c=>c.metadata?.linux_bridge_binding_conflict===true);
     const bridgeBindingLabel=bridgeBindingConflict?"Bridge 绑定冲突":
       clients.some(c=>text(c.metadata?.linux_worker_id))?"Worker 关联缺失":"未绑定 Linux Worker";
-    const status=live?"在线":disabled?"停用":
-      group.linux?({"pending":"待安装","installing":"安装中","enrolling":"注册中","failed":"安装失败"}[group.linux.install_state]||"离线"):
-      orphanLinuxBridge?"Bridge未关联":clients.length||paired?"离线":"待配对";
+    const uninstalled=group.linux&&!group.linux.controller_id&&!workers.length&&["pending","failed"].includes(group.linux.install_state);
+    const status=uninstalled?"未安装":live?"在线":disabled?"停用":
+      group.linux?({"pending":group.linux.controller_id?"离线":"未安装","installing":"安装中","enrolling":"注册中","failed":"安装失败"}[group.linux.install_state]||"离线"):
+      orphanLinuxBridge?"Bridge未关联":clients.length||paired?"离线":group.windows?"未连接":"待绑定";
     const tone=live?"good":disabled?"bad":status==="离线"?"bad":"warn";
-    const count=group.linux?workers.filter(w=>!w.revoked_at).length:clients.length;
+    const count=group.linux?group.linux.worker_count??workers.filter(w=>!w.revoked_at).length:
+      clients.length+codes.filter(c=>!clients.some(client=>client.client_id===c.bound_client_id)).length;
     const primary=clients.find(c=>c.online===true&&c.connection_enabled!==false)||clients[0];
     const bridge=workers.find(w=>!w.revoked_at)?.metadata?.bridge||{};
     const net=primary?.metadata?.network_country_code||primary?.metadata?.network_probe_status||
       bridge.network_country_code||bridge.network_probe_status||"-";
-    const last=[...clients.map(c=>c.last_seen_at),...workers.map(w=>w.last_seen_at)]
-      .filter(Boolean).sort().at(-1)||group.linux?.install_updated_at;
+    const last=[...clients.map(c=>c.last_seen_at),...workers.map(w=>w.last_seen_at),group.linux?.controller_last_seen_at]
+      .filter(Boolean).sort().at(-1);
     const lastDate=last&&Number.isFinite(Date.parse(last))?
       new Date(last).toLocaleString("zh-CN",{hour12:false}):"-";
 
@@ -442,25 +453,29 @@
       return '<button type="button" class="action '+extraClass+'" '+choice+'>'+label+'</button>';
     };
     let actions="";
+    if(group.linux||group.windows){
+      actions+='<button type="button" class="action" data-rename-host="'+esc(group.key)+'">改名</button>';
+    }else if(codes.length)actions+=actionButton("rename","改名");
     if(codes.length){
       const mixed=codes.some(c=>c.enabled!==false)&&codes.some(c=>c.enabled===false);
       const toggleLabel=mixed?"启用/停用":codes.every(c=>c.enabled===false)?"启用":"停用";
-      actions+=actionButton("rename","改名");
-      actions+=actionButton("copy","复制");
       actions+=actionButton("toggle",toggleLabel);
+    }
+    if(group.linux||os==="Windows"){
+      actions+='<button type="button" class="action good" data-add-worker="'+esc(group.key)+'">新增 Worker</button>';
     }
     if(group.linux){
       const id=esc(group.linux.device_id);
-      actions+='<button type="button" class="action good" data-device-add-worker="'+id+'"'+
-        (workers.some(w=>!w.revoked_at)?"":' disabled title="请先完成 Linux 设备安装"')+'>增加 Worker</button>'+
-        '<button type="button" class="action" data-device-diagnostics="'+id+'">诊断日志</button>'+
-        '<button type="button" class="action" data-device-upgrade="'+id+'">更新</button>';
+      if(group.linux.controller_id||workers.length){
+        if(group.linux.controller_id)actions+='<button type="button" class="action" data-proxy-worker="'+esc(group.linux.controller_id)+'">代理设置</button>';
+        actions+='<button type="button" class="action" data-device-diagnostics="'+id+'">诊断日志</button>'+
+          '<button type="button" class="action" data-device-upgrade="'+id+'">更新</button>';
+      }
     }else if(primary?.client_id){
       actions+='<button type="button" class="action" data-windows-device-update="'+esc(primary.client_id)+'">更新</button>';
     }
-    if(!group.linux&&!clients.length&&codes.length){
-      actions+='<button type="button" class="action" data-open-linux-create-v160="1">Linux 安装</button>';
-    }
+    const command=uninstalled&&group.linux.install_command?
+      ' <button type="button" class="action" data-copy-install="'+esc(group.key)+'">复制命令</button>':"";
     // Physical-device deletion applies to all equipment rows, including
     // unpaired and orphan Chrome Bridge records with no pairing credential.
     actions+='<button type="button" class="action danger" data-unified-delete-device="'+esc(group.key)+'">删除设备</button>';
@@ -468,7 +483,8 @@
     return '<tr data-v160-device-key="'+esc(group.key)+'"><td><b>'+esc(name)+'</b>'+
       (physicalId?'<div class="v153-muted">'+esc(physicalId)+'</div>':"")+
       (orphanLinuxBridge?'<div class="v153-muted" style="color:#f59e0b">'+esc(bridgeBindingLabel)+'</div>':"")+'</td>'+
-      '<td><span class="v124-pill '+tone+'">'+esc(status)+'</span></td>'+
+      '<td><span class="v124-pill '+tone+'">'+esc(status)+'</span>'+command+
+        (group.linux?.controller_update_required?'<div class="v153-muted">请更新 Agent 以创建新 Worker</div>':"")+'</td>'+
       '<td>'+esc(os)+'</td><td>'+count+'</td>'+
 
       '<td>'+esc(net)+'</td><td>'+esc(lastDate)+'</td>'+
@@ -477,18 +493,18 @@
 
   function choiceMarkup(group,action){
     if(!group||!Array.isArray(group.codes)||group.codes.length<2)return "";
-    const labels={rename:"改名",copy:"复制",toggle:"启用/停用"};
+    const labels={rename:"改名",toggle:"启用/停用"};
     if(!Object.prototype.hasOwnProperty.call(labels,action))return "";
-    return '<div class="dialogHead"><b>选择设备凭据 · '+labels[action]+'</b>'+
+    return '<div class="dialogHead"><b>选择 Worker 授权码 · '+labels[action]+'</b>'+
       '<button type="button" class="action" data-v161-close-code-choice="1">关闭</button></div>'+
-      '<div class="dialogBody"><p class="muted">此设备关联多个凭据，请选择要操作的那一个。这里不会删除实体设备或 Worker。</p>'+
+      '<div class="dialogBody"><p class="muted">请选择要操作的 Worker。这里不会删除实体设备或 Worker。</p>'+
       '<div class="v161-choice-list">'+group.codes.map((c,index)=>{
         const id=esc(c.pairing_id);
         const label=action==="toggle"?(c.enabled===false?"启用":"停用"):labels[action];
         return '<button type="button" class="action" data-pairing-list-action="'+action+'" data-pairing-id="'+id+'"'+
           (action==="rename"?' data-pairing-name="'+esc(c.name||"")+'"':"")+
           (action==="toggle"?' data-enable="'+(c.enabled?"0":"1")+'"':"")+
-          ' title="'+esc(c.prefix||"")+'">凭据 '+(index+1)+' · '+label+'</button>';
+          ' title="'+esc(c.name||"")+'">Worker '+(c.worker_slot||index+1)+' · '+label+'</button>';
       }).join("")+'</div></div>';
   }
 
@@ -534,6 +550,11 @@
     if(ext?.online===true && ext.connection_enabled!==false){
       return onlineRuntimeState(ext);
     }
+    if(!worker.extension_client_id&&worker.metadata?.worker_scoped){
+      if(worker.metadata.provision_state==="provisioning_unknown")return workerState("等待 Agent 重试","warn");
+      if(worker.metadata.provision_state==="provisioning")return workerState("等待 Agent 创建","warn");
+      return workerState("等待 Agent 绑定","warn");
+    }
     const seen=Date.parse(worker.last_seen_at||"");
     if(Number.isFinite(seen)&&Date.now()-seen>45000)return workerState("离线","bad");
     const raw=text(worker.status).toLowerCase();
@@ -563,6 +584,18 @@
     return '<code title="'+esc(client?.online===true?"扩展当前上报版本":"最近上报版本")+'">'+
       esc(version)+'</code>';
   }
+  function copyButton(id){
+    return id?'<button type="button" class="action" data-copy-authorization="'+esc(id)+'">复制授权码</button>':"";
+  }
+  function waitingWorker(group,code){
+    const linux=Boolean(group.linux);
+    const label=group.linux?.device_name||group.windows?.device_name||code.name;
+    const status=code.enabled===false?"已停用":linux?"等待 Agent 安装":"待绑定";
+    const remove=linux?"":'<button type="button" class="action danger" data-remove-reservation="'+esc(code.pairing_id)+'">删除</button>';
+    return '<tr data-pending-worker="'+esc(code.pairing_id)+'"><td>Worker '+esc(code.worker_slot||1)+'</td><td>'+
+      esc(label)+'</td><td>'+(linux?"Linux":"Windows")+'</td><td>—</td><td>—</td><td>'+workerState(status,"warn")+
+      '</td><td>—</td><td>—</td><td>—</td><td><div class="v160-actions">'+copyButton(code.pairing_id)+remove+'</div></td></tr>';
+  }
   function renderWorkers(){
     if(document.querySelector('[data-v121-inline-editing="1"]'))return;
     const target=el("unifiedWorkerRowsV160");if(!target)return;
@@ -575,26 +608,36 @@
     const rows=[];
     const workerById=new Map(getLinux().flatMap(d=>(d.workers||[]).map(w=>[text(w.worker_id),w])));
     const clientsById=new Map((data.clients||[]).map(c=>[text(c.client_id),c]));
+    const codesByClient=new Map((data.pairing_codes||[]).filter(c=>c.bound_client_id).map(c=>[text(c.bound_client_id),c]));
+    for(const group of displayedGroups.values()){
+      const pending=group.linux?group.linux.pending_workers||[]:
+        group.codes.filter(c=>!clientsById.has(text(c.bound_client_id)));
+      for(const code of [...pending].sort((a,b)=>a.worker_slot-b.worker_slot))rows.push(waitingWorker(group,code));
+    }
     const cell=(row,key)=>row.querySelector('td[data-chat2api-column-key="'+key+'"]')?.innerHTML||"-";
     for(const row of document.querySelectorAll("#extensionDeviceBody tr[data-client-id]")){
       const id=esc(row.dataset.clientId||"");
       const client=clientsById.get(text(row.dataset.clientId));
-      const os=client?systemOf({linux:null,clients:[client]}):"未识别";
-      rows.push('<tr data-unified-worker-id="'+id+'"><td>'+cell(row,"client_id")+'</td><td>'+cell(row,"device_name")+
+      const code=codesByClient.get(text(row.dataset.clientId));
+      const host=displayedGroups.get(code?.device_key)?.windows;
+      const os=host?"Windows":client?systemOf({linux:null,clients:[client]}):"未识别";
+      rows.push('<tr data-unified-worker-id="'+id+'"><td>'+cell(row,"client_id")+'</td><td>'+(host?esc(host.device_name):cell(row,"device_name"))+
         '</td><td>'+esc(os)+'</td><td>'+workerVersion(client,null)+'</td><td>'+cell(row,"account_type")+'</td><td>'+windowsWorkerState(client)+
         '</td><td>'+cell(row,"occupancy")+'</td><td>'+cell(row,"worker_settings")+
-        '</td><td>'+cell(row,"chatgpt")+'</td><td>'+cell(row,"actions")+'</td></tr>');
+        '</td><td>'+cell(row,"chatgpt")+'</td><td>'+'<div class="v160-actions">'+copyButton(code?.pairing_id||client?.pairing_id)+cell(row,"actions")+'</div>'+'</td></tr>');
     }
     for(const row of document.querySelectorAll("#linuxWorkerRowsV155 tr[data-linux-worker-id]")){
       const t=row.cells;if(t.length<8)continue;
       const worker=workerById.get(text(row.dataset.linuxWorkerId));
       const ext=clientsById.get(text(worker?.extension_client_id));
-      rows.push('<tr data-unified-worker-id="'+esc(text(worker?.extension_client_id)||"")+'"><td><code>'+esc(text(worker?.extension_client_id)||"—（扩展未绑定）")+'</code>'+
+      const displayId=worker?.metadata?.worker_scoped&&!text(worker.extension_client_id)?
+        esc("Worker "+worker.worker_slot):esc(text(worker?.extension_client_id)||"—（扩展未绑定）");
+      rows.push('<tr data-unified-worker-id="'+esc(text(worker?.extension_client_id)||"")+'"><td><code>'+displayId+'</code>'+
         '</td><td>'+t[5].innerHTML+'</td><td>Linux</td><td>'+workerVersion(ext,worker)+'</td><td>'+t[1].innerHTML+
         '</td><td>'+linuxWorkerState(worker,ext)+'</td><td>'+t[3].innerHTML+'</td><td>'+t[4].innerHTML+
-        '</td><td>'+t[6].innerHTML+'</td><td>'+t[7].innerHTML+'</td></tr>');
+        '</td><td>'+t[6].innerHTML+'</td><td>'+'<div class="v160-actions">'+copyButton(worker?.metadata?.worker_pairing?.pairing_id||codesByClient.get(text(worker?.extension_client_id))?.pairing_id)+t[7].innerHTML+'</div>'+'</td></tr>');
     }
-    target.innerHTML=rows.join("")||'<tr><td colspan="10" class="v153-muted">暂无 Worker。设备安装或配对完成后会显示在这里。</td></tr>';
+    target.innerHTML=rows.join("")||'<tr><td colspan="10" class="v153-muted">暂无 Worker。请在设备列表中点击「新增 Worker」。</td></tr>';
     const status=el("unifiedWorkerSummaryV160");
     if(status)status.textContent="Worker："+rows.length+"（包含 Windows 与 Linux）";
   }
@@ -605,11 +648,11 @@
     displayedGroups=new Map(groups.map(group=>[group.key,group]));
     const body=el("unifiedDeviceRowsV160");
     if(body)body.innerHTML=groups.map(renderDevice).join("")||
-      '<tr><td colspan="7" class="v153-muted">暂无设备。点击新增设备生成配对码。</td></tr>';
+      '<tr><td colspan="7" class="v153-muted">暂无设备。请先新增设备，再为它新增 Worker。</td></tr>';
     const total=el("unifiedDeviceSummaryV160");
     if(total)total.textContent="设备："+groups.length+" · Linux："+groups.filter(g=>g.linux).length+
       " · 未关联 Linux Worker 的 Bridge："+groups.filter(g=>!g.linux&&systemOf(g)==="Linux").length+
-      " · 未配对："+groups.filter(g=>!g.clients.length&&!g.linux).length;
+      " · 未连接："+groups.filter(g=>!g.clients.length&&!g.linux).length;
     renderWorkers();
   }
   async function refresh(){
@@ -625,6 +668,56 @@
     try{await task;}finally{if(refreshing===task)refreshing=null;}
   }
 
+  async function deviceRequest(path,body,method="POST"){
+    const response=await fetch("/api/admin/unified-devices"+path,{
+      method,credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)
+    });
+    const result=await response.json();
+    if(!response.ok)throw new Error(result.detail||"设备操作失败");
+    return result;
+  }
+  const pendingRequests=new Map();
+  async function handleAction(button){
+    const {addWorker,copyInstall,copyAuthorization,renameHost,removeReservation}=button.dataset;
+    const key=addWorker||copyInstall||renameHost;
+    const group=displayedGroups.get(key);
+    if(copyAuthorization||copyInstall){
+      let value=group?.linux?.install_command;
+      if(copyAuthorization){
+        const response=await fetch("/api/admin/pairing-codes/"+encodeURIComponent(copyAuthorization)+"/secret",
+          {credentials:"same-origin",cache:"no-store"});
+        const result=await response.json();
+        if(!response.ok)throw new Error(result.detail||"获取授权码失败");
+        value=result.code;
+      }
+      if(!value)throw new Error("内容暂不可用，请刷新后重试");
+      try{await navigator.clipboard.writeText(value);}
+      catch(_){prompt("浏览器不允许自动复制，请手动复制",value);return;}
+      const label=button.textContent;
+      button.textContent="已复制";
+      setTimeout(()=>{button.textContent=label;},1400);
+      return;
+    }
+    if(addWorker){
+      if(!pendingRequests.has(key)){
+        const id=Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+        pendingRequests.set(key,id);
+      }
+      await deviceRequest("/workers",{device_key:key,request_id:pendingRequests.get(key)});
+      pendingRequests.delete(key);
+    }else if(renameHost){
+      const name=prompt("设备名称",group?.linux?.device_name||group?.windows?.device_name);
+      if(!name?.trim())return;
+      await deviceRequest("",{device_key:key,device_name:name.trim()},"PATCH");
+    }else if(removeReservation){
+      if(!confirm("删除这个尚未绑定的 Worker 并吊销授权码？"))return;
+      const response=await fetch("/api/admin/pairing-codes/"+encodeURIComponent(removeReservation),{
+        method:"DELETE",credentials:"same-origin"
+      });
+      if(!response.ok)throw new Error("删除失败，请刷新后重试");
+    }
+    await refresh();
+  }
   async function removeDevice(deviceKey){
     const previewRes=await fetch("/api/admin/unified-devices/delete-preview?key="+encodeURIComponent(deviceKey),{
       credentials:"same-origin",cache:"no-store",
@@ -632,11 +725,11 @@
     const preview=await previewRes.json().catch(()=>({}));
     if(!previewRes.ok)throw new Error(preview.detail||"设备删除预检失败");
     const group=displayedGroups.get(deviceKey);
-    const title=group?.codes?.[0]?.name||group?.linux?.device_name||group?.clients?.[0]?.device_name||deviceKey;
+    const title=group?.windows?.device_name||group?.codes?.[0]?.name||group?.linux?.device_name||group?.clients?.[0]?.device_name||deviceKey;
     const message="确定彻底删除设备「"+title+"」？\n"+
       "将清理："+Number(preview.clients||0)+" 个 Chrome Bridge、"+
       Number(preview.workers||0)+" 个 Linux Worker、"+
-      Number(preview.pairing_codes||0)+" 个配对凭据、"+
+      Number(preview.pairing_codes||0)+" 个授权码、"+
       Number(preview.linux_installations||0)+" 条 Linux 安装记录。\n"+
       "已有连接将被断开，设备需要重新注册才能使用；已删除记录不可恢复。\n"+
       (group?.linux?"如 Linux 主机仍运行 Agent，请在主机上另外卸载。":"")+
@@ -673,7 +766,6 @@
     root.innerHTML='<div class="panel"><h3>设备列表</h3><div class="toolbar">'+
       '<button type="button" class="action good" id="unifiedCreateDeviceV160">新增设备</button>'+
       '<button type="button" class="action" id="unifiedRefreshV160">刷新</button>'+
-      '<button type="button" class="action" data-open-linux-create-v160="1">Linux 安装</button>'+
       '<button type="button" class="action" id="unifiedProxyV160">代理管理</button></div>'+
       '<div id="unifiedDeviceSummaryV160" class="v153-muted"></div>'+
       '<div class="scroll"><table id="unifiedDeviceTableV160"><thead><tr><th>设备名称 / 标识</th><th>状态</th><th>系统</th><th>Worker 数量</th><th>网络</th><th>最后在线</th><th>操作</th></tr></thead>'+
@@ -687,15 +779,32 @@
     chooser.id="v161DeviceCodeChooser";
     chooser.setAttribute("aria-label","选择要操作的设备凭据");
     root.appendChild(chooser);
-    el("unifiedCreationHostV160").appendChild(create);
-    create.style.marginTop="0";
+    create.hidden=true;
+    el("unifiedCreationHostV160").innerHTML=
+      '<form id="newHostForm" class="toolbar"><label>设备名称 <input name="device_name" required maxlength="80" placeholder="例如 tx-03a"></label>'+
+      '<label>设备系统 <select name="system"><option>Linux</option><option>Windows</option></select></label>'+
+      '<button class="action good" type="submit">创建设备</button>'+
+      '<button class="action" type="button" id="cancelNewHost">取消</button></form>';
+    el("cancelNewHost").onclick=()=>{el("unifiedCreationHostV160").hidden=true;};
+    el("newHostForm").onsubmit=async event=>{
+      event.preventDefault();
+      const form=event.currentTarget,button=form.querySelector('button[type="submit"]');
+      if(button.disabled)return;
+      button.disabled=true;
+      try{
+        await deviceRequest("",Object.fromEntries(new FormData(form)));
+        form.reset();el("unifiedCreationHostV160").hidden=true;
+        await refresh();
+      }catch(error){alert(error.message);}
+      finally{button.disabled=false;}
+    };
     pairing.hidden=true;
     legacy.hidden=true;
     document.documentElement.dataset.chat2apiUnifiedDeviceConsole="v160";
     const header=()=>{if(section.classList.contains("active")&&el("pageTitle"))el("pageTitle").textContent="Worker管理";};
     el("unifiedCreateDeviceV160").addEventListener("click",()=>{
       const host=el("unifiedCreationHostV160");host.hidden=!host.hidden;
-      if(!host.hidden)el("pairingName")?.focus();
+      if(!host.hidden)el("newHostForm").elements.device_name.focus();
     });
     el("unifiedRefreshV160").addEventListener("click",()=>refresh().catch(e=>{el("unifiedDeviceSummaryV160").textContent=e.message;}));
     el("unifiedProxyV160").addEventListener("click",()=>el("proxyManagerV124")?.click());
@@ -743,8 +852,12 @@
         if(chooser.open)chooser.close();
         return;
       }
-      const install=event.target.closest("[data-open-linux-create-v160]");
-      if(install){event.preventDefault();el("createLinuxDeviceV124")?.click();}
+      const button=event.target.closest("[data-add-worker],[data-copy-install],[data-copy-authorization],[data-rename-host],[data-remove-reservation]");
+      if(button&&!button.disabled){
+        event.preventDefault();
+        button.disabled=true;
+        handleAction(button).catch(error=>alert(error.message)).finally(()=>{button.disabled=false;});
+      }
     });
     document.addEventListener("chat2api:extensions-loaded",()=>{extensionsLoaded=true;render();});
     document.addEventListener("chat2api:linux-devices-loaded",()=>{linuxLoaded=true;render();});
@@ -760,7 +873,7 @@
       }
     },15000);
   }
-  globalThis[KEY]=Object.freeze({aggregate,deviceMarkup:renderDevice,choiceMarkup,windowsWorkerState,linuxWorkerState,render,refresh,version:"v162"});
+  globalThis[KEY]=Object.freeze({aggregate,deviceMarkup:renderDevice,choiceMarkup,windowsWorkerState,linuxWorkerState,render,refresh,waitingWorker,copyButton,version:"v162"});
   if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",boot,{once:true});
   else boot();
 })();

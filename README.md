@@ -3,13 +3,22 @@
 ## 当前版本与运行契约
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.392`
-- Chrome Bridge：`0.22.392`
+- Server runtime / console：`0.22.393`
+- Chrome Bridge：`0.22.393`
 - 用户控制台：`/console`
 - 运行中的服务端可通过 `GET /version` 查询服务器运行时、Chrome Bridge 与功能契约版本。
 - 完整版本规则见 `docs/VERSIONING.md`。
 
 语音生成与语音对话由当前运行时能力与 Worker 能力协同提供，具体可用状态以控制台和 `/version` 返回的能力契约为准。
+
+## 在「Worker 管理」中添加设备和 Worker
+
+1. 点击「新增设备」，填写名称并选择 Linux 或 Windows。此时设备下有 0 个 Worker。
+2. Linux 主机首次安装时，在「未安装」旁点击「复制命令」，在对应主机执行一次。安装登记凭据只用于这台主机。需要代理时可在设备行单独设置。
+3. 在设备行点击「新增 Worker」。每个 Worker 都有独立的授权码，可从 Worker 行复制。
+4. Windows 在对应的 Chrome 配置文件中填写授权码，每个 Worker 使用独立的配置文件。Linux 由已安装的 Agent 通过一次性票据自动绑定。主机离线或尚未安装时，新建的记录会保留到 Agent 连接。
+
+授权成功后仍需分别登录各 Worker 的 ChatGPT 账号。请勿将授权码或安装命令粘贴到公开日志中。
 
 ## 隐私、版权与使用限制协议
 

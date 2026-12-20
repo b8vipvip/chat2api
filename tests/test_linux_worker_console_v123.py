@@ -19,12 +19,12 @@ def test_v124_install_records_are_the_only_linux_device_authority():
     assert _is_device_install(legacy) is False
 
 
-def test_v124_new_device_requires_pairing_and_saved_proxy_before_command():
+def test_v124_legacy_install_endpoint_checks_legacy_pairing_and_saved_proxy():
     source = (ROOT / "app" / "linux_worker_device_authority_v124_patch.py").read_text(encoding="utf-8")
     assert '@app.post("/api/admin/linux-devices")' in source
     assert 'pairing_id = str(body.get("pairing_id")' in source
     assert 'proxy_id = str(body.get("proxy_id")' in source
-    assert "请选择启用且未配对的设备码" in source
+    assert "请选择启用且未绑定的授权码" in source
     assert "代理不存在，请先在代理管理中添加" in source
     assert '"device_name": device_name' in source
     assert '"device_authority_revision": PATCH_REVISION' in source

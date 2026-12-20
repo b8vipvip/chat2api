@@ -1,0 +1,256 @@
+"""Durable Worker reservations. The Agent receives tickets, never reusable codes."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import secrets
+import time
+
+from fastapi import FastAPI, HTTPException
+
+from .pairing import PairingCode
+
+logger = logging.getLogger(__name__)
+
+
+class WorkerAuthorizations:
+    def __init__(self, app: FastAPI, locks: dict[str, asyncio.Lock], controller_version: str):
+        self.controller_version = controller_version
+        self.app = app
+        self.codes = app.state.pairings
+        self.store = app.state.linux_workers
+        self.installs = app.state.linux_worker_installs
+        self.locks = locks
+        self.tasks: dict[str, asyncio.Task] = {}
+        self.retry_at: dict[str, float] = {}
+
+    def assignments(self, key: str) -> dict[int, PairingCode]:
+        return {c.worker_slot: c for c in self.codes.items.values() if c.device_key == key}
+
+    async def create_windows(self, name: str) -> dict:
+        await self.codes.ensure_loaded()
+        key = "windows:win_" + secrets.token_hex(10)
+        async with self.codes.lock:
+            self.codes.windows_devices[key] = name
+            try:
+                await self.codes.save()
+            except Exception:
+                self.codes.windows_devices.pop(key)
+                raise
+        return {"device_key": key, "device_id": key.split(":")[1], "device_name": name, "system": "Windows"}
+
+    async def windows_name(self, key: str) -> str:
+        """Adopt an existing Windows row by exact profile/client identity only."""
+        await self.codes.ensure_loaded()
+        if key in self.codes.windows_devices:
+            return self.codes.windows_devices[key]
+        kind, _, identity = key.partition(":")
+        clients = [c for c in self.app.state.registry.clients.values()
+                   if ((kind == "physical" and (c.device_id or c.metadata.get("device_id")) == identity)
+                       or (kind == "client" and c.client_id == identity))]
+        if not identity or not clients or any(c.metadata.get("linux_worker_id") for c in clients):
+            raise HTTPException(404, "Windows 设备不存在")
+        ids = {c.client_id for c in clients}
+        codes = [c for c in self.codes.items.values() if c.bound_client_id in ids]
+        if any(c.device_key and c.device_key != key for c in codes):
+            raise HTTPException(409, "Worker 已关联其他设备")
+        name = codes[0].name if codes else clients[0].name
+        async with self.codes.lock:
+            self.codes.windows_devices[key] = name
+            for slot, item in enumerate(codes, 1):
+                item.device_key, item.worker_slot = key, slot
+            await self.codes.save()
+        for client in clients:
+            if not any(c.bound_client_id == client.client_id for c in codes):
+                slot = len(self.assignments(key)) + 1
+                row, _ = await self.codes.create(name, device_key=key, worker_slot=slot)
+                await self.codes.bind(row["pairing_id"], client.client_id, client.device_id)
+        return name
+
+    async def reserve(self, key: str, request_id: str) -> dict:
+        """Called under the device lock. Replaying a request never creates a second slot."""
+        await self.codes.ensure_loaded()
+        linux = key.startswith("linux:")
+        if linux:
+            device_id = key.split(":", 1)[1]
+            install = self.installs.get(device_id)
+            if not install or (install.get("metadata") or {}).get("install_kind") != "device":
+                raise HTTPException(404, "Linux 设备不存在")
+            await self.sync(install)
+            name = install["metadata"]["device_name"]
+        else:
+            name = await self.windows_name(key)
+        slots = self.assignments(key)
+        previous = next((c for c in slots.values() if request_id and c.request_id == request_id), None)
+        if linux and not request_id:
+            # The pre-upgrade console did not send an idempotency key.
+            # Reconcile its uncertain command instead of creating a second slot.
+            previous = next((slots.get(slot) for slot, worker in self.by_slot(device_id).items()
+                             if (worker.get("metadata") or {}).get("provision_state")
+                             in {"provisioning", "provisioning_unknown"}), None)
+        if previous:
+            row = previous.public()
+        else:
+            slot = next((n for n in range(1, (33 if linux else len(slots) + 2)) if n not in slots), None)
+            if slot is None:
+                raise HTTPException(409, "此设备已达到 32 个 Worker 上限")
+            row, _ = await self.codes.create(name, device_key=key, worker_slot=slot, request_id=request_id)
+        worker_id = None
+        if linux:
+            await self.sync(install)
+            worker = self.by_slot(device_id).get(row["worker_slot"])
+            worker_id = worker and worker["worker_id"]
+            if install.get("worker_id"):
+                self.schedule(install["worker_id"])
+        return {"created": not previous, "reused": bool(previous), "worker": row,
+                "worker_id": worker_id, "worker_slot": row["worker_slot"], "device_key": key,
+                "shared_pairing": False}
+
+    def by_slot(self, device_id: str) -> dict[int, dict]:
+        rows = {}
+        controller_id = (self.installs.get(device_id) or {}).get("worker_id")
+        if not controller_id:
+            return rows
+        for worker in self.store.data["workers"].values():
+            meta = worker.get("metadata") or {}
+            if meta.get("device_id_v124") != device_id or worker.get("revoked_at"):
+                continue
+            if worker["worker_id"] == controller_id:
+                rows[1] = worker
+            elif meta.get("controller_worker_id") == controller_id:
+                try:
+                    slot = int(meta.get("worker_slot") or 0)
+                except (ValueError, TypeError):
+                    continue
+                if 2 <= slot <= 32:
+                    rows[slot] = worker
+        return rows
+
+    async def sync(self, install: dict) -> None:
+        """Recover reservations after restart, and split legacy shared authorizations once."""
+        from .linux_worker_device_authority_v124_patch import _create_controller_child, _merge_worker_metadata
+
+        device_id, meta = install["install_id"], install.get("metadata") or {}
+        key = "linux:" + device_id
+        await self.codes.ensure_loaded()
+        rows = self.by_slot(device_id)
+        primary = rows.get(1)
+        if not primary or primary["worker_id"] != install.get("worker_id"):
+            return
+        name = meta.get("device_name") or install["name"]
+        slots = self.assignments(key)
+        for slot, worker in rows.items():
+            if slot in slots or (slot == 1 and meta.get("worker_scoped")):
+                continue
+            # Preserve each exact binding. A shared reference on a legacy child
+            # cannot claim its parent's code just because the names match.
+            client_id = worker.get("extension_client_id")
+            old = next((c for c in self.codes.items.values()
+                        if client_id and c.bound_client_id == client_id and not c.device_key), None)
+            if not old and slot == 1:
+                old = self.codes.get(meta.get("pairing_id"))
+            if old and not old.device_key and (not old.bound_client_id or
+                                               old.bound_client_id == worker.get("extension_client_id")):
+                async with self.codes.lock:
+                    old.device_key, old.worker_slot = key, slot
+                    await self.codes.save()
+                slots[slot] = old
+            else:
+                row, _ = await self.codes.create(name, device_key=key, worker_slot=slot)
+                slots[slot] = self.codes.get(row["pairing_id"])
+        for slot, code in sorted(slots.items()):
+            worker = rows.get(slot)
+            if not worker:
+                if slot == 1:
+                    continue
+                worker = _create_controller_child(self.store, device={**meta, "device_id": device_id},
+                                                  primary=primary, slot=slot)
+            wid = worker["worker_id"]
+            current = (worker.get("metadata") or {}).get("worker_pairing") or {}
+            if current.get("pairing_id") != code.pairing_id or not worker["metadata"].get("worker_scoped"):
+                _merge_worker_metadata(self.store, wid, {
+                    "worker_scoped": True, "controller_only": False, "shared_device_pairing": False,
+                    "device_pairing_id": code.pairing_id, "device_pairing_prefix": code.prefix,
+                    "worker_pairing": {"pairing_id": code.pairing_id, "prefix": code.prefix,
+                                       "name": name, "status": "pending"},
+                })
+            if (worker.get("extension_client_id") and code.enabled
+                    and (not code.bound_client_id or current.get("status") != "bound")
+                    and worker.get("enabled") is not False):
+                await self.app.state.reconcile_worker_authorization(wid)
+
+    async def prepare(self, controller_id: str) -> None:
+        controller = self.store.data["workers"].get(controller_id) or {}
+        device_id = (controller.get("metadata") or {}).get("device_id_v124")
+        if not device_id:
+            return
+        async with self.locks.setdefault(device_id, asyncio.Lock()):
+            install = self.installs.get(device_id)
+            if install and install.get("worker_id") == controller_id:
+                await self.sync(install)
+
+    def schedule(self, controller_id: str) -> None:
+        """Run outside the WebSocket receive loop, which must consume the ACK."""
+        if controller_id not in self.app.state.worker_sockets:
+            return
+        if self.retry_at.get(controller_id, 0) > time.monotonic():
+            return
+        if controller_id in self.tasks:
+            # A reservation may have arrived while the previous command was
+            # waiting for its ACK. Revisit the queue on the next heartbeat.
+            self.retry_at[controller_id] = time.monotonic()
+            return
+        self.retry_at.pop(controller_id, None)
+        task = asyncio.create_task(self.provision(controller_id))
+        self.tasks[controller_id] = task
+
+        def finished(done):
+            self.tasks.pop(controller_id, None)
+            if not done.cancelled() and done.exception():
+                self.retry_at[controller_id] = time.monotonic() + 60
+                logger.error("Worker authorization sync failed for %s: %s", controller_id, type(done.exception()).__name__)
+        task.add_done_callback(finished)
+
+    async def provision(self, controller_id: str) -> None:
+        from .linux_worker_device_authority_v124_patch import _merge_worker_metadata, _provision_failure
+
+        await self.prepare(controller_id)
+        controller = self.store.data["workers"].get(controller_id) or {}
+        device_id = (controller.get("metadata") or {}).get("device_id_v124")
+        if not device_id:
+            return
+        if controller.get("agent_version") != self.controller_version:
+            self.retry_at[controller_id] = time.monotonic() + 30
+            return
+        for slot, child in sorted(self.by_slot(device_id).items()):
+            meta = child["metadata"]
+            if (meta.get("controller_worker_id") != controller_id or child.get("revoked_at")
+                    or not meta.get("worker_scoped")
+                    or meta.get("provision_state") not in {"provisioning", "provisioning_unknown"}):
+                continue
+            child_id = child["worker_id"]
+            code = self.codes.get((meta.get("worker_pairing") or {}).get("pairing_id"))
+            if not code or not code.enabled or child.get("enabled") is False:
+                self.retry_at[controller_id] = time.monotonic() + 60
+                continue
+            if child_id not in self.store.data["workers"]:
+                continue
+            result = {}
+            try:
+                reply = await self.app.state.send_linux_worker_command(
+                    controller_id, "provision_worker",
+                    {"worker_id": child_id, "worker_slot": slot, "device_name": meta["device_name"]},
+                    wait=True, timeout=150)
+                result = reply["result"] if isinstance(reply.get("result"), dict) else {}
+                if (result.get("ok") is not True or result.get("worker_id", child_id) != child_id
+                        or result.get("worker_slot", slot) != slot):
+                    raise ValueError("Inconsistent Agent provisioning acknowledgement")
+            except Exception as exc:
+                # A lost ACK is not evidence of failure. Retry the same profile,
+                # authorization and Worker ID on a later authenticated heartbeat.
+                self.retry_at[controller_id] = time.monotonic() + 60
+                update = {"provision_state": "provisioning_unknown", "provision_last_error": _provision_failure(result, exc)}
+            else:
+                update = {"provision_state": "provisioned", "provision_last_error": ""}
+            if child_id in self.store.data["workers"] and not child.get("revoked_at"):
+                _merge_worker_metadata(self.store, child_id, update)

@@ -39,6 +39,10 @@ def install_v18_patch(app: FastAPI) -> FastAPI:
     @app.delete("/api/admin/pairing-codes/{pairing_id}")
     async def delete_pairing_code(pairing_id: str) -> dict[str, Any]:
         try:
+            await pairings.ensure_loaded()
+            code = pairings.get(pairing_id)
+            if code and code.device_key and (code.bound_client_id or code.device_key.startswith("linux:")):
+                raise HTTPException(409, "请删除对应的 Worker")
             item = await pairings.delete(pairing_id)
         except KeyError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
@@ -48,6 +52,10 @@ def install_v18_patch(app: FastAPI) -> FastAPI:
     async def delete_extension_history(client_id: str) -> dict[str, Any]:
         try:
             item = await registry.delete_client(client_id)
+            await pairings.ensure_loaded()
+            for code in list(pairings.items.values()):
+                if code.bound_client_id == client_id and code.device_key and not code.device_key.startswith("linux:"):
+                    await pairings.delete(code.pairing_id)
         except KeyError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
         return {"deleted": True, "client_id": item.client_id}

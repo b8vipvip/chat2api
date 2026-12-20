@@ -15,16 +15,16 @@ from .live_voice_patch import LIVE_PROTOCOL_VERSION
 # deployable Server, Worker bundle and Bridge. Protocol/build revisions remain
 # separate feature identifiers, but they no longer own independent release
 # numbers.
-RELEASE_VERSION = "0.22.392"
-SERVER_RUNTIME_VERSION = "0.22.392"
+RELEASE_VERSION = "0.22.393"
+SERVER_RUNTIME_VERSION = "0.22.393"
 PREVIOUS_SERVER_RUNTIME_VERSION = "0.22.93"
 PREVIOUS_PREVIOUS_SERVER_RUNTIME_VERSION = "0.22.92"
 PREVIOUS_PREVIOUS_PREVIOUS_SERVER_RUNTIME_VERSION = "0.22.91"
 PREVIOUS_PREVIOUS_PREVIOUS_PREVIOUS_SERVER_RUNTIME_VERSION = "0.22.90"
 LEGACY_SERVER_RUNTIME_VERSION = "0.22.62"
 WORKER_INITIALIZE_BASELINE_SERVER_RUNTIME_VERSION = "0.22.24"
-CHROME_BRIDGE_VERSION = "0.22.392"
-CHROME_BRIDGE_BUNDLE_VERSION = "0.22.392"
+CHROME_BRIDGE_VERSION = "0.22.393"
+CHROME_BRIDGE_BUNDLE_VERSION = "0.22.393"
 LINUX_WORKER_DEVICE_CONTROLLER_VERSION = "0.3.14"
 PRODUCTION_ENTRYPOINT = "app.entry:app"
 VERSION_CONTRACT_VERSION = 1
@@ -241,7 +241,8 @@ def version_contract_payload(app: FastAPI) -> dict[str, Any]:
             "linux_worker_isolated_management_v126": False,
             "linux_worker_slot_isolated_ops_v126": False,
             "linux_worker_device_controller_agent_v127": True,
-            "linux_worker_shared_device_pairing_v127": True,
+            "linux_worker_shared_device_pairing_v127": False,
+            "worker_scoped_authorization": True,
             "linux_worker_shared_device_proxy_v127": True,
             "request_device_identity_sibling_v142": True,
             "linux_worker_profile_only_isolation_v127": True,

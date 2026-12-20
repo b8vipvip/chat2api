@@ -71,7 +71,7 @@ def test_v127_release_contract() -> None:
     assert '"linux_worker_isolated_management_v126": False' in runtime
     assert '"linux_worker_slot_isolated_ops_v126": False' in runtime
     assert '"linux_worker_device_controller_agent_v127": True' in runtime
-    assert '"linux_worker_shared_device_pairing_v127": True' in runtime
+    assert '"linux_worker_shared_device_pairing_v127": False' in runtime
     assert '"linux_worker_shared_device_proxy_v127": True' in runtime
     assert '"linux_worker_profile_only_isolation_v127": True' in runtime
     assert manifest["version"] == RELEASE_VERSION

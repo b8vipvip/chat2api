@@ -17,7 +17,7 @@ ASSET_PATH = "/assets/chat2api-request-device-identity-v47.js"
 
 def _canonical_label(value: Any) -> str:
     text = str(value or "").strip()
-    return text.replace("配对码", "设备码").replace("扩展", "Worker")
+    return text.replace("配对码", "授权码").replace("扩展", "Worker")
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -95,8 +95,8 @@ def install_request_device_identity_patch(app: FastAPI) -> FastAPI:
     base_recent, base_query, base_get = telemetry.recent, telemetry.query, telemetry.get
     base_pairing_create = getattr(pairings, "create", None)
     if callable(base_pairing_create):
-        async def create_device_code(name: str = "Worker"):
-            return await base_pairing_create(_canonical_label(name) or "Worker")
+        async def create_device_code(name: str = "Worker", **assignment):
+            return await base_pairing_create(name if assignment else (_canonical_label(name) or "Worker"), **assignment)
         pairings.create = create_device_code
 
     def pairing_rows() -> list[dict[str, Any]]:
