@@ -79,7 +79,7 @@ def test_linux_device_cleanup_is_controller_only_and_never_touches_worker_state(
 
     assert 'if command == "cleanup_device"' in controller
     assert 'if not primary:' in controller.split('if command == "cleanup_device":', 1)[1].split('if command == "test_proxy":', 1)[0]
-    cleanup = helper.split("cleanup_device() {", 1)[1].split("\nresource_diagnostic_paths()", 1)[0]
+    cleanup = helper.split("cleanup_device() {", 1)[1].split("\nremove_worker() {", 1)[0]
     assert 'apt-get clean' in cleanup
     assert 'journalctl --vacuum-time=14d' in cleanup
     for forbidden in ("systemctl restart", "rm -rf", "PROFILE_DIR", "xray.json", "worker.json"):
@@ -90,3 +90,77 @@ def test_linux_device_cleanup_is_controller_only_and_never_touches_worker_state(
     assert 'data-device-cleanup=' in ui
     assert 'deviceCleanup' in ui
     assert '清理中…' in ui
+
+
+def test_linux_worker_delete_requires_verified_host_slot_removal():
+    patch = (ROOT / "app" / "linux_worker_patch.py").read_text(encoding="utf-8")
+    controller = (ROOT / "scripts" / "linux_worker_device_controller.py").read_text(encoding="utf-8")
+    helper = (ROOT / "scripts" / "linux_worker_device_controller_helper.sh").read_text(encoding="utf-8")
+    ui = (ROOT / "app" / "admin_linux_device_authority_v124.js").read_text(encoding="utf-8")
+
+    delete_route = patch.split('@app.delete("/api/admin/linux-workers/{worker_id}")', 1)[1].split('@app.post("/api/admin/linux-workers/{worker_id}/commands")', 1)[0]
+    assert 'send_worker_command(' in delete_route
+    assert '"remove_worker_slot"' in delete_route
+    assert 'locks.setdefault(device_id, asyncio.Lock())' in delete_route
+    assert 'controller_meta.get("device_id_v124")' in delete_route
+    assert 'provision_state": "deprovisioning"' in delete_route
+    assert 'pending_task.cancel()' in delete_route
+    assert 'if exc.status_code != 504' in delete_route
+    assert 'provision_state": previous_provision_state' in delete_route
+    assert delete_route.index('provision_state": "deprovisioning"') < delete_route.index('"remove_worker_slot"')
+    assert 'store.data.get("workers", {}).pop(worker_id, None)' in delete_route
+    assert 'store._save()' in delete_route
+    assert delete_route.index('result.get("ok") is not True') < delete_route.index('store.data.get("workers", {}).pop(worker_id, None)')
+    assert delete_route.index('login_sessions.revoke(worker_id)') > delete_route.index('result.get("ok") is not True')
+    assert 'if not primary:' in controller.split('if command == "remove_worker_slot":', 1)[1].split('if command == "cleanup_device":', 1)[0]
+    assert '_run_helper("remove-worker", child_slot' in controller
+    removal = controller.split('if command == "remove_worker_slot":', 1)[1].split('if command == "cleanup_device":', 1)[0]
+    assert 'worker_registry_missing_host_artifacts_present' in removal
+
+    removal = helper.split('remove_worker() {', 1)[1].split('resource_diagnostic_paths() {', 1)[0]
+    assert '(( SLOT >= 2 ))' in removal
+    assert 'systemctl disable --now "$CHROME_UNIT"' in removal
+    assert 'systemctl disable --now "$XVFB_UNIT"' in removal
+    assert 'rm -rf --one-file-system -- "$PROFILE_DIR"' in removal
+    assert 'shared_xray' in removal
+    assert '不会撤销授权' in ui
+
+
+def test_linux_device_uninstall_is_scheduled_by_primary_and_scoped_to_chat2api():
+    controller = (ROOT / "scripts" / "linux_worker_device_controller.py").read_text(encoding="utf-8")
+    helper = (ROOT / "scripts" / "linux_worker_device_controller_helper.sh").read_text(encoding="utf-8")
+    authority = (ROOT / "app" / "linux_worker_device_authority_v124_patch.py").read_text(encoding="utf-8")
+    ui = (ROOT / "app" / "admin_linux_device_authority_v124.js").read_text(encoding="utf-8")
+
+    command = controller.split('if command == "uninstall_device":', 1)[1].split('if command == "cleanup_device":', 1)[0]
+    assert 'if not primary:' in command
+    assert '_run_helper("uninstall-device", 1' in command
+    uninstall = helper[helper.index("uninstall_device() {"):helper.index("resource_diagnostic_paths() {")]
+    assert 'systemd-run --quiet --unit=chat2api-device-uninstall --on-active=15s' in uninstall
+    assert 'chat2api-worker-agent.service' in uninstall
+    assert 'chat2api-chrome-slot' in uninstall
+    assert '/opt/chat2api-worker' in uninstall
+    assert '/etc/chat2api-worker' in uninstall
+    assert '/var/lib/chat2api-worker' in uninstall
+    assert '/home/chat2api/.config/chat2api-chrome-worker-*' in uninstall
+    assert 'google_chrome_package' in uninstall
+    assert 'uninstall-device) uninstall_device ;;' in helper
+    deletion = authority.split('@app.delete("/api/admin/unified-devices")', 1)[1].split('@app.get("/api/admin/linux-legacy-records")', 1)[0]
+    assert 'send_linux_worker_command(' in deletion
+    assert '"uninstall_device"' in deletion
+    assert 'controller_slot != 1' in deletion
+    assert '中心端记录保持不变' in deletion
+
+    assert '"uninstall_device"' in authority
+    assert 'send_linux_worker_command(' in authority
+    assert '暂不删除设备' in authority
+    assert 'device_key:"linux:"+id' in ui
+
+
+def test_deprovisioning_state_is_not_reprovisioned_after_agent_restart():
+    authorization = (ROOT / "app" / "worker_authorization.py").read_text(encoding="utf-8")
+    provision = authorization.split("async def provision(", 1)[1]
+    state_guard = provision.split("child_id = child[\"worker_id\"]", 1)[0]
+    assert '"provisioning", "provisioning_unknown"' in state_guard
+    assert '"deprovisioning"' not in state_guard
+    assert "provision_state" in state_guard
