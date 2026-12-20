@@ -40,7 +40,7 @@ try:
 except Exception:  # Keep older or partially upgraded Worker bundles diagnosable.
     collect_host_resources = None
 
-AGENT_VERSION = "0.3.15"
+AGENT_VERSION = "0.3.16"
 CONFIG = Path(os.environ.get("CHAT2API_WORKER_CONFIG", "/etc/chat2api-worker/worker.json"))
 REGISTRY = Path(os.environ.get("CHAT2API_DEVICE_WORKERS", "/var/lib/chat2api-worker/controller/workers.json"))
 CONTROLLER_HELPER = Path(os.environ.get("CHAT2API_DEVICE_CONTROLLER_HELPER", "/usr/local/sbin/chat2api-device-controller"))
