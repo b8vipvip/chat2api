@@ -139,7 +139,10 @@ def test_linux_device_uninstall_is_scheduled_by_primary_and_scoped_to_chat2api()
     assert 'if not primary:' in command
     assert '_run_helper("uninstall-device", 1' in command
     uninstall = helper[helper.index("uninstall_device() {"):helper.index("resource_diagnostic_paths() {")]
-    assert 'systemd-run --quiet --unit=chat2api-device-uninstall --on-active=15s' in uninstall
+    assert 'chat2api-device-uninstall.service' in uninstall
+    assert 'chat2api-device-uninstall.timer' in uninstall
+    assert 'systemctl enable --now chat2api-device-uninstall.timer' in uninstall
+    assert 'systemd-run --quiet --unit=chat2api-device-uninstall' not in uninstall
     assert 'chat2api-worker-agent.service' in uninstall
     assert 'chat2api-chrome-slot' in uninstall
     assert '/opt/chat2api-worker' in uninstall
