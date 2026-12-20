@@ -58,6 +58,8 @@ class ClientRegistry:
         self.sockets: dict[str, WebSocket] = {}
         self.socket_locks: dict[str, asyncio.Lock] = {}
         self.busy_clients: set[str] = set()
+        # Prevent new dispatches while letting existing streams finish or cancel.
+        self.removing_worker_clients: set[str] = set()
         # Server-receipt monotonic time. Worker browser clocks may be skewed;
         # only new correlated extension.status updates refresh this timestamp.
         self.worker_pool_capacity_received_at: dict[str, float] = {}
@@ -367,6 +369,8 @@ class ClientRegistry:
 
             state = getattr(broker, "requests", {}).get(request_id) if broker and request_id else None
             if request_type in initial_request_types:
+                if client_id in self.removing_worker_clients:
+                    raise RuntimeError("Worker is draining for removal")
                 # A request can be cancelled, timed out or released while it
                 # waits behind another send on this Worker socket. Never send
                 # an orphaned initial dispatch after its Broker lease vanished.
@@ -453,12 +457,12 @@ class ClientRegistry:
     def online_client_ids(self) -> list[str]:
         return sorted(
             client_id for client_id in self.sockets
-            if self.worker_admin_enabled(client_id)
+            if client_id not in self.removing_worker_clients and self.worker_admin_enabled(client_id)
         )
 
     def chatgpt_routing_ready(self, client_id: str) -> bool:
         client = self.clients.get(str(client_id))
-        return bool(client and chatgpt_routing_ready(client.metadata))
+        return bool(client_id not in self.removing_worker_clients and client and chatgpt_routing_ready(client.metadata))
 
     def resolve_client(self, requested: str | None) -> str:
         key_id = self.routing_key_context.get()

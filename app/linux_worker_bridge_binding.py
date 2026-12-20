@@ -199,6 +199,8 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
         registry._chat2api_linux_worker_binding_v30 = True
 
     async def authorization(worker):
+        if worker.get("slot_cleanup"):
+            raise HTTPException(409, "Worker 正在清理，暂停绑定")
         meta = worker.get("metadata") or {}
         if worker.get("enabled") is False or meta.get("controller_only"):
             raise HTTPException(409, "Worker is disabled or has not been created")

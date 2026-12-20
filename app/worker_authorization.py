@@ -96,7 +96,12 @@ class WorkerAuthorizations:
         if previous:
             row = previous.public()
         else:
-            slot = next((n for n in range(1, (33 if linux else len(slots) + 2)) if n not in slots), None)
+            occupied = set(slots)
+            if linux:
+                # A verified deletion may still be retiring its extension and
+                # authorization. Never reassign the slot before the final save.
+                occupied.update(n for n, w in self.by_slot(device_id).items() if w.get("slot_cleanup"))
+            slot = next((n for n in range(1, (33 if linux else len(slots) + 2)) if n not in occupied), None)
             if slot is None:
                 raise HTTPException(409, "此设备已达到 32 个 Worker 上限")
             row, _ = await self.codes.create(name, device_key=key, worker_slot=slot, request_id=request_id)
@@ -145,7 +150,7 @@ class WorkerAuthorizations:
         name = meta.get("device_name") or install["name"]
         slots = self.assignments(key)
         for slot, worker in rows.items():
-            if slot in slots or (slot == 1 and meta.get("worker_scoped")):
+            if worker.get("slot_cleanup") or slot in slots or (slot == 1 and meta.get("worker_scoped")):
                 continue
             # Preserve each exact binding. A shared reference on a legacy child
             # cannot claim its parent's code just because the names match.
@@ -165,6 +170,8 @@ class WorkerAuthorizations:
                 slots[slot] = self.codes.get(row["pairing_id"])
         for slot, code in sorted(slots.items()):
             worker = rows.get(slot)
+            if worker and worker.get("slot_cleanup"):
+                continue
             if not worker:
                 if slot == 1:
                     continue
@@ -269,6 +276,14 @@ class WorkerAuthorizations:
             return
         for slot, child in sorted(self.by_slot(device_id).items()):
             meta = child["metadata"]
+            if child.get("slot_cleanup"):
+                if meta.get("controller_worker_id") == controller_id:
+                    try:
+                        await self.app.state.resume_worker_cleanup(child["worker_id"], controller_id)
+                    except HTTPException as exc:
+                        logger.warning("Worker cleanup pending worker_id=%s status=%s", child["worker_id"], exc.status_code)
+                        self.retry_at[controller_id] = time.monotonic() + 60
+                continue
             if (meta.get("controller_worker_id") != controller_id or child.get("revoked_at")
                     or not meta.get("worker_scoped")
                     or meta.get("provision_state") not in {"provisioning", "provisioning_unknown"}):

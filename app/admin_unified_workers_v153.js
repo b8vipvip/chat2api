@@ -560,6 +560,12 @@
     if(!worker)return workerState("未确认","warn");
     if(worker.revoked_at)return workerState("已吊销","bad");
     const meta=worker.metadata||{};
+    if(worker.slot_cleanup){
+      const labels={cleanup_pending:"待清理",cleanup_running:"正在清理主机环境",cleanup_verified:"主机已清理，正在撤销授权"};
+      const detail=text(worker.slot_cleanup.detail).slice(0,180);
+      return workerState(labels[worker.slot_cleanup.phase]||"等待核对","warn")+
+        (detail?'<div class="v153-muted">'+esc(detail)+'</div>':"");
+    }
     if(meta.provision_state==="deprovisioning")return workerState("清理中，等待主机确认","warn");
     if(worker.enabled===false)return workerState("停用","warn");
     // The extension connection is the transport used for API dispatch.
@@ -665,7 +671,7 @@
       rows.push('<tr data-unified-worker-id="'+esc(text(worker?.extension_client_id)||"")+'"><td><code>'+displayId+'</code>'+
         '</td><td>'+t[5].innerHTML+'</td><td>Linux</td><td>'+workerVersion(ext,worker)+'</td><td>'+t[1].innerHTML+
         '</td><td>'+linuxWorkerState(worker,ext)+'</td><td>'+t[3].innerHTML+'</td><td>'+t[4].innerHTML+
-        '</td><td>'+t[6].innerHTML+'</td><td>'+'<div class="v160-actions">'+copyButton(worker?.metadata?.worker_pairing?.pairing_id||codesByClient.get(text(worker?.extension_client_id))?.pairing_id)+t[7].innerHTML+'</div>'+'</td></tr>');
+        '</td><td>'+t[6].innerHTML+'</td><td>'+'<div class="v160-actions">'+(worker?.slot_cleanup?"":copyButton(worker?.metadata?.worker_pairing?.pairing_id||codesByClient.get(text(worker?.extension_client_id))?.pairing_id))+t[7].innerHTML+'</div>'+'</td></tr>');
     }
     target.innerHTML=rows.join("")||'<tr><td colspan="10" class="v153-muted">暂无 Worker。请在设备列表中点击「新增 Worker」。</td></tr>';
     const status=el("unifiedWorkerSummaryV160");
