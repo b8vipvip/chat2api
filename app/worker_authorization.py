@@ -79,7 +79,7 @@ class WorkerAuthorizations:
             uninstall_state = (install.get("metadata") or {}).get("uninstall_state")
             if uninstall_state == "completed":
                 raise HTTPException(404, "Linux 设备已完成卸载")
-            if uninstall_state in {"scheduling", "scheduled"}:
+            if uninstall_state in {"scheduling", "scheduled", "schedule_unknown"}:
                 raise HTTPException(409, "Linux 设备正在卸载，暂时不能新增 Worker")
             await self.sync(install)
             name = install["metadata"]["device_name"]
