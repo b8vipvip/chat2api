@@ -1174,7 +1174,7 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
                     raise HTTPException(403, "Invalid Linux device uninstall receipt")
                 if metadata.get("uninstall_state") == "completed":
                     return {"deleted": True, "already_completed": True, "device_id": device_id}
-                if metadata.get("uninstall_state") not in {"scheduled", "schedule_unknown"}:
+                if metadata.get("uninstall_state") not in {"scheduling", "scheduled", "schedule_unknown"}:
                     raise HTTPException(409, "Linux device uninstall was not scheduled")
                 plan = await unified_delete_plan(key)
                 if str(plan.get("install_id") or "") != device_id:
