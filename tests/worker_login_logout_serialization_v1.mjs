@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const source = readFileSync(new URL("../chrome_extension/background_login_autofill_v154.js", import.meta.url), "utf8");
+const messages = [];
+let releaseDetect;
+let detectCalls = 0;
+let openCalls = 0;
+let executeCalls = 0;
+
+const sandbox = {
+  console,
+  URL,
+  Date,
+  Promise,
+  setTimeout,
+  clearTimeout,
+  trySendSocket: async message => { messages.push(message); return true; },
+  sendExtensionStatus: async () => true,
+  handleServerMessage: async () => {},
+  chrome: {
+    tabs: { get: async () => ({ url: "https://chatgpt.com/" }) },
+    scripting: { executeScript: async () => { executeCalls += 1; return [{ result: { phase: "password_submitted" } }]; } },
+  },
+};
+sandbox.globalThis = sandbox;
+sandbox.__CHAT2API_LOGIN_READINESS_V27__ = {
+  openAutomaticLoginWindow: async () => ({ tab_id: ++openCalls }),
+  detect: async () => {
+    detectCalls += 1;
+    if (detectCalls === 1) return new Promise(resolve => { releaseDetect = resolve; });
+    return { state: "login_required" };
+  },
+};
+vm.createContext(sandbox);
+vm.runInContext(source, sandbox);
+
+const attempt = "login_attempt_123";
+await sandbox.handleServerMessage({
+  type: "worker.login.start.v154",
+  attempt_id: attempt,
+  started_at_ms: Date.now(),
+  username: "user@example.com",
+  password: "must-not-be-submitted-after-cancel",
+});
+
+for (let i = 0; i < 20 && !releaseDetect; i += 1) await Promise.resolve();
+assert.equal(typeof releaseDetect, "function", "login must be waiting in its async readiness probe");
+
+await sandbox.handleServerMessage({
+  type: "worker.login.logout.v157",
+  attempt_id: "logout_attempt_456",
+  worker_id: "worker-1",
+  started_at_ms: Date.now(),
+});
+assert.equal(sandbox.__CHAT2API_WORKER_AUTO_LOGIN_V154__.cancelled, true,
+  "logout must cancel the active login before waiting for its task");
+
+releaseDetect({ state: "unknown" });
+for (let i = 0; i < 100; i += 1) {
+  await new Promise(resolve => setTimeout(resolve, 0));
+  if (messages.some(item => item.metadata?.worker_login_recovery_state === "logged_out")) break;
+}
+
+assert.equal(openCalls, 2, "logout window must open only after the previous login task settles");
+assert.equal(executeCalls, 0, "cancelled login must not inject credentials after its pending probe resolves");
+assert.ok(messages.some(item => item.metadata?.worker_login_recovery_state === "logged_out"),
+  "logout must finish only after a fresh login_required observation");
+assert.equal(sandbox.__CHAT2API_WORKER_AUTO_LOGIN_V154__.active, null);
+console.log("worker login/logout serialization VM contract passed");
