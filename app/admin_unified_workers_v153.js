@@ -182,7 +182,12 @@
         }
         await loadProfile();
       } catch (err) { output.textContent = err.message; }
-      finally { if (selectedWorker === workerId) button.disabled = false; }
+      finally {
+        if (selectedWorker === workerId) {
+          button.disabled = false;
+          loadProfile().catch(() => {});
+        }
+      }
     });
     byId("v153-manual").addEventListener("click", async () => {
       const output = byId("v153-result");
@@ -214,10 +219,13 @@
         (state.login_state === "stale" ? "状态待确认" : "未登录");
       status.style.color = state.is_logged_in ? "#22c55e" : "#94a3b8";
     }
-    if (button && !button.disabled) {
-      button.textContent = state.is_logged_in ? "退出登录" : "登录账户";
-      button.classList.toggle("danger", Boolean(state.is_logged_in));
-      button.classList.toggle("good", !state.is_logged_in);
+    if (button) {
+      const busy = ["opening", "automating", "waiting_otp", "logging_out"].includes(state.runtime);
+      button.disabled = busy;
+      button.textContent = busy ? (state.runtime === "logging_out" ? "正在退出…" : "正在登录…") :
+        (state.is_logged_in ? "退出登录" : "登录账户");
+      button.classList.toggle("danger", Boolean(state.is_logged_in) && !busy);
+      button.classList.toggle("good", !state.is_logged_in && !busy);
     }
     const progress = state.progress || stateNames[state.runtime] || state.runtime || "未知";
     byId("v153-credential-state").textContent =
