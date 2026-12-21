@@ -53,3 +53,31 @@ def test_expired_persisted_session_is_not_restored(tmp_path: Path) -> None:
     restarted = AdminSessionStore("owner", "strong-password", ttl_seconds=3600, storage_path=path)
     assert restarted.authenticate(token) is False
     assert restarted.sessions == {}
+
+
+def test_admin_session_is_visible_across_preexisting_store_instances(tmp_path: Path) -> None:
+    path = tmp_path / "admin_sessions.json"
+    first = AdminSessionStore("owner", "strong-password", ttl_seconds=3600, storage_path=path)
+    second = AdminSessionStore("owner", "strong-password", ttl_seconds=3600, storage_path=path)
+
+    token = first.create()
+    # The second instance loaded before the session existed. It must refresh
+    # from the shared store instead of trusting its process-local dictionary.
+    assert second.authenticate(token) is True
+
+    second.revoke(token)
+    assert first.authenticate(token) is False
+
+
+def test_admin_sessions_created_by_different_instances_are_not_lost(tmp_path: Path) -> None:
+    path = tmp_path / "admin_sessions.json"
+    first = AdminSessionStore("owner", "strong-password", ttl_seconds=3600, storage_path=path)
+    second = AdminSessionStore("owner", "strong-password", ttl_seconds=3600, storage_path=path)
+
+    first_token = first.create()
+    second_token = second.create()
+
+    assert first.authenticate(first_token) is True
+    assert first.authenticate(second_token) is True
+    assert second.authenticate(first_token) is True
+    assert second.authenticate(second_token) is True
