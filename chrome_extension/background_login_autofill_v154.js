@@ -243,6 +243,7 @@
         if (state.cancelled) return;
         const snapshot = await login.detect(true).catch(() => null);
         if (snapshot?.state === "login_required") {
+          if (typeof sendExtensionStatus === "function") await sendExtensionStatus(false).catch(() => {});
           await report(attemptId, "logged_out", { worker_login_progress: "Worker 已确认 ChatGPT 会话退出" });
           return;
         }
@@ -278,11 +279,15 @@
   const previous = handleServerMessage;
   handleServerMessage = async message => {
     if (message?.type === "worker.login.logout.v157") {
-      if (state.active) state.cancelled = true;
-      void logout(message);
+      if (state.active) {
+        state.cancelled = true;
+        void delay(250).then(() => logout(message));
+      } else {
+        void logout(message);
+      }
       return;
     }
-    if (message?.type === "worker.login.cancel.v154")
+    if (message?.type === "worker.login.cancel.v154") {
       if (state.active === String(message.attempt_id || "")) state.cancelled = true;
       return;
     }
