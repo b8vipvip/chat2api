@@ -378,6 +378,19 @@ jobs:
       - name: Live Voice audio context readiness
         run: node tests/voice_audio_context_readiness_v1.mjs
 
+  windows-admin-session-lock:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install focused test dependencies
+        run: python -m pip install pytest pytest-timeout
+      - name: Windows cross-process administrator Session lock regression
+        run: python -m pytest -q --timeout=30 tests/test_admin_session_restart_persistence.py
+
   python-test-plan:
     name: Plan complete Python test shards
     needs: test
