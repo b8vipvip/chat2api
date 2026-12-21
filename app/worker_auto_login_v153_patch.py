@@ -200,7 +200,7 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
 
     def runtime(worker_id: str) -> dict[str, Any]:
         attempt = attempts.get(worker_id)
-        if attempt and attempt.get("status") in {"starting", "opening", "automating", "waiting_otp", "manual_required"}:
+        if attempt and attempt.get("status") in {"starting", "opening", "automating", "waiting_otp", "manual_required", "logging_out"}:
             if time.monotonic() - float(attempt.get("monotonic") or 0) > RECOVERY_TIMEOUT_SECONDS:
                 attempt["status"] = "timeout"
                 record_failure(worker_id)
