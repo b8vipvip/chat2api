@@ -208,10 +208,30 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
 
     def view(worker_id: str) -> dict[str, Any]:
         attempt = runtime(worker_id)
-        return {**vault.public(worker_id), "runtime": attempt.get("status", "idle"),
-                "last_attempt_at": attempt.get("at"),
-                "attempt_id": attempt.get("id"),
-                "recent_failures": failure_count(worker_id)}
+        client_id = worker_id
+        linux_worker = linux.data.get("workers", {}).get(worker_id)
+        if linux_worker:
+            client_id = str(linux_worker.get("extension_client_id") or "")
+        client = registry.clients.get(client_id)
+        metadata = client.metadata if client and isinstance(client.metadata, dict) else {}
+        try:
+            checked_at = int(metadata.get("chatgpt_login_checked_at_ms") or 0)
+        except (TypeError, ValueError):
+            checked_at = 0
+        observed_state = str(metadata.get("chatgpt_login_state") or "unknown").lower()
+        fresh = 0 <= int(time.time() * 1000) - checked_at <= OBSERVATION_MAX_AGE_MS
+        logged_in = bool(fresh and observed_state == "ready" and metadata.get("chatgpt_login_composer_ready") is True)
+        return {
+            **vault.public(worker_id),
+            "runtime": attempt.get("status", "idle"),
+            "progress": str(attempt.get("progress") or ""),
+            "last_attempt_at": attempt.get("at"),
+            "attempt_id": attempt.get("id"),
+            "recent_failures": failure_count(worker_id),
+            "is_logged_in": logged_in,
+            "login_state": observed_state if fresh else "stale",
+            "login_checked_at_ms": checked_at or None,
+        }
 
     async def dispatch(worker_id: str, *, forced: bool = False) -> dict[str, Any]:
         profile = vault.get(worker_id)
@@ -320,6 +340,42 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
         admin(request)
         return await dispatch(worker_id, forced=True)
 
+    @app.post("/api/admin/worker-login/{worker_id}/logout")
+    async def logout_worker_account(worker_id: str, request: Request) -> dict[str, Any]:
+        admin(request)
+        known_worker(worker_id)
+        client_id = extension_for(worker_id)
+        if client_id not in registry.online_client_ids():
+            raise HTTPException(409, "Worker Chrome Bridge 当前离线")
+        async with lock:
+            previous = runtime(worker_id)
+            if previous.get("status") in {"opening", "automating", "waiting_otp", "manual_required"}:
+                try:
+                    await registry.send(client_id, {
+                        "type": "worker.login.cancel.v154",
+                        "attempt_id": str(previous.get("id") or ""),
+                    })
+                except Exception:
+                    pass
+            attempt_id = secrets.token_urlsafe(12)
+            started_at_ms = int(time.time() * 1000)
+            attempts[worker_id] = {
+                "id": attempt_id, "monotonic": time.monotonic(),
+                "at": int(time.time()), "started_at_ms": started_at_ms,
+                "status": "logging_out", "progress": "正在请求 Worker 退出 ChatGPT 账户",
+            }
+            try:
+                await registry.send(client_id, {
+                    "type": "worker.login.logout.v157",
+                    "worker_id": worker_id,
+                    "attempt_id": attempt_id,
+                    "started_at_ms": started_at_ms,
+                })
+            except Exception:
+                attempts[worker_id]["status"] = "logout_failed"
+                raise HTTPException(503, "退出登录指令发送失败，请检查 Worker 连接") from None
+            return {"queued": True, "status": "logging_out", "attempt_id": attempt_id}
+
     # Windows Chrome Bridge lifecycle management. Commands travel over the
     # existing authenticated Worker socket; there is no shell execution path.
     @app.post("/api/admin/extensions/{client_id}/initialize")
@@ -403,11 +459,17 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
         ack_state = str(metadata.get("worker_login_recovery_state") or "")
         if ack_id and attempt.get("id") == ack_id and ack_state in {
             "opening", "automating", "waiting_otp", "manual_required", "failed",
+            "logging_out", "logged_out", "logout_failed",
         }:
             if attempt.get("status") in {"opening", "starting", "automating", "waiting_otp", "manual_required"}:
                 attempt["status"] = ack_state
                 if ack_state == "failed":
                     record_failure(worker_id)
+                if ack_state == "logged_out":
+                    failures.pop(worker_id, None)
+        progress = str(metadata.get("worker_login_progress") or "").strip()
+        if progress and attempt.get("id") == ack_id:
+            attempt["progress"] = progress[:120]
 
         # On-demand OTP: an authenticated, bound Worker may request only its own
         # 6-digit current code while its matching recovery attempt is active.
