@@ -387,7 +387,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install focused test dependencies
-        run: python -m pip install pytest pytest-timeout
+        run: python -m pip install fastapi pytest pytest-timeout
       - name: Windows cross-process administrator Session lock regression
         run: python -m pytest -q --timeout=30 tests/test_admin_session_restart_persistence.py
 
