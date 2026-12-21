@@ -1018,15 +1018,17 @@ values=[
     value.get("error") or "GPTAuto guarded runtime update failed",
     value.get("ci_status") or "",
     value.get("failed_check") or "",
-    value.get("rollback_result") or "not_required",
+    value.get("rollback_result") or "unknown",
     "true" if value.get("rollback_succeeded") is True else "false",
 ]
-print("\t".join(str(item).replace("\t"," ").replace("\r"," ").replace("\n"," ") for item in values))
+print("\x1f".join(str(item).replace("\x1f"," ").replace("\t"," ").replace("\r"," ").replace("\n"," ") for item in values))
 PY
 )"
-    IFS=$'\t' read -r UPDATE_ERROR_DETAIL CI_STATUS FAILED_CHECK ROLLBACK_RESULT ROLLBACK_SUCCEEDED <<<"$hotfix_fields"
+    IFS=$'\x1f' read -r UPDATE_ERROR_DETAIL CI_STATUS FAILED_CHECK ROLLBACK_RESULT ROLLBACK_SUCCEEDED <<<"$hotfix_fields"
     if [[ "$ROLLBACK_SUCCEEDED" == "true" ]]; then ROLLBACK_COMMIT="$FROM_COMMIT"; fi
-    if [[ "$UPDATE_ERROR_DETAIL" == "Previous version was unhealthy before update" && "$ROLLBACK_RESULT" == "not_required" ]]; then
+    if [[ "$UPDATE_ERROR_DETAIL" == "Previous version was unhealthy before update" && "$ROLLBACK_RESULT" == "not_required" && "$ROLLBACK_SUCCEEDED" == "false" ]]; then
+      SMART_HOTFIX_ATTEMPTED="false"
+      DEPLOYMENT_STARTED="false"
       log "runtime hotfix was rejected by its pre-mutation health gate; switching to verified Docker image deployment"
       # Full image deployment is allowed only after its own exact-SHA production
       # image smoke check. Runtime-hotfix mode above required CI only.
@@ -1079,7 +1081,8 @@ PY
   fi
   rm -f -- "$HOTFIX_RESULT_FILE"
   HOTFIX_RESULT_FILE=""
-  python3 - "$DEPLOYMENT_FILE" "$TARGET_COMMIT" "$FROM_COMMIT" <<'PY'
+  if [[ "$SMART_UPDATE_MODE" == "runtime-hotfix" ]]; then
+    python3 - "$DEPLOYMENT_FILE" "$TARGET_COMMIT" "$FROM_COMMIT" <<'PY'
 import os, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(os.environ.get("APP_DIR", "/opt/chat2api")) / "scripts"))
@@ -1088,11 +1091,12 @@ p=Path(sys.argv[1]); record={"commit":sys.argv[2],"previous_commit":sys.argv[3],
 "repository":"b8vipvip/chat2api","update_mode":"runtime-hotfix"}
 write_json_atomic(p, record)
 PY
-  write_status "succeeded" "completed" "100" "GPTAuto 智能热修复成功：精确 CI、文件校验和健康检查通过"
-  UPDATE_SUCCEEDED="true"
-  trap - EXIT
-  cleanup
-  exit 0
+    write_status "succeeded" "completed" "100" "GPTAuto 智能热修复成功：精确 CI、文件校验和健康检查通过"
+    UPDATE_SUCCEEDED="true"
+    trap - EXIT
+    cleanup
+    exit 0
+  fi
 fi
 
 write_status "running" "strategy" "50" "智能判断：需要经验证的 Docker 镜像，按原正式构建路径执行"
