@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.403
+
+- 保留已发布的 v0.22.402 标签。服务端、Chrome Bridge 和 Worker Bundle 同步升级，Linux 总控 Agent 版本不变。
+- 包含 #1211：中断后恢复较长正文检查点；短取证副本不覆盖已有正文，不把中断请求标为成功；设备对账时接续待授权 Worker。
+- 完整终态、正文归档和设备重启后的自动授权仍须在实机验收。
+
 ## v0.22.402
 
 - 服务端、Chrome Bridge 和 Worker Bundle 同步升级，Linux 总控 Agent 保持 `0.3.16`。
@@ -104,9 +110,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.396`
-- Chrome Bridge：`0.22.396`
-- Chrome Bundle / manifest：`0.22.396`
+- Server runtime / console：`0.22.403`
+- Chrome Bridge：`0.22.403`
+- Chrome Bundle / manifest：`0.22.403`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
