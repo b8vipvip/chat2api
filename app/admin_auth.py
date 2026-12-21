@@ -321,6 +321,7 @@ class AdminSessionStore:
         path = self.storage_path
         if path is None:
             return
+        self.sessions = {}
         try:
             stored = read_private_bytes(path)
             if stored is None:
