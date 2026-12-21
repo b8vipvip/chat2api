@@ -253,6 +253,26 @@ class WorkerAuthorizations:
                 return False
         return True
 
+    def _still_pending(self, device_id, controller_id, slot, child_id, pairing_id) -> bool:
+        # Command waits yield to deletion, reassignment and binding handlers.
+        # Always read the live row, including when dispatching the next sibling.
+        install = self.installs.get(device_id) or {}
+        controller = self.store.data["workers"].get(controller_id) or {}
+        if (install.get("worker_id") != controller_id or controller.get("revoked_at")
+                or (controller.get("metadata") or {}).get("device_id_v124") != device_id
+                or (install.get("metadata") or {}).get("uninstall_state") in {
+                    "scheduling", "scheduled", "schedule_unknown", "completed"}):
+            return False
+        current = self.by_slot(device_id).get(slot) or {}
+        meta = current.get("metadata") or {}
+        code = self.codes.get(pairing_id)
+        return bool(current.get("worker_id") == child_id and not current.get("slot_cleanup")
+                    and current.get("enabled") is not False and meta.get("worker_scoped")
+                    and meta.get("provision_state") in {"provisioning", "provisioning_unknown"}
+                    and (meta.get("worker_pairing") or {}).get("pairing_id") == pairing_id
+                    and code and code.enabled and code.device_key == "linux:" + device_id
+                    and code.worker_slot == slot)
+
     async def provision(self, controller_id: str) -> None:
         from .linux_worker_device_authority_v124_patch import _merge_worker_metadata, _provision_failure
 
@@ -289,11 +309,8 @@ class WorkerAuthorizations:
                     or meta.get("provision_state") not in {"provisioning", "provisioning_unknown"}):
                 continue
             child_id = child["worker_id"]
-            code = self.codes.get((meta.get("worker_pairing") or {}).get("pairing_id"))
-            if not code or not code.enabled or child.get("enabled") is False:
-                self.retry_at[controller_id] = time.monotonic() + 60
-                continue
-            if child_id not in self.store.data["workers"]:
+            pairing_id = (meta.get("worker_pairing") or {}).get("pairing_id")
+            if not self._still_pending(device_id, controller_id, slot, child_id, pairing_id):
                 continue
             result = {}
             _merge_worker_metadata(self.store, child_id, {
@@ -307,6 +324,9 @@ class WorkerAuthorizations:
                     {"worker_id": child_id, "worker_slot": slot, "device_name": meta["device_name"]},
                     wait=True, timeout=150)
                 result = reply["result"] if isinstance(reply.get("result"), dict) else {}
+
+                if not self._still_pending(device_id, controller_id, slot, child_id, pairing_id):
+                    continue
 
                 # A prior delete may have removed the control-plane Worker while
                 # leaving its Chrome/Xvfb Slot and registry identity on the host.
@@ -327,6 +347,8 @@ class WorkerAuthorizations:
                              "expected_previous_worker_id": previous_id},
                             wait=True, timeout=150)
                         cleanup = cleanup_reply["result"] if isinstance(cleanup_reply.get("result"), dict) else {}
+                        if not self._still_pending(device_id, controller_id, slot, child_id, pairing_id):
+                            continue
                         if (cleanup.get("ok") is not True
                                 or cleanup.get("orphan_owner_removed") is not True
                                 or cleanup.get("previous_worker_id") != previous_id
@@ -349,6 +371,8 @@ class WorkerAuthorizations:
                         or result.get("worker_slot") != slot):
                     raise ValueError("Inconsistent Agent provisioning acknowledgement")
             except Exception as exc:
+                if not self._still_pending(device_id, controller_id, slot, child_id, pairing_id):
+                    continue
                 # A lost ACK is not evidence of failure. Retry the same profile,
                 # authorization and Worker ID on a later authenticated heartbeat.
                 self.retry_at[controller_id] = time.monotonic() + 60
@@ -365,5 +389,5 @@ class WorkerAuthorizations:
                     "provision_stage_updated_at": time.time(),
                     "provision_last_error": "",
                 }
-            if child_id in self.store.data["workers"] and not child.get("revoked_at"):
+            if self._still_pending(device_id, controller_id, slot, child_id, pairing_id):
                 _merge_worker_metadata(self.store, child_id, update)
