@@ -210,7 +210,7 @@ class WorkerAuthorizations:
                 # The durable Worker rows are the recovery queue. A process
                 # restart clears in-memory tasks/backoff, so admin reconciliation
                 # must also rescan persisted provisioning/provisioning_unknown rows.
-                # persisted provisioning/provisioning_unknown rows. schedule()
+                # schedule()
                 # is safe here: when called from provision(), the current task
                 # is already registered and the duplicate is coalesced.
                 if controller_id in self.app.state.worker_sockets:
