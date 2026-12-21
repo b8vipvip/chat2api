@@ -514,3 +514,8 @@ assert.equal(readScope({}), null);
 assert.equal(reads, 1);
 """
     subprocess.run(["node", "-e", script], check=True, timeout=10)
+
+
+def test_roleless_terminal_owns_exact_literal_capture_and_rejects_partial_text():
+    subprocess.run(["node", "tests/roleless_rich_terminal_v246.mjs"],
+                   cwd=ROOT, check=True, timeout=30)

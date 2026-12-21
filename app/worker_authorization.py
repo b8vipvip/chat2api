@@ -22,6 +22,7 @@ class WorkerAuthorizations:
         self.installs = app.state.linux_worker_installs
         self.locks = locks
         self.tasks: dict[str, asyncio.Task] = {}
+        self.new_workers: dict[str, set[str]] = {}
         self.retry_at: dict[str, float] = {}
 
     def assignments(self, key: str) -> dict[int, PairingCode]:
@@ -111,7 +112,11 @@ class WorkerAuthorizations:
             worker = self.by_slot(device_id).get(row["worker_slot"])
             worker_id = worker and worker["worker_id"]
             if install.get("worker_id"):
-                self.schedule(install["worker_id"])
+                controller_id = install["worker_id"]
+                if (not previous and worker_id and worker_id != controller_id
+                        and controller_id in self.app.state.worker_sockets):
+                    self.new_workers.setdefault(controller_id, set()).add(worker_id)
+                self.schedule(controller_id)
         return {"created": not previous, "reused": bool(previous), "worker": row,
                 "worker_id": worker_id, "worker_slot": row["worker_slot"], "device_key": key,
                 "shared_pairing": False}
@@ -207,15 +212,17 @@ class WorkerAuthorizations:
         """Run outside the WebSocket receive loop, which must consume the ACK."""
         if controller_id not in self.app.state.worker_sockets:
             return
-        if self.retry_at.get(controller_id, 0) > time.monotonic():
-            return
         if controller_id in self.tasks:
-            # A reservation may have arrived while the previous command was
-            # waiting for its ACK. Revisit the queue on the next heartbeat.
-            self.retry_at[controller_id] = time.monotonic()
             return
-        self.retry_at.pop(controller_id, None)
-        task = asyncio.create_task(self.provision(controller_id))
+        deferred = self.retry_at.get(controller_id, 0) > time.monotonic()
+        fresh = self.new_workers.pop(controller_id, set())
+        if deferred and not fresh:
+            return
+        # During backoff visit only new identities. A sibling's timeout
+        # must neither block their first command nor get retried early.
+        if not deferred:
+            self.retry_at.pop(controller_id, None)
+        task = asyncio.create_task(self.provision(controller_id, only=fresh if deferred else None))
         self.tasks[controller_id] = task
 
         def finished(done):
@@ -223,6 +230,10 @@ class WorkerAuthorizations:
             if not done.cancelled() and done.exception():
                 self.retry_at[controller_id] = time.monotonic() + 60
                 logger.error("Worker authorization sync failed for %s: %s", controller_id, type(done.exception()).__name__)
+            if done.cancelled() or controller_id not in self.app.state.worker_sockets:
+                self.new_workers.pop(controller_id, None)
+            elif self.new_workers.get(controller_id):
+                self.schedule(controller_id)
         task.add_done_callback(finished)
 
     def orphan_slot_owner_is_reclaimable(self, owner_id: str, device_id: str, controller_id: str, slot: int) -> bool:
@@ -273,7 +284,7 @@ class WorkerAuthorizations:
                     and code and code.enabled and code.device_key == "linux:" + device_id
                     and code.worker_slot == slot)
 
-    async def provision(self, controller_id: str) -> None:
+    async def provision(self, controller_id: str, *, only: set[str] | None = None) -> None:
         from .linux_worker_device_authority_v124_patch import _merge_worker_metadata, _provision_failure
 
         await self.prepare(controller_id)
@@ -295,6 +306,8 @@ class WorkerAuthorizations:
             self.retry_at[controller_id] = time.monotonic() + 30
             return
         for slot, child in sorted(self.by_slot(device_id).items()):
+            if only is not None and child["worker_id"] not in only:
+                continue
             meta = child["metadata"]
             if child.get("slot_cleanup"):
                 if meta.get("controller_worker_id") == controller_id:

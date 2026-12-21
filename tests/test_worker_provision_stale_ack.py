@@ -60,3 +60,41 @@ def test_provision_requires_current_authorization():
     for event in ("disabled", "reassigned"):
         assert run_provision(event) == ("provisioning", ["provision_worker"], {})
     assert run_provision("normal") == ("provisioned", ["provision_worker"], {})
+
+
+def test_new_reservations_drain_during_sibling_backoff_without_duplicate_commands():
+    async def scenario():
+        install = dict(worker_id="main", metadata=dict(install_kind="device", device_name="test"))
+        codes = SimpleNamespace(ensure_loaded=AsyncMock(), create=AsyncMock())
+        state = SimpleNamespace(linux_workers=None, linux_worker_installs={"d": install},
+                                pairings=codes, worker_sockets={"main": object()})
+        auth = WorkerAuthorizations(SimpleNamespace(state=state), {}, "v")
+        auth.sync = AsyncMock()
+        auth.assignments = lambda key: {}
+        auth.by_slot = lambda device: {2: {"worker_id": "a"}, 3: {"worker_id": "b"}}
+        codes.create.side_effect = [({"worker_slot": i}, None) for i in (2, 3)]
+        seen = []
+        gate = asyncio.Event()
+
+        async def provision(controller_id, *, only=None):
+            seen.append(only)
+            await gate.wait()
+
+        auth.provision = provision
+        auth.retry_at["main"] = float("inf")
+        await auth.reserve("linux:d", "first")
+        await asyncio.sleep(0)
+        assert seen == [{"a"}]
+        await auth.reserve("linux:d", "second")
+        auth.schedule("main")
+        assert seen == [{"a"}]
+        gate.set()
+        for _ in range(8):
+            await asyncio.sleep(0)
+        assert seen == [{"a"}, {"b"}]
+        assert not auth.tasks and not auth.new_workers
+        assert auth.retry_at["main"] == float("inf")
+        auth.schedule("main")
+        assert not auth.tasks
+
+    asyncio.run(scenario())

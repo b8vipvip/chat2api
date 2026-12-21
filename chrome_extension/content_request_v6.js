@@ -1850,7 +1850,9 @@
       .filter(text => text.length >= 20 && !transientText(text));
     const raw = normalize(node.innerText || node.textContent || "");
     if (raw.length >= 3 && raw.length <= 220)
-      return content === raw ? "matched" : literal === raw ? "normalization-mismatch" : "compact-mismatch";
+      // A complete literal match already covers the whole compact DIV.
+      // Stripping Markdown punctuation first corrupts identifiers like END_398.
+      return literal === raw || content === raw ? "matched" : "compact-mismatch";
     const start = (blocks[0] || raw).slice(0, 12);
     const end = (blocks[blocks.length - 1] || raw).slice(-12);
     if (start.length < 8 || end.length < 8) return "unusable-anchors";

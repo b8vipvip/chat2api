@@ -348,6 +348,7 @@ function deleteHarness(fetcher) {
   const context = vm.createContext({
     state,MAX_CONVERSATIONS:15,AbortController,
     window:{confirm:()=>true,setTimeout,clearTimeout},
+    interruptedTextCache:(op,id)=>{state.previewDeletion=[op,id];},
     fetch:fetcher,
     normalizeConversationRow:value=>({...value,serverRevision:value.revision}),
     mergeConversation:(server,local)=>({...local,...server}),
@@ -372,6 +373,7 @@ test("conversation deletion retains local history until a verified server tombst
   assert.equal(h.state.pendingConversationDeletes.has(h.row.id),true);
   assert.equal(h.state.conversations[0],h.row);
   assert.equal(h.state.activeConversationId,h.other.id);
+  assert.equal(h.state.previewDeletion,undefined);
   h.api.deleteConversation(h.row.id); // duplicate click must not dispatch again
   resolve({ok:true,status:200,json:async()=>({conversation:{id:h.row.id,deleted:true,revision:4}})});
   await new Promise(r=>setImmediate(r));
@@ -379,6 +381,7 @@ test("conversation deletion retains local history until a verified server tombst
   assert.equal(h.state.conversations.some(row=>row.id===h.row.id),false);
   assert.equal(h.state.searchResults.some(row=>row.id===h.row.id),false);
   assert.equal(h.searchController.signal.aborted,true);
+  assert.deepEqual(h.state.previewDeletion,["delete",h.row.id]);
   assert.deepEqual(Array.from(h.saves.at(-1)),[h.other.id]);
 });
 
@@ -392,6 +395,7 @@ test("failed or unconfirmed DELETE keeps the original conversation and clears th
     h.api.deleteConversation(h.row.id);
     await new Promise(r=>setImmediate(r));
     assert.equal(h.state.pendingConversationDeletes.size,0);
+    assert.equal(h.state.previewDeletion,undefined);
     assert.equal(h.state.conversations.find(row=>row.id===h.row.id).messages[0].content,"unsynced text");
     assert.equal(h.warnings.length,1);
     assert.ok(h.saves.at(-1).includes(h.row.id));

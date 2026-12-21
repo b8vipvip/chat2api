@@ -1885,6 +1885,7 @@
       if (!response.ok || row?.id !== conversationId || row.deleted !== true) {
         throw new Error(result.detail || "服务器未确认删除（HTTP " + response.status + "）");
       }
+      interruptedTextCache("delete",conversationId);
       state.conversations = state.conversations.filter(item => item.id !== conversationId);
       state.catalogRows?.delete(conversationId);
       if(typeof acknowledgePendingConversation==="function")acknowledgePendingConversation(conversationId);
@@ -3147,6 +3148,18 @@
             renderer.renderMarkdown(body,message.content,messageReferences);
           }
           else body.textContent = message.content;
+          if (!message.pending && message.recoveryStatus === "error" && message.requestId &&
+              typeof interruptedTextCache === "function") {
+            const text=interruptedTextCache("read",conversation.id,message.requestId);
+            if (text) {
+              const preview=document.createElement("div");
+              preview.className="native-interrupted-preview";
+              preview.style.whiteSpace="pre-wrap";
+              preview.style.overflowWrap="anywhere";
+              preview.textContent="请求中断 · 以下为本标签页保留的预览，未确认完整（最多 32000 字符）\n"+text;
+              body.appendChild(preview);
+            }
+          }
           if (!message.pending && message.recoveryStatus === "completed" &&
               message.requestId && !String(message.content || "").trim() && !message.toolEvents?.length) {
             const status = document.createElement("div");
@@ -8542,6 +8555,48 @@
     return {ok:true,revision:Number(result.revision || 0),persisted:result.persisted === true};
   }
 
+  // Keep a small, inert, tab-local preview only after an explicit interrupted
+  // sidecar end. Never persist a native tree, controls, asset URLs or HTML.
+  const previewCacheKey = "chat2api.interrupted.text.v1";
+  function interruptedTextCache(operation, conversationId, requestId, root) {
+    try {
+      const owner = state.user?.user_id;
+      if (operation === "clear") { sessionStorage.removeItem(previewCacheKey); return ""; }
+      if (!owner || !conversationId || !state.storageKey) return "";
+      const now = Date.now();
+      const raw = JSON.parse(sessionStorage.getItem(previewCacheKey) || "[]");
+      const rows = Array.isArray(raw) ? raw.slice(-4).filter(row =>
+        row?.owner === owner && row.scope === state.storageKey &&
+        typeof row.text === "string" && row.text.length <= 32000 &&
+        row.until > now && row.until <= now + 1800000) : [];
+      const matches = row => row.conversationId === conversationId &&
+        (operation === "delete" || row.requestId === requestId);
+      if (operation === "read") {
+        if (Array.isArray(raw) && rows.length !== raw.length)
+          sessionStorage.setItem(previewCacheKey,JSON.stringify(rows));
+        return requestId ? rows.find(matches)?.text || "" : "";
+      }
+      const keep = rows.filter(row => !matches(row));
+      if (operation === "save" && requestId && root) {
+        let text = "";
+        function visit(node) {
+          if (!node || text.length >= 32000 || node.control ||
+              ["button","input","textarea","select","img","video","audio","canvas_raster"].includes(node.tag)) return;
+          if (typeof node.text === "string") text += node.text.slice(0,32000-text.length);
+          for (const child of node.children || []) visit(child);
+          if (["p","div","pre","li","tr","h1","h2","h3"].includes(node.tag)) text += "\n";
+          if (["td","th"].includes(node.tag)) text += "\t";
+        }
+        visit(root);
+        text = text.slice(0,32000).trim();
+        if (text) keep.push({owner,scope:state.storageKey,conversationId,requestId,text,until:now+1800000});
+      }
+      if (keep.length) sessionStorage.setItem(previewCacheKey,JSON.stringify(keep.slice(-4)));
+      else sessionStorage.removeItem(previewCacheKey);
+    } catch (_) { /* Private browsing or quota denial must not break streaming. */ }
+    return "";
+  }
+
   function consumeNativeSseFrame(frame,requestId,onInterrupted) {
     const lines = frame.split(/\r?\n/);
     let eventName = "message";
@@ -8575,6 +8630,7 @@
       if (snapshot?.finality !== "live-provisional" || !found ||
           currentConversation()?.id !== found.conversation.id) return;
       state.nativeInterruptedSnapshots.add(snapshot);
+      interruptedTextCache("save",found.conversation.id,requestId,snapshot.root);
       markNativeSnapshotNotFound(requestId);
       retainedInterruptedPreview = true;
       renderMessages();
@@ -9856,6 +9912,7 @@
     $("accountAvatar").textContent = String(isGuest ? "游" : (state.user.display_name || state.user.email || "U")).trim().slice(0,1).toUpperCase();
     const nextStorageKey=historyKey(state.user.user_id);
     if(state.storageKey!==nextStorageKey){
+      if(state.storageKey) interruptedTextCache("clear");
       state.nativeStreams.forEach(controller=>controller.abort());
       state.nativeStreams.clear();
       state.nativeSnapshots.clear();
@@ -10432,6 +10489,7 @@
       let payload = {};
       try { payload = await response.json(); } catch {}
       if (!response.ok) throw new Error(payload.detail || "退出登录失败，请稍后重试");
+      interruptedTextCache("clear");
       state.user = null;
       closeLogoutDialog();
       window.location.reload();

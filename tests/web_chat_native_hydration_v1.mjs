@@ -626,3 +626,39 @@ assert.equal(actions.length,beforeBackoff,"do not poll during Voice");
   await submit("code",action);
   assert.equal(sends,5);
 }
+
+
+// Reload the client with only the tab's storage left. A failed preview is
+// inert, scoped, bounded and never becomes assistant message content.
+{
+  const start=source.indexOf("  const previewCacheKey =");
+  const end=source.indexOf("  function consumeNativeSseFrame(",start);
+  assert.ok(start>0 && end>start);
+  const state={user:{user_id:"A"},storageKey:"owner-A"};
+  let now=1000;
+  const entries=new Map();
+  const sessionStorage={getItem:k=>entries.get(k),setItem:(k,v)=>entries.set(k,v),removeItem:k=>entries.delete(k)};
+  const reload=()=>vm.runInNewContext(source.slice(start,end)+"\ninterruptedTextCache",
+    {state,sessionStorage,Date:{now:()=>now}});
+  const tree={tag:"div",children:[{tag:"p",text:"END_398"},
+    {tag:"button",text:"hidden action"},{tag:"img",src:"private-url"},
+    {tag:"div",control:{kind:"action"},children:[{tag:"span",text:"secret"}]}]};
+  reload()("save","c","r",tree);
+  assert.equal(reload()("read","c","r"),"END_398");
+  assert.equal(reload()("read","c","other"),"");
+  assert.equal(reload()("read","other","r"),"");
+  assert.doesNotMatch([...entries.values()].join(""),/private-url|hidden action|secret/);
+  reload()("delete","c");
+  assert.equal(reload()("read","c","r"),"");
+  reload()("save","c","r",{tag:"pre",text:"a".repeat(40000)});
+  assert.equal(reload()("read","c","r").length,32000);
+  now+=1800001;
+  assert.equal(reload()("read","c","r"),"");
+  reload()("save","c","r",tree);
+  state.user.user_id="B";
+  assert.equal(reload()("read","c","r"),"");
+  reload()("clear");
+  assert.equal(entries.size,0);
+  sessionStorage.getItem=()=>{throw new Error("denied")};
+  assert.equal(reload()("read","c","r"),"");
+}
