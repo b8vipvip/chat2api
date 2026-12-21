@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import multiprocessing
 import json
 import time
 from pathlib import Path
@@ -81,3 +82,29 @@ def test_admin_sessions_created_by_different_instances_are_not_lost(tmp_path: Pa
     assert first.authenticate(second_token) is True
     assert second.authenticate(first_token) is True
     assert second.authenticate(second_token) is True
+
+
+def _create_admin_session_in_process(storage_path: str, output) -> None:
+    store = AdminSessionStore("owner", "strong-password", ttl_seconds=3600, storage_path=storage_path)
+    output.put(store.create())
+
+
+def test_admin_sessions_created_concurrently_by_separate_processes_are_not_lost(tmp_path: Path) -> None:
+    path = tmp_path / "admin_sessions.json"
+    context = multiprocessing.get_context("spawn")
+    output = context.Queue()
+    processes = [
+        context.Process(target=_create_admin_session_in_process, args=(str(path), output))
+        for _ in range(4)
+    ]
+    for process in processes:
+        process.start()
+
+    tokens = [output.get(timeout=30) for _ in processes]
+    for process in processes:
+        process.join(timeout=30)
+        assert process.exitcode == 0
+    assert len(set(tokens)) == len(processes)
+
+    verifier = AdminSessionStore("owner", "strong-password", ttl_seconds=3600, storage_path=path)
+    assert all(verifier.authenticate(token) for token in tokens)
