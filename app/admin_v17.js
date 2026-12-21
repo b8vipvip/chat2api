@@ -32,14 +32,26 @@
     const credential = opt.key === undefined ? key() : opt.key;
     const h = headers(credential);
     if (opt.body !== undefined) h["Content-Type"] = "application/json";
-    const response = await nativeFetch(path, {
-      method: opt.method || "GET",
-      headers: h,
-      body: opt.body === undefined ? undefined : JSON.stringify(opt.body),
-      cache: "no-store",
-      credentials: "same-origin",
-    });
-    const text = await response.text();
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), opt.timeoutMs || 30000);
+    const cancel = () => controller.abort();
+    if (opt.signal?.aborted) cancel();
+    opt.signal?.addEventListener("abort", cancel, {once:true});
+    let response, text;
+    try {
+      response = await nativeFetch(path, {
+        method: opt.method || "GET", headers: h,
+        body: opt.body === undefined ? undefined : JSON.stringify(opt.body),
+        cache: "no-store", credentials: "same-origin", signal: controller.signal,
+      });
+      text = await response.text();
+    } catch (error) {
+      if (error.name === "AbortError" && !opt.signal?.aborted) throw new Error("管理接口请求超时，请重试");
+      throw error;
+    } finally {
+      window.clearTimeout(timeout);
+      opt.signal?.removeEventListener("abort", cancel);
+    }
     let data = {};
     try { data = text ? JSON.parse(text) : {}; } catch (_) { data = {detail: text}; }
     if (!response.ok) throw new Error(data.detail || `${response.status} ${text}`);
@@ -325,5 +337,5 @@
     button.onclick = () => show(button.dataset.view);
   });
 
-  checkSession();
+  if (!window.chat2apiAdminStartup) checkSession();
 })();
