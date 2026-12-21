@@ -267,7 +267,7 @@ def apply_hotfix(repo: str, checkout: Path, from_sha: str, target_sha: str,
     image = info["Image"]
     source_prefix, destination_prefix, build_key = MAP[repo]
     verify_current_container(cid, from_sha, state_file, image, build_key)
-    if not wait_health(health_url, tries=1):
+    if not wait_health(health_url, tries=5):
         raise HotfixError("Previous version was unhealthy before update")
 
     paths = []
