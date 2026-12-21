@@ -570,7 +570,7 @@ class TelemetryStore:
                     # conflicting partial snapshots. The one explicit
                     # exception is an owner-bound durable Worker terminal
                     # replay, which may replace an older preview.
-                    record["response_text_provisional"] = candidate[:50000]
+                    record["response_text_provisional"] = candidate[:256_000]
                     record["response_text_provisional_chars"] = len(candidate)
                     record["response_text_provisional_unverified"] = True
                 record["response_text"] = ""
