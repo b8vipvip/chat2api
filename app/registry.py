@@ -4,6 +4,7 @@ import asyncio
 import contextvars
 import hashlib
 import json
+import logging
 import re
 import secrets
 import time
@@ -13,6 +14,7 @@ from typing import Any
 
 from fastapi import WebSocket
 
+from .worker_socket_guard import WorkerSocketGuard
 from .timezone_utils import beijing_now_iso, to_beijing_iso
 from .login_readiness import chatgpt_routing_ready
 from .private_storage import read_private_bytes, write_private_bytes_atomic
@@ -72,6 +74,31 @@ class ClientRegistry:
             "chat2api_api_key_route", default=None
         )
         self.lock = asyncio.Lock()
+        self.socket_guards: dict[str, WorkerSocketGuard] = {}
+        self._telemetry_timer: asyncio.TimerHandle | None = None
+
+    def defer_telemetry_save(self) -> None:
+        # One trailing write for the whole registry. Do not move the deadline
+        # on every message or a continuously busy process would never flush.
+        if self._telemetry_timer is None:
+            loop = asyncio.get_running_loop()
+            self._telemetry_timer = loop.call_later(
+                5, lambda: loop.create_task(self.flush_telemetry())
+            )
+
+    async def flush_telemetry(self) -> None:
+        async with self.lock:
+            if self._telemetry_timer is None:
+                return
+            try:
+                # Always go through the live, decorated save (including disabled
+                # Worker enforcement). Never write an old snapshot over a rotation.
+                await self.save()
+            except OSError:
+                logging.getLogger("chat2api").exception("Worker telemetry flush failed")
+                self._telemetry_timer = None
+                self.defer_telemetry_save()
+
 
     async def load(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -109,6 +136,9 @@ class ClientRegistry:
         }
         serialized = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
         write_private_bytes_atomic(self.path, serialized)
+        if self._telemetry_timer is not None:
+            self._telemetry_timer.cancel()
+            self._telemetry_timer = None
 
     def set_routing_key(self, key_id: str | None) -> None:
         self.routing_key_context.set(str(key_id) if key_id else None)
@@ -170,6 +200,7 @@ class ClientRegistry:
             if not item:
                 raise KeyError("Unknown client_id")
             token = secrets.token_urlsafe(32)
+            self.socket_guards.pop(client_id, None)
             item.token_hash = token_hash(token)
             if name:
                 item.name = str(name)[:120]
@@ -215,11 +246,11 @@ class ClientRegistry:
             self.worker_pool_capacity_received_at.pop(client_id, None)
             self.socket_locks.setdefault(client_id, asyncio.Lock())
             client.last_seen_at = utc_now()
-            await self.save()
+            self.defer_telemetry_save()
         if old and old is not websocket:
             try:
-                await old.close(code=4001, reason="Replaced by a newer connection")
-            except RuntimeError:
+                await asyncio.wait_for(old.close(code=4001, reason="Replaced by a newer connection"), 1)
+            except (RuntimeError, OSError, TimeoutError):
                 pass
 
     async def detach(self, client_id: str, websocket: WebSocket) -> None:
@@ -246,6 +277,7 @@ class ClientRegistry:
                 return False
             client.last_seen_at = utc_now()
             changed = False
+            identity = (client.version, client.device_id, client.metadata.get("linux_worker_id"))
             if metadata:
                 if metadata.get("worker_pool_admission_revision") == 224:
                     self.worker_pool_capacity_received_at[client_id] = time.monotonic()
@@ -269,7 +301,12 @@ class ClientRegistry:
                     client.device_id = reported_device
                     changed = True
             if changed:
-                await self.save()
+                if websocket is None or identity != (
+                    client.version, client.device_id, client.metadata.get("linux_worker_id")
+                ):
+                    await self.save()
+                else:
+                    self.defer_telemetry_save()
             return True
 
     async def set_connection_enabled(self, client_id: str, enabled: bool) -> PersistedClient:
@@ -295,6 +332,7 @@ class ClientRegistry:
                 raise KeyError("Unknown client_id")
             socket = self.sockets.pop(client_id, None)
             self.socket_locks.pop(client_id, None)
+            self.socket_guards.pop(client_id, None)
             self.busy_clients.discard(client_id)
             self.worker_pool_capacity_received_at.pop(client_id, None)
             self.api_key_routes = {

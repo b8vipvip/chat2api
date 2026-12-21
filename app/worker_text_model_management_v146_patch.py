@@ -162,12 +162,12 @@ def install_worker_text_model_management_v146_patch(app: FastAPI) -> FastAPI:
         *,
         websocket: Any | None = None,
     ) -> bool:
+        if not isinstance(metadata, dict) or not MODEL_KEYS.intersection(metadata):
+            return await base_touch(client_id, metadata, websocket=websocket)
         before = _worker_snapshot(getattr(registry.clients.get(client_id), "metadata", {}))
         accepted = await base_touch(client_id, metadata, websocket=websocket)
         if not accepted:
             return False
-        if not isinstance(metadata, dict) or not MODEL_KEYS.intersection(metadata):
-            return True
         after = _worker_snapshot(getattr(registry.clients.get(client_id), "metadata", {}))
         if before != after:
             try:
