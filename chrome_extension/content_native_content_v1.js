@@ -1838,7 +1838,12 @@
       // text in the tree, but never infer a URL or fetch one.
       let iconLinkLabel = "";
       if (href && !children.length && nativeElementVisible(element)) {
-        const label = element.getAttribute?.("aria-label");
+        const ariaLabel = element.getAttribute?.("aria-label");
+        // Native icon links can use title as their fallback accessible name.
+        // Never follow an IDREF outside this anchor, or use a tooltip in
+        // place of an explicitly supplied or referenced accessible name.
+        const label = ariaLabel?.trim() ? ariaLabel
+          : !element.getAttribute?.("aria-labelledby")?.trim() ? element.getAttribute?.("title") : "";
         if (safeOptionText(label,160)) iconLinkLabel = label.trim();
         if (chars + iconLinkLabel.length > textBudget) {
           active.nativeStructuralFailure = "link-label-budget";
