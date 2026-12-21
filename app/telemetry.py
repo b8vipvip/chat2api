@@ -312,7 +312,7 @@ class TelemetryStore:
                 or snapshot.get("worker_partial_text")
                 or row.get("response_text_provisional")
                 or ""
-            )[:50_000]
+            )[:256_000]
             diagnostics = row.get("diagnostics")
             diagnostics = dict(diagnostics) if isinstance(diagnostics, dict) else {}
             diagnostics.update({
@@ -376,7 +376,7 @@ class TelemetryStore:
                 or snapshot.get("worker_partial_text")
                 or row.get("response_text_provisional")
                 or ""
-            )[:50_000]
+            )[:256_000]
             next_diagnostics = dict(diagnostics)
             next_diagnostics.update({
                 "web_chat_request_recovery": "broker-state-lost-after-restart-grace-expired",
