@@ -198,7 +198,7 @@ jobs:
             [[ -n "$candidate_tag" ]] || return 1
             release_json="$(gh api "repos/$REPOSITORY/releases/tags/$candidate_tag" 2>/dev/null || true)"
             [[ -n "$release_json" ]] || return 1
-            draft="$(jq -r '.draft // true' <<<"$release_json")"
+            draft="$(jq -r 'if .draft == false then false else true end' <<<"$release_json")"
             published_at="$(jq -r '.published_at // ""' <<<"$release_json")"
             [[ "$draft" == "false" && -n "$published_at" && "$published_at" != "null" ]] || return 1
             release_id="$(jq -r '.id // ""' <<<"$release_json")"
