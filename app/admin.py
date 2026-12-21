@@ -606,10 +606,20 @@ document.querySelectorAll('.nav button').forEach(button=>button.disabled=true);
 (async()=>{
   let session=null,sessionCheckSucceeded=false;
   try{
-    const response=await fetch('/api/admin/auth/session',{credentials:'same-origin',cache:'no-store'});
-    if(!response.ok)throw new Error('session lookup failed');
-    session=await response.json();sessionCheckSucceeded=true;
-  }catch(_){}
+    const controller=new AbortController();
+    const timeout=window.setTimeout(()=>controller.abort(),10000);
+    try{
+      const response=await fetch('/api/admin/auth/session',{credentials:'same-origin',cache:'no-store',signal:controller.signal});
+      if(!response.ok)throw new Error('Session HTTP '+response.status);
+      session=await response.json();sessionCheckSucceeded=true;
+    }finally{window.clearTimeout(timeout);}
+  }catch(error){
+    const state=$('adminSessionState');
+    if(state){
+      state.textContent=error&&error.name==='AbortError'?'会话检查超时，请重试登录':'会话检查失败，请重试登录';
+      state.className='sessionIdentity bad';
+    }
+  }
   if(sessionCheckSucceeded&&session&&session.authenticated&&session.role!=='super_admin'){
     try{sessionStorage.removeItem('chat2api_admin_key')}catch(_){}
     document.querySelectorAll('.nav button:not([data-cview])').forEach(button=>{button.hidden=true;button.disabled=true});
