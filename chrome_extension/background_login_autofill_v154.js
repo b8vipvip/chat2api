@@ -2,7 +2,7 @@
   "use strict";
   const KEY = "__CHAT2API_WORKER_AUTO_LOGIN_V154__";
   if (globalThis[KEY]) return;
-  const state = { active: null, code: null, codeAt: 0, otpUnavailable: false, cancelled: false };
+  const state = { active: null, kind: null, task: null, pendingLogoutAttempt: null, code: null, codeAt: 0, otpUnavailable: false, cancelled: false };
   globalThis[KEY] = state;
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   const trustedPage = raw => {
@@ -112,6 +112,7 @@
       while (Date.now() < deadline) {
         if (state.cancelled) return;
         const snapshot = await login.detect(true).catch(() => null);
+        if (state.cancelled || state.active !== attemptId) return;
         if (snapshot?.state === "ready" && snapshot.composer_ready === true &&
             Number(snapshot.checked_at_ms) >= Number(message.started_at_ms || 0)) {
           await report(attemptId, "logged_in", { worker_login_progress: "Worker 已确认 ChatGPT 登录成功" });
@@ -119,6 +120,7 @@
           return;
         }
         const tab = await chrome.tabs.get(surface.tab_id).catch(() => null);
+        if (state.cancelled || state.active !== attemptId) return;
         const url = tab?.url || tab?.pendingUrl || "";
         if (!trustedPage(url)) {
           await delay(1200);
@@ -131,6 +133,7 @@
           await delay(1200);
           continue;
         }
+        if (state.cancelled || state.active !== attemptId) return;
         const currentCode = state.code && Date.now() - state.codeAt < 22000 ? state.code : "";
         const injected = await chrome.scripting.executeScript({
           target: { tabId: surface.tab_id },
@@ -186,6 +189,7 @@
     } finally {
       if (state.active === attemptId) {
         state.active = null;
+        state.kind = null;
         state.code = null;
         state.codeAt = 0;
         state.otpUnavailable = false;
@@ -232,8 +236,9 @@
     try {
       if (!/^[A-Za-z0-9_-]{12,64}$/.test(attemptId) ||
           typeof login?.openAutomaticLoginWindow !== "function") throw Error("unavailable");
-      if (state.active) state.cancelled = true;
+      if (state.active && state.active !== attemptId) throw Error("another_worker_login_task_active");
       state.active = attemptId;
+      state.kind = "logout";
       state.cancelled = false;
       await report(attemptId, "logging_out");
       const surface = await login.openAutomaticLoginWindow();
@@ -273,7 +278,7 @@
       await report(attemptId, "logout_failed", { worker_login_progress: "退出流程异常，请人工检查 Worker 浏览器" });
     } finally {
       if (state.active === attemptId) {
-        state.active = null; state.code = null; state.codeAt = 0;
+        state.active = null; state.kind = null; state.code = null; state.codeAt = 0;
         state.otpUnavailable = false; state.cancelled = false;
       }
     }
@@ -282,12 +287,26 @@
   const previous = handleServerMessage;
   handleServerMessage = async message => {
     if (message?.type === "worker.login.logout.v157") {
-      if (state.active) {
-        state.cancelled = true;
-        void delay(1600).then(() => logout(message));
-      } else {
-        void logout(message);
-      }
+      const attemptId = String(message.attempt_id || "");
+      if (!/^[A-Za-z0-9_-]{12,64}$/.test(attemptId) || state.pendingLogoutAttempt) return;
+      if (state.active === attemptId && state.kind === "logout") return;
+      state.pendingLogoutAttempt = attemptId;
+      const previousTask = state.task;
+      if (state.active) state.cancelled = true;
+      const task = (async () => {
+        // Wait until the previous login has stopped before starting logout.
+        if (previousTask) await previousTask.catch(() => {});
+        if (state.active) return;
+        state.active = attemptId;
+        state.kind = "logout";
+        state.cancelled = false;
+        await logout(message);
+      })();
+      state.task = task;
+      void task.finally(() => {
+        if (state.task === task) state.task = null;
+        if (state.pendingLogoutAttempt === attemptId) state.pendingLogoutAttempt = null;
+      });
       return;
     }
     if (message?.type === "worker.login.cancel.v154") {
@@ -308,7 +327,10 @@
     if (message?.type !== "worker.login.start.v154") return previous(message);
     if (state.active) return;
     state.active = String(message.attempt_id || "");
+    state.kind = "login";
     state.cancelled = false;
-    void automate(message);
+    const task = automate(message);
+    state.task = task;
+    void task.finally(() => { if (state.task === task) state.task = null; });
   };
 })();

@@ -200,6 +200,8 @@ jobs:
         run: node tests/network_platform_v26.mjs
       - name: Login readiness VM contract
         run: node tests/login_readiness_v27.mjs
+      - name: Worker login/logout serialization VM contract
+        run: node tests/worker_login_logout_serialization_v1.mjs
       - name: Login authority VM contract
         run: node tests/login_authority_v32.mjs
       - name: Worker tab supervisor VM contract
