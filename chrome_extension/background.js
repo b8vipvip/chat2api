@@ -681,7 +681,7 @@ async function pair({ serverUrl, pairingCode, extensionName, force = false, auto
     pairedAt: new Date().toISOString(),
   });
   if (socket) socket.close(4000, "Re-pairing");
-  await connectSocket();
+  await connectSocket({ newIdentity: true });
   return result;
 }
 
@@ -693,6 +693,8 @@ async function connectSocket() {
   if (socket && [WebSocket.OPEN, WebSocket.CONNECTING].includes(socket.readyState)) return;
   if (socket) rejectPendingVoiceEventAcks("socket-replaced-before-broker-ack",socket);
   await updateState("connecting");
+  // The eager startup call can predate installation of the single-flight wrapper.
+  if (socket && [WebSocket.OPEN, WebSocket.CONNECTING].includes(socket.readyState)) return;
   let connection;
   try {
     connection = new WebSocket(wsUrl(settings.serverUrl, settings.clientId, settings.clientToken));
@@ -710,6 +712,7 @@ async function connectSocket() {
     let voiceRecovery={requestId:"",resumed:false,ambiguous:true};
     try {
       if (socket !== connection) return;
+      globalThis.__CHAT2API_RECONNECT_BACKOFF_V1__?.opened(connection);
       reconnectAttempt = 0;
       await updateState("connected");
       if (socket !== connection) return;
@@ -806,10 +809,16 @@ async function connectSocket() {
     const cutoffWallMs = isCurrentConnection ? Date.now() : Number(socket?.chat2apiCreatedAt || Date.now());
     void stopNativeVideoStreamsOnDisconnect(cutoffWallMs);
     if (!isCurrentConnection) return;
+    globalThis.__CHAT2API_RECONNECT_BACKOFF_V1__?.closed(connection);
     socket = null;
     rejectPendingFileChunks("socket-closed-before-server-ack");
     rejectPendingNativeAcks("socket-closed-before-native-ack");
     clearInterval(keepAliveTimer);
+    if (event.code === 4401 && globalThis.recoverRejectedToken) {
+      globalThis.__CHAT2API_RECONNECT_BACKOFF_V1__?.reset();
+      globalThis.recoverRejectedToken(settings).catch(console.warn);
+      return;
+    }
     const detail = event.reason || `WebSocket closed (${event.code}${event.wasClean ? ", clean" : ", abnormal"})`;
     updateState("disconnected", `${detail} · server=${serverHost(settings.serverUrl)}`);
     scheduleReconnect();
