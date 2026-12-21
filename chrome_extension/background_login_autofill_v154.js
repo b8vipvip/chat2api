@@ -289,8 +289,8 @@
     if (message?.type === "worker.login.logout.v157") {
       const attemptId = String(message.attempt_id || "");
       if (!/^[A-Za-z0-9_-]{12,64}$/.test(attemptId) || state.pendingLogoutAttempt) return;
-      state.pendingLogoutAttempt = attemptId;
       if (state.active === attemptId && state.kind === "logout") return;
+      state.pendingLogoutAttempt = attemptId;
       const previousTask = state.task;
       if (state.active) state.cancelled = true;
       const task = (async () => {
