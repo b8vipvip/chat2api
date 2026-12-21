@@ -1885,6 +1885,7 @@
       if (!response.ok || row?.id !== conversationId || row.deleted !== true) {
         throw new Error(result.detail || "服务器未确认删除（HTTP " + response.status + "）");
       }
+      interruptedTextCache("delete",conversationId);
       state.conversations = state.conversations.filter(item => item.id !== conversationId);
       state.catalogRows?.delete(conversationId);
       if(typeof acknowledgePendingConversation==="function")acknowledgePendingConversation(conversationId);
@@ -2041,7 +2042,6 @@
     if (!window.confirm("删除这段对话？删除会同步到你的其他设备。附件文件暂时保留，避免误删其他对话仍在使用的文件。")) return;
     // Hide the pending row from the interactive sidebar, but keep its
     // persisted history until an owner-scoped server tombstone is confirmed.
-    interruptedTextCache("delete",conversationId);
     state.pendingConversationDeletes.add(conversationId);
     if (state.activeConversationId === conversationId) {
       state.activeConversationId = state.conversations.find(row => !state.pendingConversationDeletes.has(row.id))?.id || "";
