@@ -461,7 +461,7 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
             "opening", "automating", "waiting_otp", "manual_required", "failed",
             "logging_out", "logged_out", "logout_failed",
         }:
-            if attempt.get("status") in {"opening", "starting", "automating", "waiting_otp", "manual_required"}:
+            if attempt.get("status") in {"opening", "starting", "automating", "waiting_otp", "manual_required", "logging_out"}:
                 attempt["status"] = ack_state
                 if ack_state == "failed":
                     record_failure(worker_id)
