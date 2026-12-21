@@ -106,7 +106,7 @@
     dialog.id = "workerLoginSettingsV153";
     dialog.style.cssText = "width:min(560px,calc(100vw - 24px));border:1px solid #334155;border-radius:14px;background:#0f172a;color:#e5e7eb;padding:0";
     dialog.innerHTML = '<form method="dialog" style="padding:20px;display:grid;gap:12px">' +
-      '<div style="display:flex;align-items:center;justify-content:space-between"><b style="font-size:18px">Worker 自动登录设置</b><button class="action" id="v153-close" type="button">关闭</button></div>' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px"><div style="display:flex;align-items:center;gap:9px"><b style="font-size:18px">Worker 自动登录设置</b><span id="v153-account-status" style="font-size:12px;font-weight:600;color:#94a3b8">检测中</span></div><button class="action" id="v153-close" type="button">关闭</button></div>' +
       '<div class="v153-muted">配置与 Worker ID 一一绑定；凭据在服务端加密保存，已启用自动登录时，可由已绑定 Worker 的扩展自动填写邮箱、密码与 TOTP；凭据仅通过受保护的连接发送，验证器密钥始终保留在服务端。若连接不安全或出现验证码挑战，将改为人工登录。首次绑定 Linux Chrome Bridge 仍需人工操作。</div>' +
       '<div><b>Worker ID</b><div id="v153-worker-id" style="overflow-wrap:anywhere"></div></div>' +
       '<label>ChatGPT 登录邮箱<input id="v153-email" type="email" autocomplete="off" placeholder="your@email.com" required></label>' +
@@ -116,7 +116,7 @@
       '<label style="display:flex;align-items:center;gap:8px"><input id="v153-enabled" type="checkbox" checked>自动检测登录失效并重新登录</label>' +
       '<div id="v153-credential-state" class="v153-muted"></div>' +
       '<div id="v153-result" aria-live="polite" class="v153-muted"></div>' +
-      '<div class="v153-actions"><button id="v153-otp" type="button" class="action">生成验证码</button><button id="v153-delete" type="button" class="action danger">移除凭据</button><button id="v153-trigger" type="button" class="action">触发登录恢复</button><button id="v153-manual" type="button" class="action">人工接管</button><button id="v153-save" type="button" class="action good">保存</button></div>' +
+      '<div class="v153-actions"><button id="v153-otp" type="button" class="action">生成验证码</button><button id="v153-delete" type="button" class="action danger">移除凭据</button><button id="v153-trigger" type="button" class="action good">登录账户</button><button id="v153-manual" type="button" class="action">人工接管</button><button id="v153-save" type="button" class="action good">保存</button></div>' +
       '</form>';
     document.body.appendChild(dialog);
     byId("v153-close").addEventListener("click", () => dialog.close());
@@ -155,10 +155,34 @@
     });
     byId("v153-trigger").addEventListener("click", async () => {
       const output = byId("v153-result");
+      const button = byId("v153-trigger");
+      const workerId = selectedWorker;
+      if (!workerId || button.disabled) return;
+      button.disabled = true;
       try {
-        const data = await api("/api/admin/worker-login/" + encodeURIComponent(selectedWorker) + "/trigger", {method:"POST"});
-        output.textContent = data.queued ? (data.status === "automating" ? "已发起自动登录，等待 Worker 验证结果。" : "连接不符合自动传输条件，已请求打开登录窗口供人工操作。") : (data.reason === "in_progress" ? "该 Worker 已有登录恢复任务进行中。" : "自动恢复处于冷却期。");
+        const current = await api("/api/admin/worker-login/" + encodeURIComponent(workerId));
+        if (current.is_logged_in) {
+          output.textContent = "正在请求 Worker 退出 ChatGPT 账户…";
+          const data = await api("/api/admin/worker-login/" + encodeURIComponent(workerId) + "/logout", {method:"POST"});
+          output.textContent = data.queued ? "已发送退出指令，正在确认会话状态…" : "退出登录未能启动。";
+        } else {
+          const body = {username: byId("v153-email").value.trim(), enabled: byId("v153-enabled").checked};
+          const password = byId("v153-password").value;
+          const totp = byId("v153-totp").value;
+          if (password) body.password = password;
+          if (totp || byId("v153-clear-totp").checked) body.totp_secret = totp;
+          await api("/api/admin/worker-login/" + encodeURIComponent(workerId), {method:"PUT", body:JSON.stringify(body)});
+          byId("v153-password").value = "";
+          byId("v153-totp").value = "";
+          byId("v153-clear-totp").checked = false;
+          output.textContent = "配置已保存，正在启动 Worker 自动登录…";
+          const data = await api("/api/admin/worker-login/" + encodeURIComponent(workerId) + "/trigger", {method:"POST"});
+          output.textContent = data.queued ? "已启动登录流程，正在等待 Worker 完成验证…" :
+            (data.reason === "in_progress" ? "该 Worker 已有登录任务进行中。" : "登录未能启动：" + (data.reason || data.status || "请检查 Worker 状态"));
+        }
+        await loadProfile();
       } catch (err) { output.textContent = err.message; }
+      finally { if (selectedWorker === workerId) button.disabled = false; }
     });
     byId("v153-manual").addEventListener("click", async () => {
       const output = byId("v153-result");
@@ -176,17 +200,31 @@
   }
 
   const stateNames = {
-    idle: "未执行", opening: "正在打开登录窗口", automating: "正在自动登录",
-    waiting_otp: "正在获取 TOTP", manual_required: "需要人工登录",
-    logged_in: "已验证登录成功", timeout: "恢复超时", failed: "恢复失败",
+    idle: "等待登录", opening: "正在打开登录窗口", automating: "正在自动登录",
+    waiting_otp: "正在获取 FA2 验证码", manual_required: "需要人工验证",
+    logged_in: "登录验证完成", logging_out: "正在退出账户", logged_out: "已退出账户",
+    logout_failed: "退出失败", timeout: "登录超时", failed: "登录失败",
     offline: "Worker 离线", paused: "失败次数过多，已暂停自动恢复"
   };
   function updateProfileState(state) {
+    const status = byId("v153-account-status");
+    const button = byId("v153-trigger");
+    if (status) {
+      status.textContent = state.is_logged_in ? "已登录" :
+        (state.login_state === "stale" ? "状态待确认" : "未登录");
+      status.style.color = state.is_logged_in ? "#22c55e" : "#94a3b8";
+    }
+    if (button && !button.disabled) {
+      button.textContent = state.is_logged_in ? "退出登录" : "登录账户";
+      button.classList.toggle("danger", Boolean(state.is_logged_in));
+      button.classList.toggle("good", !state.is_logged_in);
+    }
+    const progress = state.progress || stateNames[state.runtime] || state.runtime || "未知";
     byId("v153-credential-state").textContent =
       "配置：" + (state.configured ? "已保存" : "未设置") +
       " · 密码：" + (state.has_password ? "已保存" : "未设置") +
       " · TOTP：" + (state.has_totp ? "已保存" : "未设置") +
-      " · 状态：" + (stateNames[state.runtime] || state.runtime || "未知") +
+      " · 登录进度：" + progress +
       " · 近30分钟失败：" + (state.recent_failures || 0) + "/3";
   }
 
