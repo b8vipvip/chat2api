@@ -208,8 +208,8 @@ class WorkerAuthorizations:
             if install and install.get("worker_id") == controller_id:
                 await self.sync(install)
                 # The durable Worker rows are the recovery queue. A process
-                # restart clears in-memory tasks/backoff, so every authenticated
-                # controller heartbeat (and admin reconciliation) must rescan
+                # restart clears in-memory tasks/backoff, so admin reconciliation
+                # must also rescan persisted provisioning/provisioning_unknown rows.
                 # persisted provisioning/provisioning_unknown rows. schedule()
                 # is safe here: when called from provision(), the current task
                 # is already registered and the duplicate is coalesced.
