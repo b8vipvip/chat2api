@@ -1328,7 +1328,7 @@ assert.equal(unsafeCitationSends[0].event.snapshot.root.children[0].href,undefin
 
 // A visible icon-only link can lose its decorative children during capture.
 {
-  const visibleLink = new Element("A", [], {"aria-label":"Open public report"});
+  const visibleLink = new Element("A", [], {"aria-label":"Open public report",title:"Do not override the accessible label"});
   visibleLink.href = "https://example.com/report";
   const hiddenLink = new Element("A", [], {"aria-label":"Do not show", "aria-hidden":"true"});
   hiddenLink.href = "https://example.com/hidden";
@@ -1336,12 +1336,31 @@ assert.equal(unsafeCitationSends[0].event.snapshot.root.children[0].href,undefin
   unlabeledLink.href = "https://example.com/unlabeled";
   const unsafeLink = new Element("A", [], {"aria-label":"Do not activate"});
   unsafeLink.href = "https://127.0.0.1/report";
+  const decorativeLinkGlyph = vector("svg",[vector("path",[],{d:"M0 0 L12 12"})],
+    {width:"24",height:"24"},{width:24,height:24});
+  const titleLink = new Element("A", [decorativeLinkGlyph], {title:"  Open the public chart  "});
+  titleLink.href = "https://example.com/chart";
+  const hiddenTitleLink = new Element("A", [], {title:"Do not show", "aria-hidden":"true"});
+  hiddenTitleLink.href = "https://example.com/hidden-title";
+  const unsafeTitleLink = new Element("A", [], {title:"Do not activate"});
+  unsafeTitleLink.href = "https://127.0.0.1/chart";
+  const badTitleLink = new Element("A", [], {title:"Label with a control\u0001 character"});
+  badTitleLink.href = "https://example.com/chart";
+  const referencedLabelLink = new Element("A", [], {"aria-labelledby":"outside-scope",
+    title:"Do not replace a referenced label"});
+  referencedLabelLink.href = "https://example.com/chart";
+  const longTitleLink = new Element("A", [], {title:"x".repeat(161)});
+  longTitleLink.href = "https://example.com/chart";
   await citationCtx.__CHAT2API_NATIVE_CONTENT_V1__.capture({
     requestId:"req_nativeiconlink123",submitStartedAt:Date.now(),
-    lastCandidateNode:new Element("DIV",[citationAnchor,visibleLink,hiddenLink,unlabeledLink,unsafeLink])
+    lastCandidateNode:new Element("DIV",[citationAnchor,visibleLink,hiddenLink,unlabeledLink,unsafeLink,
+      titleLink,hiddenTitleLink,unsafeTitleLink,badTitleLink,longTitleLink,referencedLabelLink])
   },false);
   const reply = citationSends.at(-1).event.snapshot.root;
-  assert.equal(reply.children.length,2,"keep the accessible icon-only link, but not hidden, anonymous or disallowed links");
+  assert.equal(reply.children.length,3,"keep named icon-only links, but not hidden, anonymous or disallowed links");
+  assert.equal(reply.children[2].tag,"a");
+  assert.equal(reply.children[2].text,"Open the public chart");
+  assert.equal(reply.children[2].href,"https://example.com/chart");
   assert.equal(reply.children[1].text,"Open public report");
   assert.equal(reply.children[1].href,"https://example.com/report");
   assert.equal(reply.children[0].children[0].text,"Source report","ordinary link text is unchanged");
