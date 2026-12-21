@@ -410,6 +410,110 @@ ADMIN_HTML = r'''<!doctype html>
 <script src="/assets/chat2api-control-plane-admin-v1.js" defer></script>
 <script src="/assets/chat2api-admin-web-chat-client-logs-v1.js" defer></script>
 <script>
+// Bind the login dialog before the deferred console and optional modules load.
+// Only the latest read may supply the initial session to the RBAC controller.
+(() => {
+  const byId = id => document.getElementById(id);
+  const dialog = byId("adminSessionLoginDialog");
+  const submit = byId("adminSessionLogin");
+  const errorBox = byId("adminSessionLoginError");
+  const state = byId("adminSessionState");
+  let pending, publish, latest, generation = 0;
+
+  async function request(path, credentials) {
+    const controller=new AbortController();
+    pending = controller;
+    const timeout=window.setTimeout(()=>controller.abort(),10000);
+    const stage = credentials ? "登录" : "会话检查";
+    const started = performance.now();
+    try {
+      const response = await fetch(path, {
+        credentials:"same-origin", cache:"no-store", signal:controller.signal,
+        ...(credentials ? {method:"POST", headers:{"Content-Type":"application/json"},
+                            body:JSON.stringify(credentials)} : {})
+      });
+      const body = await response.text();
+      let data;
+      try { data = JSON.parse(body); } catch (_) {}
+      if (!response.ok) {
+        const detail = typeof data?.detail === "string" ? data.detail : response.statusText;
+        throw new Error(stage + "失败（HTTP " + response.status + "）" + detail);
+      }
+      if (!data || (credentials ? data.ok !== true : typeof data.authenticated !== "boolean")) {
+        throw new Error(stage + "响应无效，请检查服务端或反向代理");
+      }
+      return data;
+    } catch (error) {
+      if (error.name === "AbortError") {
+        throw new Error(credentials ? "登录超时，请重试" : "会话检查超时，请重试登录");
+      }
+      throw error;
+    } finally {
+      window.clearTimeout(timeout);
+      if (pending === controller) pending = null;
+      performance.measure(credentials ? "admin-login" : "admin-session", {start: started});
+    }
+  }
+
+  function deliver(session, error) {
+    latest = {session, error};
+    if (publish) publish(latest);
+    else state.textContent = error?.message || (session.authenticated ? "会话已确认，正在加载控制台" : "未登录");
+  }
+  window.chat2apiAdminStartup = {
+    subscribe(handler) {
+      publish = handler;
+      if (latest) handler(latest);
+    }
+  };
+  document.querySelectorAll(".nav button").forEach(button => button.disabled = true);
+  try { sessionStorage.removeItem('chat2api_admin_key'); } catch (_) {}
+  byId("adminSessionOpenLogin").onclick = () => {
+    if (!submit.disabled) errorBox.textContent = "";
+    if (!dialog.open) dialog.showModal();
+    byId("adminSessionUser").focus();
+  };
+  byId("adminSessionLoginClose").onclick = byId("adminSessionLoginCancel").onclick = () => dialog.close();
+  byId("adminSessionPassword").onkeydown = event => {
+    if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); submit.click(); }
+  };
+  submit.onclick = async () => {
+    if (submit.disabled) return;
+    const username = byId("adminSessionUser").value.trim();
+    const password = byId("adminSessionPassword").value;
+    if (!username || !password) { errorBox.textContent = "请输入管理员用户名和密码"; return; }
+    submit.disabled = true;
+    submit.textContent = "登录中…";
+    errorBox.textContent = "";
+    generation++;
+    latest = null;
+    pending?.abort();
+    try {
+      const login = await request("/api/admin/auth/login", {username, password});
+      byId("adminSessionPassword").value = "";
+      submit.textContent = "确认会话…";
+      const session = await request("/api/admin/auth/session");
+      if (!session.authenticated || !session.role || !login.username || session.username !== login.username) {
+        throw new Error("登录后未确认当前账号的会话，请检查浏览器 Cookie 和反向代理配置");
+      }
+      deliver(session);
+      dialog.close();
+    } catch (error) {
+      errorBox.textContent = error.message;
+      deliver(null, error);
+    } finally {
+      submit.disabled = false;
+      submit.textContent = "登录";
+    }
+  };
+  request("/api/admin/auth/session").then(
+    session => { if (!generation) deliver(session); },
+    error => { if (!generation) deliver(null, error); }
+  );
+  window.addEventListener("load", () => {
+    if (!publish) byId("status").textContent = "控制台组件加载失败，请刷新页面重试";
+  }, {once:true});
+})();
 const INITIAL_VIEW='__INITIAL_VIEW__';
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -456,7 +560,7 @@ async function refreshTestModels(){
   finally{testModelRefreshBusy=false}
 }
 $('testModel')?.addEventListener('focus',()=>refreshTestModels());
-setInterval(()=>{if(document.getElementById('view-playground')?.classList.contains('active'))refreshTestModels()},15000);
+setInterval(()=>{if(!document.hidden&&key()&&document.getElementById('view-playground')?.classList.contains('active'))refreshTestModels()},15000);
 async function loadKeys(){if(!key())return;try{const d=await api('/api/admin/keys');$('keysBody').innerHTML=(d.data||[]).map(k=>{let actions=k.managed&&!k.revoked_at?`<div class="rowactions">${k.secret_recoverable?`<button class="action" data-key-action="copy" data-key-id="${esc(k.key_id)}">复制 Key</button>`:''}<button class="action" data-key-action="toggle" data-key-id="${esc(k.key_id)}" data-enabled="${!k.enabled}">${k.enabled?'停用':'启用'}</button><button class="action danger" data-key-action="revoke" data-key-id="${esc(k.key_id)}">撤销</button></div>`:'<span class="muted">.env 管理</span>';return`<tr><td>${esc(k.name)}</td><td><code>${esc(k.prefix)}</code></td><td>${pill(k.revoked_at?'revoked':k.expired?'expired':k.enabled?'online':'disabled')}</td><td>${esc((k.scopes||[]).join(', '))}</td><td>${fmtTime(k.last_used_at)}</td><td>${k.request_count??0} / ${k.estimated_tokens??0}</td><td>${k.token_quota==null?'不限':`${k.tokens_used??0} / ${k.token_quota}`}</td><td>${actions}</td></tr>`}).join('')}catch(e){status(e.message,'bad')}}
 $('createKey').onclick=async()=>{try{const name=$('keyName').value.trim();if(!name)throw new Error('请输入名称');const days=Number($('keyDays').value||0);const d=await api('/api/admin/keys',{method:'POST',body:{name,expires_in_days:days||null,token_quota:$('keyQuota').value.trim()===''?null:Number($('keyQuota').value)}});$('newToken').textContent=d.token;$('newSecret').classList.remove('hidden');await loadKeys()}catch(e){status(e.message,'bad')}};
 $('copyNew').onclick=()=>navigator.clipboard.writeText($('newToken').textContent||'');
@@ -602,42 +706,6 @@ $('mediaSaveSettings').onclick=async()=>{
     $('mediaStorageStatus').textContent='已保存配置';await loadMediaStorage();
   }catch(e){$('mediaStorageStatus').textContent='保存失败：'+e.message;}
 };
-document.querySelectorAll('.nav button').forEach(button=>button.disabled=true);
-(async()=>{
-  let session=null,sessionCheckSucceeded=false;
-  try{
-    const controller=new AbortController();
-    const timeout=window.setTimeout(()=>controller.abort(),10000);
-    try{
-      const response=await fetch('/api/admin/auth/session',{credentials:'same-origin',cache:'no-store',signal:controller.signal});
-      if(!response.ok)throw new Error('Session HTTP '+response.status);
-      session=await response.json();sessionCheckSucceeded=true;
-    }finally{window.clearTimeout(timeout);}
-  }catch(error){
-    const state=$('adminSessionState');
-    if(state){
-      state.textContent=error&&error.name==='AbortError'?'会话检查超时，请重试登录':'会话检查失败，请重试登录';
-      state.className='sessionIdentity bad';
-    }
-  }
-  if(sessionCheckSucceeded&&session&&session.authenticated&&session.role!=='super_admin'){
-    try{sessionStorage.removeItem('chat2api_admin_key')}catch(_){}
-    document.querySelectorAll('.nav button:not([data-cview])').forEach(button=>{button.hidden=true;button.disabled=true});
-    document.querySelectorAll('.nav button[data-cview]').forEach(button=>{button.disabled=false});
-    const defaults={system_admin:'client-policy',api_key_admin:'api-keys',plugin_admin:'plugins',support:'model-entitlements',billing_admin:'subscriptions',user_admin:'admin-users'};
-    if(defaults[session.role])location.hash=defaults[session.role];
-    status('已识别委派管理员 Session：'+session.username+' · '+session.role,'ok');
-  }else if(sessionCheckSucceeded){
-    document.querySelectorAll('.nav button').forEach(button=>button.disabled=false);
-    const start=(location.hash||'#'+INITIAL_VIEW).slice(1);show(titles[start]?start:'overview');
-  }else{
-    try{sessionStorage.removeItem('chat2api_admin_key')}catch(_){}
-    document.querySelectorAll('.nav button:not([data-cview])').forEach(button=>button.disabled=true);
-    document.querySelectorAll('.nav button[data-cview]').forEach(button=>{button.disabled=false});
-    $('view-overview').classList.add('active');
-    status('无法验证管理员 Session；已阻止自动使用缓存主密钥，请检查服务后重新登录','bad');
-  }
-})();
 </script>
 <dialog id="adminPasswordDialog">
   <div class="dialogHead"><b>修改管理员密码</b><button class="action" id="adminPasswordClose" type="button">关闭</button></div>

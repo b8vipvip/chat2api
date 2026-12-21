@@ -1,5 +1,16 @@
 # chat2api 版本契约
 
+## v0.22.403
+
+- Worker 连续短连接保留退避，重连间隔最长 30 秒。服务端按已认证身份独立限速，同一身份允许突发 6 次，此后每 5 秒恢复一次额度。正常心跳不消耗重连额度。
+- Linux Bridge 对未改变的状态最多每 10 秒同步一次，客户端遥测在 5 秒窗口内合并落盘。授权变更和设备身份仍立即保存。非正常停机可能丢失最后一个窗口的遥测，连接恢复后重新上报。
+- 管理后台可以在其他脚本加载时提交登录。页面通过同源会话回读确认账号，登录失败显示 HTTP 状态或会话确认错误。
+- 后台与终端使用同一个主机更新入口。构建前检查工作区和数据目录至少有 256 MiB 可用空间，Docker 存储还需保留足够构建空间。热更新仅在旧版本预检失败且尚未写入时，补验目标提交的 CI 和生产镜像后切换到完整构建。部署与回滚均核对运行版本。
+
+- 保留已发布的 v0.22.402 标签。服务端、Chrome Bridge 和 Worker Bundle 同步升级，Linux 总控 Agent 版本不变。
+- 包含 #1211：中断后恢复较长正文检查点；短取证副本不覆盖已有正文，不把中断请求标为成功；设备对账时接续待授权 Worker。
+- 完整终态、正文归档和设备重启后的自动授权仍须在实机验收。
+
 ## v0.22.402
 
 - 服务端、Chrome Bridge 和 Worker Bundle 同步升级，Linux 总控 Agent 保持 `0.3.16`。
@@ -104,9 +115,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.396`
-- Chrome Bridge：`0.22.396`
-- Chrome Bundle / manifest：`0.22.396`
+- Server runtime / console：`0.22.403`
+- Chrome Bridge：`0.22.403`
+- Chrome Bundle / manifest：`0.22.403`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 

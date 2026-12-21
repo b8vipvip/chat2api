@@ -997,3 +997,61 @@ def test_control_plane_admin_console_enforces_delegated_role_in_browser(tmp_path
             process.wait(timeout=5)
         if process.stderr:
             process.stderr.close()
+
+
+def test_login_before_deferred_console_with_slow_session_and_missing_cookie():
+    """A cold page must submit even when both initial GET and asset are stalled."""
+    from app.admin import admin_response
+
+    html = admin_response().body.decode("utf-8")
+    asset = Path(__file__).resolve().parents[1] / "app" / "admin_control_plane_admin_v1.js"
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        for status, authenticated in [(401, False), (403, False), (200, False), (200, True)]:
+            page = browser.new_page()
+            held, calls = [], []
+
+            def respond(route):
+                path = route.request.url.split(".test")[-1]
+                if path == "/admin":
+                    route.fulfill(content_type="text/html", body=html)
+                elif path.endswith("control-plane-admin-v1.js"):
+                    held.append(route)
+                elif path == "/api/admin/auth/session":
+                    calls.append("session")
+                    if calls.count("session") == 1:
+                        return  # deliberately no response to the initial probe
+                    route.fulfill(json={"authenticated": authenticated, "username": "owner", "role": "super_admin"})
+                elif path == "/api/admin/auth/login":
+                    calls.append("login")
+                    route.fulfill(status=status, json={"ok": status == 200, "username": "owner", "detail": "登录被拒绝"})
+                else:
+                    route.fulfill(body="", content_type="application/javascript")
+
+            page.route("**/*", respond)
+            page.goto("https://console.test/admin", wait_until="commit")
+            page.locator("#adminSessionOpenLogin").click(timeout=4000)
+            page.locator("#adminSessionUser").fill("owner")
+            page.locator("#adminSessionPassword").fill("test-only")
+            page.evaluate("""() => {
+                const button = document.querySelector('#adminSessionLogin');
+                button.click();
+                button.dispatchEvent(new Event('click'));
+            }""")
+            page.wait_for_function("() => !document.querySelector('#adminSessionLogin').disabled", timeout=4000)
+            assert calls == (["session", "login", "session"] if status == 200 else ["session", "login"])
+            assert len(held) == 1
+            held[0].fulfill(content_type="application/javascript", body=asset.read_text(encoding="utf-8"))
+            page.wait_for_load_state("domcontentloaded")
+            if authenticated:
+                assert not page.locator("#adminSessionLoginDialog").is_visible()
+                assert "super_admin" in page.locator("#adminSessionState").inner_text()
+            else:
+                assert page.locator("#adminSessionLoginDialog").is_visible()
+                error = page.locator("#adminSessionLoginError").inner_text()
+                assert ("Cookie" if status == 200 else f"HTTP {status}") in error
+                assert "test-only" not in error
+            assert calls.count("login") == 1
+            assert calls.count("session") == (2 if status == 200 else 1)
+            page.close()
+        browser.close()

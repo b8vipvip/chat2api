@@ -84,6 +84,7 @@ from .models import (
 )
 from .prompting import build_prompt
 from .registry import ClientRegistry
+from .worker_socket_guard import WorkerSocketGuard
 from .telemetry import DuplicateRequestIdentity, TelemetryStore, parse_request_since
 from .request_task_control_v1 import expire_stale_running_requests
 from .runtime_contract import SERVER_RUNTIME_VERSION
@@ -559,6 +560,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            await registry.flush_telemetry()
             video_review_stop = getattr(app.state, "stop_video_review_scheduler", None)
             if callable(video_review_stop):
                 await video_review_stop()
@@ -4948,33 +4950,47 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             await websocket.close(code=4401, reason="Invalid extension credentials")
             return
+        guard = registry.socket_guards.setdefault(client_id, WorkerSocketGuard())
+        if not guard.admit(client_id):
+            await websocket.close(code=1013, reason="Worker reconnect rate limited")
+            return
         await websocket.accept()
-        await registry.attach(client_id, websocket)
-        # A replacement socket does not inherit a Voice lease automatically.
-        # It only opens a short resume window; the page-owned Content Script
-        # must subsequently prove the exact still-live request/session pair.
-        for voice_state in list(broker.requests.values()):
-            if (
-                voice_state.client_id == client_id
-                and voice_state.diagnostics.get("voice_session_id")
-                and voice_state.terminal_event_type is None
-                and voice_state.completed_mono is None
-                and voice_state.dispatch_socket is not None
-                and voice_state.dispatch_socket is not websocket
-            ):
-                if voice_state.diagnostics.get("voice_worker_disconnected") is not True:
-                    voice_state.diagnostics["voice_worker_disconnected"] = True
-                    voice_state.diagnostics["voice_worker_disconnected_at"] = time.time()
-                    voice_state.diagnostics["voice_worker_resume_deadline_mono"] = (
-                        time.monotonic() + VOICE_WORKER_RESUME_GRACE_SECONDS
-                    )
-                    voice_state.voice_worker_reconnected.clear()
-        # Per-socket generation guard: Worker settings are server-authoritative and
-        # are pushed exactly once after this connection advertises control readiness.
-        # The browser persistent pool remains the sole physical-window authority.
-        window_target_synced = False
-        socket_runtime_epoch = ""  # bound to this socket, not shared metadata
+        # Authentication may change while the ASGI handshake is pending.
+        if not await registry.authenticate(client_id, token):
+            await websocket.close(code=4401, reason="Invalid extension credentials")
+            return
+        started = time.monotonic()
+        generation = guard.opened(client_id, client_id in registry.sockets)
+        close_code = "error"
         try:
+            await registry.attach(client_id, websocket)
+            if registry.sockets.get(client_id) is not websocket:
+                close_code = "replaced"
+                return
+            # A replacement socket does not inherit a Voice lease automatically.
+            # It only opens a short resume window; the page-owned Content Script
+            # must subsequently prove the exact still-live request/session pair.
+            for voice_state in list(broker.requests.values()):
+                if (
+                    voice_state.client_id == client_id
+                    and voice_state.diagnostics.get("voice_session_id")
+                    and voice_state.terminal_event_type is None
+                    and voice_state.completed_mono is None
+                    and voice_state.dispatch_socket is not None
+                    and voice_state.dispatch_socket is not websocket
+                ):
+                    if voice_state.diagnostics.get("voice_worker_disconnected") is not True:
+                        voice_state.diagnostics["voice_worker_disconnected"] = True
+                        voice_state.diagnostics["voice_worker_disconnected_at"] = time.time()
+                        voice_state.diagnostics["voice_worker_resume_deadline_mono"] = (
+                            time.monotonic() + VOICE_WORKER_RESUME_GRACE_SECONDS
+                        )
+                        voice_state.voice_worker_reconnected.clear()
+            # Per-socket generation guard: Worker settings are server-authoritative and
+            # are pushed exactly once after this connection advertises control readiness.
+            # The browser persistent pool remains the sole physical-window authority.
+            window_target_synced = False
+            socket_runtime_epoch = ""  # bound to this socket, not shared metadata
             await websocket.send_json({
                 "type": "server.hello",
                 "client_id": client_id,
@@ -4990,6 +5006,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if not await registry.touch(client_id, metadata, websocket=websocket):
                     # This connection was replaced while it was still draining.
                     # Ignore every message from the stale socket.
+                    close_code = "replaced"
                     break
                 if message_type in {"heartbeat", "extension.hello", "extension.status"}:
                     if message_type in {"extension.hello", "extension.status"} and not window_target_synced:
@@ -5002,6 +5019,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             except Exception:
                                 logger.exception("Failed to sync Worker standby target on connect: %s", client_id)
                     if message_type == "heartbeat":
+                        guard.heartbeat()
                         await websocket.send_json({"type": "heartbeat.ack", "ts": time.time()})
                     continue
                 request_id = str(message.get("request_id") or "")
@@ -5752,11 +5770,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             "Worker terminal not accepted request=%s type=%s active=%s",
                             request_id, message_type, bool(active_state),
                         )
-        except WebSocketDisconnect:
-            pass
+        except WebSocketDisconnect as exc:
+            close_code = str(exc.code)
         except Exception:
             logger.exception("Extension WebSocket failed: %s", client_id)
         finally:
+            logger.info("Worker disconnected client_id=%s generation=%d code=%s duration_ms=%d heartbeat_gap_ms=%s",
+                        client_id, generation, close_code, (time.monotonic() - started) * 1000,
+                        guard.heartbeat_gap_ms if generation == guard.generation else None)
             video_store = getattr(app.state, "native_video_streams", None)
             close_video_socket = getattr(video_store, "close_socket", None)
             if callable(close_video_socket):

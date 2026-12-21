@@ -234,5 +234,5 @@
     adminRoleResolved = true;
     applyRole();
   });
-  refreshRole();
+  if (!window.chat2apiAdminStartup) refreshRole();
 })();
