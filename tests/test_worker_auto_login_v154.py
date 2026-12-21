@@ -242,3 +242,69 @@ def test_manual_takeover_cancels_autofill_before_opening_interactive_window(tmp_
         "attempt_id": attempt,
     }
     assert client.get("/api/admin/worker-login/windows-1").json()["runtime"] == "manual_required"
+
+
+
+def test_worker_login_status_requires_fresh_ready_composer_evidence(tmp_path: Path) -> None:
+    client, _app, registry, _linux = make_client(tmp_path)
+    configured(client, "windows-1")
+    registry.clients["windows-1"].metadata = {
+        "chatgpt_login_state": "ready",
+        "chatgpt_login_composer_ready": True,
+        "chatgpt_login_checked_at_ms": int(time.time() * 1000),
+    }
+    assert client.get("/api/admin/worker-login/windows-1").json()["is_logged_in"] is True
+
+    registry.clients["windows-1"].metadata["chatgpt_login_checked_at_ms"] = int(time.time() * 1000) - 60000
+    stale = client.get("/api/admin/worker-login/windows-1").json()
+    assert stale["is_logged_in"] is False
+    assert stale["login_state"] == "stale"
+
+
+def test_worker_account_logout_is_worker_scoped_and_correlated(tmp_path: Path) -> None:
+    client, _app, registry, _linux = make_client(tmp_path)
+    configured(client, "windows-1")
+    registry.clients["windows-1"].metadata = {
+        "chatgpt_login_state": "ready",
+        "chatgpt_login_composer_ready": True,
+        "chatgpt_login_checked_at_ms": int(time.time() * 1000),
+    }
+
+    response = client.post("/api/admin/worker-login/windows-1/logout")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "logging_out"
+    target, command = registry.sent[-1]
+    assert target == "windows-1"
+    assert command["type"] == "worker.login.logout.v157"
+    assert command["worker_id"] == "windows-1"
+    assert command["attempt_id"] == response.json()["attempt_id"]
+    assert "password" not in command
+    assert "totp_secret" not in command
+    assert "code" not in command
+
+    asyncio.run(registry.touch("windows-1", {
+        "worker_login_attempt_id": command["attempt_id"],
+        "worker_login_recovery_state": "logging_out",
+        "worker_login_progress": "已打开账户菜单，正在查找退出入口",
+    }))
+    state = client.get("/api/admin/worker-login/windows-1").json()
+    assert state["runtime"] == "logging_out"
+    assert state["progress"] == "已打开账户菜单，正在查找退出入口"
+
+    asyncio.run(registry.touch("windows-1", {
+        "worker_login_attempt_id": command["attempt_id"],
+        "worker_login_recovery_state": "logged_out",
+        "worker_login_progress": "Worker 已确认 ChatGPT 会话退出",
+    }))
+    assert client.get("/api/admin/worker-login/windows-1").json()["runtime"] == "logged_out"
+
+
+def test_linux_worker_logout_targets_only_its_bound_extension(tmp_path: Path) -> None:
+    client, _app, registry, _linux = make_client(tmp_path)
+    configured(client, "linux-1")
+    response = client.post("/api/admin/worker-login/linux-1/logout")
+    assert response.status_code == 200, response.text
+    target, command = registry.sent[-1]
+    assert target == "linux-bridge-1"
+    assert command["worker_id"] == "linux-1"
+    assert command["type"] == "worker.login.logout.v157"
