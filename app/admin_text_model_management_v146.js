@@ -126,6 +126,8 @@
   }
   async function refresh(showError=false) {
     if (state.loading) return;
+    if (window.chat2apiAdminStartup && document.documentElement.dataset.adminV17Authenticated !== "true") return;
+    if (!showError && document.hidden) return;
     state.loading = true;
     try {
       const catalog = await apiFetch("/api/admin/text-models");
@@ -144,7 +146,14 @@
     setup();
     if (location.hash === "#text-models") showModels();
     refresh(false);
-    setInterval(() => refresh(false), 5000);
+    window.addEventListener("chat2api-admin-session-changed", event => {
+      if (event.detail?.authenticated) refresh(false);
+      else state.catalog = null;
+    });
+    setInterval(() => {
+      if (byId("view-text-models")?.classList.contains("active") ||
+          byId("view-playground")?.classList.contains("active")) refresh(false);
+    }, 5000);
     document.addEventListener("focusin", event => {
       if (["testModel","pgChatModel"].includes(event.target?.id)) refresh(false);
     }, true);

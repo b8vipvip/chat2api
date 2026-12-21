@@ -111,7 +111,7 @@ def secure_private_sqlite_files(path: Path, *, create_database: bool = False) ->
 
 
 @contextmanager
-def private_file_lock(path: Path):
+def private_file_lock(path: Path, *, blocking: bool = True):
     """Acquire an OS-level exclusive lock on a private, single-link lock file."""
     fd = open_private_regular_file(path, os.O_RDWR | os.O_CREAT)
     try:
@@ -122,7 +122,7 @@ def private_file_lock(path: Path):
             import msvcrt
 
             os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            msvcrt.locking(fd, msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
             try:
                 yield
             finally:
@@ -131,7 +131,7 @@ def private_file_lock(path: Path):
         else:
             import fcntl
 
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            fcntl.flock(fd, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
             try:
                 yield
             finally:

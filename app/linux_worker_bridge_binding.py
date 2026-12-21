@@ -94,11 +94,29 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
     app.state.worker_bridge_binding_tickets = tickets
     app.state.linux_worker_bridge_binding_installed = True
 
-    async def sync_client(client_id: str) -> None:
+    # Match LinuxWorkerStore.record_extension_status inputs, excluding only
+    # sampling times. Status edges sync immediately, steady telemetry at 10s.
+    bridge_fields = (
+        "device_id", "extension_version", "chatgpt_login_state", "chatgpt_login_composer_ready",
+        "pairing_id", "linux_worker_pairing_id", "chatgpt_login_confidence", "chatgpt_login_strategy",
+        "network_probe_status", "network_country_code", "network_probe_error", "account_type",
+        "reserve_window_total", "reserve_window_active", "reserve_window_target", "reserve_window_idle_close_seconds",
+    )
+    last_sync: dict[str, tuple[float, tuple]] = {}
+
+    async def sync_client(client_id: str, *, telemetry: bool = False) -> None:
+        item = registry.clients.get(client_id)
+        now = time.monotonic()
+        signature = ()
+        if item:
+            signature = (item.version, item.device_id, item.connection_enabled, client_id in registry.sockets,
+                         *(item.metadata.get(key) for key in bridge_fields))
+            previous = last_sync.get(client_id)
+            if telemetry and previous and now - previous[0] < 10 and previous[1] == signature:
+                return
         worker = workers.worker_for_extension(client_id)
         if not worker:
             return
-        item = registry.clients.get(client_id)
         if not item:
             workers.clear_extension_binding(worker["worker_id"], expected_client_id=client_id)
             return
@@ -115,6 +133,7 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
                     "metadata": metadata,
                 },
             )
+            last_sync[client_id] = (now, signature)
         except (KeyError, TypeError, ValueError):
             return
 
@@ -170,16 +189,20 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
             accepted = await base_touch(client_id, metadata, websocket=websocket)
             if not accepted:
                 return False
-            await sync_client(client_id)
+            if websocket is not None and registry.sockets.get(client_id) is not websocket:
+                return False
+            await sync_client(client_id, telemetry=websocket is not None)
             return True
 
         async def attach_with_worker_sync(client_id: str, websocket) -> None:
             await base_attach(client_id, websocket)
-            await sync_client(client_id)
+            if registry.sockets.get(client_id) is websocket:
+                await sync_client(client_id, telemetry=True)
 
         async def detach_with_worker_sync(client_id: str, websocket) -> None:
             await base_detach(client_id, websocket)
-            await sync_client(client_id)
+            if client_id not in registry.sockets:
+                await sync_client(client_id)
 
         async def set_connection_enabled_with_worker_sync(client_id: str, enabled: bool):
             item = await base_set_connection_enabled(client_id, enabled)
@@ -188,6 +211,7 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
 
         async def delete_client_with_worker_cleanup(client_id: str):
             item = await base_delete_client(client_id)
+            last_sync.pop(client_id, None)
             workers.clear_extension_binding_by_client(client_id)
             return item
 

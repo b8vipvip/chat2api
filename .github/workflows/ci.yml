@@ -37,6 +37,8 @@ jobs:
         run: pytest -q tests/test_web_chat_plugin_recovery_v1.py -k "mode2_planner_retry"
       - name: Responses tool HTTPException boundary regression
         run: pytest -q tests/test_responses_emulated_tools_v109.py::test_emulated_tool_middleware_normalizes_starlette_http_exceptions
+      - name: Worker reconnect backoff regression
+        run: node tests/reconnect_backoff_v1.mjs
       - name: Worker route visibility preflight VM regressions
         run: |
           node tests/single_model_preflight_terminal_v164.mjs

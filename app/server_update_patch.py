@@ -263,12 +263,21 @@ def install_server_update_patch(app: FastAPI) -> FastAPI:
     def queue_host_operation(action: str, fields: dict[str, Any], *, use_build_cache: bool = True) -> JSONResponse:
         data_dir = _data_dir(app)
         data_dir.mkdir(parents=True, exist_ok=True)
+        # The terminal holds this lock before fetching main, when the old
+        # status can still read "succeeded". Never block the ASGI loop on it.
+        try:
+            with private_file_lock(data_dir / ".admin-update-bootstrap.lock", blocking=False):
+                return enqueue(data_dir, action, fields, use_build_cache)
+        except BlockingIOError:
+            raise HTTPException(409, "主机更新助手正在执行任务，请等待本次任务完成")
+
+    def enqueue(data_dir: Path, action: str, fields: dict[str, Any], use_build_cache: bool):
         with private_file_lock(data_dir / ".server_update.lockfile"):
             marker = _read_json(data_dir / UPDATER_MARKER_NAME)
             if not marker.get("installed"):
                 raise HTTPException(409, "主机更新助手尚未安装，请先执行控制台显示的一次性安装命令")
             current = _status_payload(app)
-            if current.get("status") in {"queued", "running"}:
+            if current.get("status") in {"queued", "running"} or (data_dir / UPDATE_REQUEST_NAME).exists():
                 raise HTTPException(409, "已有服务端任务正在执行")
             request_id = f"upd_{uuid.uuid4().hex[:18]}"
             now = datetime.now(timezone.utc).isoformat()

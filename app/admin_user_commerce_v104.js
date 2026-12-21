@@ -708,5 +708,5 @@
     applyAdminRole();
     activateRoleDefault();
   });
-  refreshAdminRole().then(activateRoleDefault);
+  if (!window.chat2apiAdminStartup) refreshAdminRole().then(activateRoleDefault);
 })();

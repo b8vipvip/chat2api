@@ -263,7 +263,24 @@ class RuntimeLogHandler(logging.Handler):
             self.handleError(record)
 
 
+class _TransportQueryFilter(logging.Filter):
+    """Sanitize before Uvicorn formats console output, preserving access-log arguments."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str) and "?" in record.msg:
+            record.msg = redact_text(record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(redact_text(arg) if isinstance(arg, str) and "?" in arg else arg
+                                for arg in record.args)
+        return True
+
+
+_transport_filter = _TransportQueryFilter()
+
+
 def install_runtime_log_handler(store: RuntimeLogStore) -> RuntimeLogHandler:
+    for name in ("uvicorn.error", "uvicorn.access"):
+        logging.getLogger(name).addFilter(_transport_filter)
     root = logging.getLogger()
     for handler in root.handlers:
         if isinstance(handler, RuntimeLogHandler):

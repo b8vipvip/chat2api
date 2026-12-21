@@ -59,7 +59,7 @@
     return group;
   }
 
-  buildWebUserNavigation();
+  try { buildWebUserNavigation(); } catch (error) { console.warn("管理导航加载失败", error); }
 
   let adminSession = null;
   let sessionRefreshGeneration = 0;
@@ -215,13 +215,19 @@
     });
   }
 
-  async function refreshSession() {
+  async function refreshSession(startup) {
     clearInvitationCode();
     const generation = ++sessionRefreshGeneration;
     try {
-      const nextSession = await sessionApi("/api/admin/auth/session", { timeoutMs: 10000 });
+      if (startup?.error) throw startup.error;
+      const nextSession = startup?.session || await sessionApi("/api/admin/auth/session", { timeoutMs: 10000 });
       if (generation !== sessionRefreshGeneration) return adminSession;
+      const wasAuthenticated = adminSession?.authenticated;
       adminSession = nextSession;
+      if (adminSession.authenticated) {
+        $("adminSessionPassword").value = "";
+        $("adminSessionLoginDialog")?.close();
+      }
       renderSessionControls();
       if (typeof status === "function") {
         status(
@@ -248,7 +254,10 @@
           support: "model-entitlements",
         };
         show(roleCan(active) ? active : (defaults[adminSession.role] || "model-entitlements"));
-      } else if (C_ROLES[active]) {
+      } else if (adminSession.authenticated && !wasAuthenticated && !C_ROLES[active]) {
+        const start = active || (typeof INITIAL_VIEW === "string" ? INITIAL_VIEW : "overview");
+        show($("view-" + start) ? start : "overview");
+      } else if (adminSession.authenticated && C_ROLES[active]) {
         if (!roleCan(active)) show("overview");
         else show(active);
       }
@@ -270,53 +279,6 @@
   // events without requiring a page reload.
   window.addEventListener("chat2api-admin-auth-state-changed", () => {
     void refreshSession();
-  });
-
-  $("adminSessionOpenLogin")?.addEventListener("click", () => {
-    const dialog = $("adminSessionLoginDialog");
-    const error = $("adminSessionLoginError");
-    if (error) error.textContent = "";
-    if (dialog && !dialog.open) dialog.showModal();
-    $("adminSessionUser")?.focus();
-  });
-  $("adminSessionLoginClose")?.addEventListener("click", () => $("adminSessionLoginDialog")?.close());
-  $("adminSessionLoginCancel")?.addEventListener("click", () => $("adminSessionLoginDialog")?.close());
-  $("adminSessionPassword")?.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      $("adminSessionLogin")?.click();
-    }
-  });
-
-  $("adminSessionLogin")?.addEventListener("click", async () => {
-    const username = $("adminSessionUser").value.trim();
-    const password = $("adminSessionPassword").value;
-    if (!username || !password) {
-      setStatus("adminSessionLoginError", "请输入管理员用户名和密码", true);
-      return;
-    }
-    const loginButton = $("adminSessionLogin");
-    const errorNode = $("adminSessionLoginError");
-    if (errorNode) errorNode.textContent = "";
-    loginButton.disabled = true;
-    try {
-      await sessionApi("/api/admin/auth/login", {
-        method: "POST",
-        body: { username, password }
-      });
-      $("adminSessionPassword").value = "";
-      await refreshSession();
-      if (adminSession && adminSession.authenticated) {
-        $("adminSessionLoginDialog")?.close();
-        if (typeof status === "function") status("管理员 Session 已建立 · " + adminSession.role, "ok");
-      } else if (errorNode) {
-        errorNode.textContent = "登录状态尚未确认，请重试";
-      }
-    } catch (error) {
-      setStatus("adminSessionLoginError", error.message, true);
-    } finally {
-      loginButton.disabled = false;
-    }
   });
 
   $("adminSessionLogout")?.addEventListener("click", async () => {
@@ -975,5 +937,6 @@
 
 
   window.__CHAT2API_CONTROL_PLANE_ADMIN_V1_READY__ = true;
-  refreshSession();
+  if (window.chat2apiAdminStartup) window.chat2apiAdminStartup.subscribe(refreshSession);
+  else refreshSession();
 })();

@@ -210,7 +210,8 @@ def test_web_user_navigation_is_grouped_and_duplicate_api_key_entry_is_removed()
     assert 'webGroup.hidden = visibleItems.length === 0' in source
     assert 'loginButton.hidden = authenticated' in source
     assert 'logoutButton.hidden = !authenticated' in source
-    assert 'dialog.showModal()' in source
+    assert 'dialog.showModal()' in html
+    assert 'window.chat2apiAdminStartup.subscribe(refreshSession)' in source
 
 
 def test_admin_header_uses_one_modal_login_and_one_session_identity():
@@ -263,9 +264,10 @@ def test_user_admin_default_is_the_consolidated_user_management_view():
     html = admin_response("user-roles").body.decode("utf-8")
     assert "user-roles" not in html
     assert "tenants" not in html
-    source = Path(__file__).resolve().parents[1] / "app" / "admin.py"
+    source = Path(__file__).resolve().parents[1] / "app" / "admin_control_plane_admin_v1.js"
     admin_source = source.read_text(encoding="utf-8")
-    assert "user_admin:'admin-users'" in admin_source
+    assert 'user_admin: "admin-users"' in admin_source
+    assert 'show(roleCan(active) ? active : (defaults[adminSession.role]' in admin_source
 
 
 
