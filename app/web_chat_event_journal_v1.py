@@ -558,8 +558,16 @@ class WebChatEventJournal:
                             # The terminal text is the Worker controller's final
                             # body. Persist a bounded forensic copy before the
                             # server ACK, but never promote it to delivered_text.
-                            worker_text = terminal_text
-                            worker_truncated = int(payload.get("text_chars") or 0) > len(terminal_text)
+                            # A bounded terminal forensic copy must never erase
+                            # a longer sequence of already durable Worker deltas.
+                            # Prefer the terminal only when it extends the known
+                            # prefix (or when no delta checkpoint exists).
+                            if not worker_text or terminal_text.startswith(worker_text) or len(terminal_text) > len(worker_text):
+                                worker_text = terminal_text
+                            worker_truncated = (
+                                worker_truncated
+                                or int(payload.get("text_chars") or 0) > len(terminal_text)
+                            )
                 elif event_type == "delivery.delta":
                     addition = _text(payload.get("delta"), FINAL_CHUNK_CHARS)
                     remaining = max(0, _MAX_TEXT_CHARS - len(delivered_text))
