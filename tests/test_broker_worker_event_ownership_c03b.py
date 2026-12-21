@@ -321,7 +321,7 @@ def test_all_request_scoped_worker_sidecars_require_original_dispatch_socket() -
 def test_extension_websocket_routes_all_request_events_through_worker_binding() -> None:
     source = (ROOT / "app/main.py").read_text(encoding="utf-8")
     event_handler = source.split('if request_id and message_type in {', 1)[1].split(
-        "except WebSocketDisconnect:", 1
+        "except WebSocketDisconnect as exc:", 1
     )[0]
     assert "_publish_worker_event_with_native_snapshot_persistence(" in event_handler
     assert "await broker.publish(request_id, message)" not in event_handler
@@ -329,7 +329,7 @@ def test_extension_websocket_routes_all_request_events_through_worker_binding() 
     # The only direct Broker publication in this socket handler is the
     # server-owned disconnect failure, restricted to requests whose
     # dispatch_socket is the exact socket being closed.
-    disconnect_handler = source.split("except WebSocketDisconnect:", 1)[1]
+    disconnect_handler = source.split("except WebSocketDisconnect as exc:", 1)[1]
     assert "state.client_id == client_id" in disconnect_handler
     assert 'getattr(state, "dispatch_socket", None) is websocket' in disconnect_handler
 
@@ -455,7 +455,7 @@ def test_mode1_tool_reference_cards_are_bounded_and_public_https_only() -> None:
 def test_mode1_tool_events_use_the_existing_worker_and_web_chat_stream_only() -> None:
     source = (ROOT / "app/main.py").read_text(encoding="utf-8")
     event_handler = source.split('if request_id and message_type in {', 1)[1].split(
-        "except WebSocketDisconnect:", 1
+        "except WebSocketDisconnect as exc:", 1
     )[0]
     assert '"chat.tool.call", "chat.tool.result"' in event_handler
     assert 'request.scope.get("chat2api_mode1_web_chat") is True' in source
