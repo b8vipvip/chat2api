@@ -489,3 +489,28 @@ def test_nonstream_worker_error_persists_terminal_with_original_prompt_mode():
     mode = next(k.value for k in matching[0].keywords if k.arg == "prompt_mode")
     assert isinstance(mode, ast.Attribute) and mode.attr == "prompt_mode"
     assert isinstance(mode.value, ast.Name) and mode.value.id == "body"
+
+
+def test_aborted_capture_scope_is_bound_to_current_request_and_all_stream_ids():
+    source = read("chrome_extension/content_request_v6.js")
+    start = source.index("function readAbortedCaptureScopeObservation(")
+    end = source.index("\n  }", start) + 4
+    script = source[start:end] + """
+const assert = require("node:assert/strict");
+const scope = {isConnected:true};
+const active = {requestId:"req", networkStreamResponseId:"s", networkUnverifiedStreamId:"s",
+                networkTerminalStreamId:"s", nativeVerifiedReplyScope:scope};
+let reads = 0;
+const observed = {requestId:"req", streamId:"s", requestScope:scope,
+                  inspect() { reads++; return {parts:1}; }};
+const readScope = changes => readAbortedCaptureScopeObservation({...active,...changes}, observed);
+assert.deepEqual(readScope({}), {parts:1});
+for (const key of ["requestId","networkStreamResponseId","networkUnverifiedStreamId","networkTerminalStreamId"])
+  assert.equal(readScope({[key]:"other"}), null);
+assert.equal(readScope({cancelled:true}), null);
+assert.equal(readScope({nativeVerifiedReplyScope:{isConnected:true}}), null);
+scope.isConnected = false;
+assert.equal(readScope({}), null);
+assert.equal(reads, 1);
+"""
+    subprocess.run(["node", "-e", script], check=True, timeout=10)
