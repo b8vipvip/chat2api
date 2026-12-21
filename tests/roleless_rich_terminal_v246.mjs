@@ -141,3 +141,14 @@ console.log("v246 rich-roleless full DIV terminal: fresh bounded reply and negat
  f.active.networkStreamResponseId="run-3";
  assert.equal(f.ctx.terminalObservation(f.active,{latest:f.response}),null);
 }
+
+{
+ const f=setup();
+ const text="value_01 | a*b and the final marker END_398";
+ f.response.innerText=text;
+ f.response.querySelectorAll=()=>[];
+ assert.equal(f.ctx.complete(f.response,text),true,"literal punctuation belongs to the response");
+ assert.equal(f.ctx.complete(f.response,text.slice(0,-4)),false);
+ assert.equal(f.ctx.complete(f.response,text.replace("value_01","value01")),false);
+ assert.equal(f.ctx.complete(f.response,text+" extra"),false);
+}
