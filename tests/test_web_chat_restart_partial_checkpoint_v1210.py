@@ -50,3 +50,59 @@ def test_restart_recovery_keeps_full_bounded_partial_answer(tmp_path):
         assert snapshot["worker_partial_text"] == partial
 
     asyncio.run(scenario())
+
+
+def test_truncated_terminal_does_not_erase_longer_worker_delta_checkpoint(tmp_path):
+    async def scenario():
+        journal = WebChatEventJournal(tmp_path)
+        await journal.open()
+        partial = "已收到的正文🙂" * 12_000
+        for offset in range(0, len(partial), 12_000):
+            await journal.append_worker_event(
+                "req_terminal_trunc_1210",
+                "owner-1210",
+                {"type": "chat.delta", "delta": partial[offset:offset + 12_000]},
+            )
+        # The terminal event is intentionally bounded to 50k by the event
+        # journal's forensic projection, while text_chars records the real size.
+        await journal.append_worker_event(
+            "req_terminal_trunc_1210",
+            "owner-1210",
+            {
+                "type": "chat.completed",
+                "text": partial[:50_000],
+                "text_chars": len(partial),
+            },
+        )
+        snapshot = await journal.snapshot("req_terminal_trunc_1210", "owner-1210")
+        assert snapshot["worker_partial_text"] == partial
+        assert snapshot["worker_text_truncated"] is True
+
+    asyncio.run(scenario())
+
+
+def test_stalled_terminal_keeps_more_than_50k_provisional_text(tmp_path):
+    async def scenario():
+        telemetry = TelemetryStore(tmp_path)
+        telemetry._remember({
+            "request_id": "req_provisional_1210",
+            "api_key_id": "owner-1210",
+            "web_chat_mode": True,
+            "status": "running",
+            "response_text": "",
+            "diagnostics": {},
+        })
+        partial = "保留完整的中断正文🙂" * 10_000
+        saved = await telemetry.upsert({
+            "request_id": "req_provisional_1210",
+            "status": "stalled",
+            "response_text": partial,
+            "diagnostics": {},
+        })
+        assert saved["status"] == "stalled"
+        assert saved["response_text"] == ""
+        assert saved["response_text_available"] is False
+        assert saved["response_text_provisional"] == partial
+        assert saved["response_text_provisional_chars"] == len(partial)
+
+    asyncio.run(scenario())
