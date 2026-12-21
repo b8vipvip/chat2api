@@ -462,3 +462,18 @@ exit 0
         assert result.returncode == 17
         assert len(recorded) == 2
         assert "public.ecr.aws" not in "\n".join(recorded)
+
+
+def test_runtime_hotfix_preflight_health_failure_falls_back_only_before_mutation():
+    updater = (ROOT / "scripts" / "chat2api_server_update.sh").read_text(encoding="utf-8")
+    hotfix = (ROOT / ".github" / "gptauto" / "runtime_hotfix.py").read_text(encoding="utf-8")
+
+    assert "wait_health(health_url, tries=5)" in hotfix
+    assert 'UPDATE_ERROR_DETAIL" == "Previous version was unhealthy before update"' in updater
+    assert 'ROLLBACK_RESULT" == "not_required"' in updater
+    assert 'SMART_UPDATE_MODE="verified-image"' in updater
+    assert '--required-check "Production image smoke"' in updater
+    assert "switching to verified Docker image deployment" in updater
+    # Unknown failures or rollback paths must not silently fall through to build.
+    assert 'else\n      CURRENT_STAGE="hotfix"' in updater
+    assert 'exit "$hotfix_rc"' in updater
