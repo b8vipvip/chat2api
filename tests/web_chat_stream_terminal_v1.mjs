@@ -1065,7 +1065,8 @@ test("local cache keeps the active long reply first within a bounded global text
 });
 
 test("retains only an already received, read-only native preview after an authorized interruption", async () => {
-  const start = source.indexOf("  function consumeNativeSseFrame(");
+  const start = source.indexOf("  const previewCacheKey =");
+  assert.ok(start >= 0);
   const end = source.indexOf("  async function refreshDynamicNativeCanvasFrames(", start);
   const viewStart = source.indexOf("  function nativeSnapshotForMessage(");
   const viewEnd = source.indexOf("  function mergeNativeSnapshot(", viewStart);
@@ -1078,10 +1079,11 @@ test("retains only an already received, read-only native preview after an author
     const conversation = {id:"current",messages:[message]};
     const state = {user:{user_id:"owner"},storageKey:"owner-scope",nativeStreams:new Map(),
       nativeSnapshots:new Map(),nativeInterruptedSnapshots:new WeakSet()};
-    const tree = {version:1,revision:1,finality:"live-provisional",root:{tag:"table"},assets:["asset"],files:["file"]};
-    let refreshes = 0, misses = 0;
+    const tree = {version:1,revision:1,finality:"live-provisional",root:{tag:"table",children:[{tag:"td",text:"preview body"}]},assets:["asset"],files:["file"]};
+    let refreshes = 0, misses = 0, stored = null;
     const context = vm.createContext({
       state,AbortController,TextDecoder,TextEncoder,ReadableStream,encodeURIComponent,
+      sessionStorage:{getItem:()=>stored,setItem:(key,value)=>{stored=value;}},
       currentConversation:()=>conversation,assistantMessageForRequest:id=>id===requestId?{message,conversation}:null,
       renderMessages(){}, markNativeSnapshotNotFound(){misses += 1;},
       applyNativeSnapshot(id,value){state.nativeSnapshots.set(id,value);},
@@ -1101,6 +1103,10 @@ test("retains only an already received, read-only native preview after an author
     const methods = vm.runInNewContext(source.slice(viewStart,viewEnd)+source.slice(start,end)+
       "\n({streamNativeContent,nativeSnapshotForMessage})",context);
     await methods.streamNativeContent(requestId);
+    if(proof && received && httpStatus===200 && !switchAccount) {
+      assert.equal(JSON.parse(stored)[0].text,"preview body");
+      assert.doesNotMatch(stored,/asset|file/);
+    } else assert.equal(stored,null);
     const before = methods.nativeSnapshotForMessage(message);
     message.pending = false;
     message.recoveryStatus = laterStatus;
