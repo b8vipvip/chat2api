@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.400
+
+- 服务端、Chrome Bridge 和 Worker Bundle 同步更新，Linux 总控 Agent 保持 `0.3.16`。
+- 增加 Mode 1 中断诊断。核验请求、流和回复节点归属后，仅记录采集范围类型及区块计数，不记录正文或链接。未改变请求终态、重试和归档策略。
+- 无数据库迁移，升级前备份配置，必要时回退至 v0.22.399。
+
 ## v0.22.399
 
 - 服务端、Chrome Bridge 和 Worker Bundle 同步升级，Linux 总控 Agent 保持 `0.3.16`。

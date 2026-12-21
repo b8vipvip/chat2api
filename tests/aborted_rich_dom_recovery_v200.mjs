@@ -62,3 +62,42 @@ test("Controller never treats paused DOM or generic network bytes as a terminal"
     readFileSync(new URL("../chrome_extension/content_network_stream_recovery_v55.js",import.meta.url),"utf8")
   ),"network observer cannot claim completion");
 });
+
+test("aborted capture scope only reports connected, same-stream topology without inspecting content", () => {
+  function node(parentElement = null) {
+    return {parentElement,isConnected:true,
+      contains(other) {
+        for (let p = other; p; p = p.parentElement) if (p === this) return true;
+        return false;
+      },
+      get innerText() { throw Error("unexpected raw DOM read"); },
+      get href() { throw Error("unexpected URL read"); }};
+  }
+  const from=source.indexOf("  function abortedCaptureScopeEvidence(");
+  assert.ok(from >= 0);
+  const {observe, read} = runInNewContext(source.slice(from,end) +
+    "\n({observe:abortedCaptureScopeEvidence,read:readAbortedCaptureScopeObservation})");
+  const root=node(), coverage=node(root), ancestor=node(coverage), native=node(ancestor);
+  const inside=node(native), outside=node(coverage);
+  const inspection=observe([inside,outside,ancestor], native, coverage);
+  const inspect = v => v == null ? v : JSON.parse(JSON.stringify(v));
+  assert.deepEqual(inspect(inspection()), {mode:"native-scope",parts:3,outside:1,ancestors:1});
+  assert.deepEqual(inspect(observe([inside,outside],null,coverage)()),
+    {mode:"merged-parts",parts:2,outside:0,ancestors:0});
+  const rd={requestId:"r",networkStreamResponseId:"s",networkUnverifiedStreamId:"s",
+    networkTerminalStreamId:"s",nativeVerifiedReplyScope:coverage};
+  const sample={requestId:"r",streamId:"s",requestScope:coverage,inspect:inspection};
+  assert.equal(read(rd,sample).outside, 1);
+  for (const [k,v] of Object.entries({requestId:"different",networkStreamResponseId:"different",
+    networkUnverifiedStreamId:"different",networkTerminalStreamId:"different",
+    nativeVerifiedReplyScope:null,cancelled:true})) {
+    assert.equal(read({...rd,[k]:v},sample),null,k);
+  }
+  assert.equal(observe([node(root)],native,coverage),null);
+  assert.equal(observe(Array(65).fill(inside),native,coverage),null);
+  outside.parentElement=native;
+  assert.equal(read(rd,sample),null);
+  const next=observe([inside,outside],native,coverage);
+  outside.isConnected=false;
+  assert.equal(next(),null);
+});

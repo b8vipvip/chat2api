@@ -2029,6 +2029,48 @@
     };
   }
 
+  // Bounded input topology only. This does not prove any block was
+  // serialized or authorize terminal completion.
+  function abortedCaptureScopeEvidence(parts, nativeScope, coverageScope) {
+    try {
+      if (!Array.isArray(parts) || !parts.length || parts.length > 64
+          || !coverageScope?.isConnected
+          || !parts.every(part => part?.isConnected && coverageScope.contains(part))
+          || (nativeScope && (!nativeScope.isConnected
+            || (!coverageScope.contains(nativeScope) && !nativeScope.contains(coverageScope))))) return null;
+      const parents = parts.map(part => part.parentElement);
+      const scopeParent = nativeScope?.parentElement;
+      const coverageParent = coverageScope.parentElement;
+      const classify = part => !nativeScope || nativeScope.contains(part) ? 0
+        : part.contains(nativeScope) ? 1 : 2;
+      const geometry = parts.map(classify);
+      return () => {
+        try {
+          if (!coverageScope.isConnected || coverageScope.parentElement !== coverageParent
+              || (nativeScope && (!nativeScope.isConnected || nativeScope.parentElement !== scopeParent))
+              || !parts.every((part, i) => part.isConnected && part.parentElement === parents[i]
+                && coverageScope.contains(part) && classify(part) === geometry[i])) return null;
+          return {mode:nativeScope ? "native-scope" : "merged-parts",
+            parts:parts.length, outside:geometry.filter(relation => relation === 2).length,
+            ancestors:geometry.filter(relation => relation === 1).length};
+        } catch (_) { return null; }
+      };
+    } catch (_) { return null; }
+  }
+
+  function readAbortedCaptureScopeObservation(active, observation) {
+    try {
+      if (!observation || active.cancelled || !observation.requestId
+          || observation.requestId !== active.requestId || !observation.streamId
+          || observation.streamId !== active.networkStreamResponseId
+          || observation.streamId !== active.networkUnverifiedStreamId
+          || observation.streamId !== active.networkTerminalStreamId
+          || !observation.requestScope?.isConnected
+          || active.nativeVerifiedReplyScope !== observation.requestScope) return null;
+      return observation.inspect() ?? null;
+    } catch (_) { return null; }
+  }
+
   function renderedNetworkCorrelatedTurn(active) {
     // A redesigned ChatGPT page may no longer expose the role/testid attributes.
     // Never guess from raw page position alone: bind a *changed* rendered node
@@ -3245,6 +3287,7 @@
     let verifiedRenderedCandidate = "";
     let verifiedRenderedCandidateSince = 0;
     let abortedRenderedCandidate = "";
+    let abortCaptureScopeObservation = null;
     let abortedRenderedCandidateSince = null;
     let lastAbortedRenderedCaptureAt = 0;
     let nativeIdentityAbortCandidate = "";
@@ -3921,6 +3964,7 @@
           || verifiedShortAbortCandidate(active);
         if (rendered && Date.now() - lastAbortedRenderedCaptureAt >= 750) {
           lastAbortedRenderedCaptureAt = Date.now();
+          abortCaptureScopeObservation = null;
           const captureStreamId = active.networkStreamResponseId;
           active.rolelessAnchorObservation = null;
           try {
@@ -3943,6 +3987,10 @@
               && identity.node?.isConnected && identity.node.contains?.(rendered.node)
               ? identity.node : null;
             const exactPlan = scopedNode ? exactNativePlannerText(active, scopedNode) : "";
+            const requestId = active.requestId;
+            const requestScope = active.nativeVerifiedReplyScope;
+            const observeCaptureScope = exactPlan || rendered.shortTextVerified ? null
+              : abortedCaptureScopeEvidence(parts, scopedNode, rendered.replyScope);
             const capture = exactPlan ? {text:exactPlan} : scopedNode
               ? await finalNodeText(scopedNode)
               : rendered.shortTextVerified
@@ -3973,6 +4021,12 @@
             }
             // Fixed-schema read-only facts distinguish a bad serializer
             // from an unsafe candidate boundary. No prompt/body is logged.
+            if (observeCaptureScope && completePartSet) {
+              const observed = {requestId, streamId:captureStreamId,
+                requestScope, inspect:observeCaptureScope};
+              if (readAbortedCaptureScopeObservation(active, observed))
+                abortCaptureScopeObservation = observed;
+            }
             active.abortRecoveryReadOnly = {
               response_recovery_serializer_chars: finalText.length,
               response_recovery_expected_chars: rendered.text.length,
@@ -4167,6 +4221,7 @@
               Boolean(active.networkTerminalTransportErrorAt),
             network_stream_unverified_end: true,
             response_recovery_roleless_last_anchor_state_v1: latestRolelessAnchorStateForFailure(active, current),
+            response_recovery_capture_scope_v1: readAbortedCaptureScopeObservation(active, abortCaptureScopeObservation),
             network_unverified_fail_closed_after_page_idle: true,
             network_unverified_image_creation_requested: imageCreationRequested,
             network_unverified_idle_failure_grace_ms: imageCreationRequested ? 180000 : 20000,
