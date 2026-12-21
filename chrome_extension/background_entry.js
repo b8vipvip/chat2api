@@ -88,6 +88,8 @@ importScripts(
   // handleServerMessage/trySendSocket so ACKs and durable replay cannot be
   // bypassed by a later-loaded capacity, Voice or model-library handler.
   "background_worker_event_outbox_v1.js",
+  // Fleet-safe retry scheduling must wrap all earlier transport reconnect paths.
+  "background_reconnect_backoff_v1.js",
 );
 
 globalThis.__CHAT2API_WINDOW_OBSERVER_V90__?.report?.(true).catch?.(() => {});
