@@ -303,7 +303,23 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
             expires_at = float(marker.get("expires_at_epoch") or 0)
         except (TypeError, ValueError):
             expires_at = 0
-        return not expires_at or expires_at > time.time()
+        if expires_at and expires_at <= time.time():
+            return False
+        # Host drain protects a shared restart. Once the upgrade is terminal,
+        # each extension can resume on its own fresh, unclaimed physical slot.
+        # Never clear the host marker here: offline siblings still need it.
+        if (marker.get("phase") == "warmup" and marker.get("reason") == "worker-upgrade"
+                and client_id in registry.online_client_ids()):
+            try:
+                terminal = float(marker["upgrade_terminal_at_monotonic"])
+                received = float(registry.worker_pool_capacity_received_at[client_id])
+            except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+                return True
+            if 0 < terminal <= received <= time.monotonic():
+                evidence = verified_window_capacity(client_id)
+                if evidence.get("fresh") and evidence.get("available_window_ids"):
+                    return False
+        return True
 
     def worker_queue_wait_limit_seconds(client_id: str) -> float:
         override = getattr(app.state, "worker_capacity_queue_wait_seconds", None)

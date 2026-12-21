@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.402
+
+- 服务端、Chrome Bridge 和 Worker Bundle 同步升级，Linux 总控 Agent 保持 `0.3.16`。
+- 同机多 Worker 升级结束后，已登录且重新上报空闲窗口的 Worker 可独立恢复调度。其他未就绪的 Worker 继续预热。升级前仍等待整台设备的在途请求结束。
+- 保留窗口归属、账号并发、队列和限流检查。升级前备份配置，必要时回退到 v0.22.401。
+
 ## v0.22.401
 
 - 服务端、Chrome Bridge 和 Worker Bundle 同步升级，Linux 总控 Agent 保持 `0.3.16`。
