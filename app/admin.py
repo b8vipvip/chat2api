@@ -407,6 +407,8 @@ ADMIN_HTML = r'''<!doctype html>
   <div class="dialogFoot"><button class="action" id="adminSessionLoginCancel" type="button">取消</button><button class="action good" id="adminSessionLogin" type="button">登录</button></div>
 </dialog>
 
+<script src="/assets/chat2api-control-plane-admin-v1.js" defer></script>
+<script src="/assets/chat2api-admin-web-chat-client-logs-v1.js" defer></script>
 <script>
 // Bind the login dialog before the deferred console and optional modules load.
 // Only the latest read may supply the initial session to the RBAC controller.
@@ -512,10 +514,6 @@ ADMIN_HTML = r'''<!doctype html>
     if (!publish) byId("status").textContent = "控制台组件加载失败，请刷新页面重试";
   }, {once:true});
 })();
-</script>
-<script src="/assets/chat2api-control-plane-admin-v1.js" defer></script>
-<script src="/assets/chat2api-admin-web-chat-client-logs-v1.js" defer></script>
-<script>
 const INITIAL_VIEW='__INITIAL_VIEW__';
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
