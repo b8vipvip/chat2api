@@ -928,6 +928,16 @@ const codeCardHost=new FakeElement("host");
 assert.equal(interactiveRenderer.renderNativeSnapshot(codeCardHost,codeCardSnapshot,[],async()=>({ok:true})),true);
 assert.equal(findAll(codeCardHost,node=>String(node.className||"").split(/\s+/).includes("native-code-block")).length,1);
 assert.equal(findAll(codeCardHost,node=>node.tagName==="pre").length,1);
+// A runnable native editor has a real action alongside the local toolbar.
+const runnable=structuredClone(codeCardSnapshot);
+runnable.root.children.splice(2,0,{tag:"button",interaction_id:"nc_41_2",
+  control:{kind:"action",label:"Run code",disabled:false}});
+const runnableHost=new FakeElement("host");
+assert(interactiveRenderer.renderNativeSnapshot(runnableHost,runnable,[],async()=>({ok:true})));
+assert.equal(findAll(runnableHost,n=>n.tagName==="button").length,3);
+assert.equal(findAll(runnableHost,n=>n.tagName==="button" && n.textContent==="Run code").length,1);
+assert.equal(interactiveRenderer.codeCardFilter(runnable.root)(runnable.root),false);
+assert.equal(interactiveRenderer.codeCardFilter(codeCardSnapshot.root)(codeCardSnapshot.root),true);
 // Preserve native form semantics: clicking option text inside a label must
 // activate its nested radio input, and fieldset/legend keep the quiz card boundary.
 const quizCard = {
