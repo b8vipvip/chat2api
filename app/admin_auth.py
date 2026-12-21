@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import contextlib
 import os
 import secrets
 import threading
@@ -194,6 +195,7 @@ class AdminSessionStore:
         self.storage_path: Path | None = resolved
         self.sessions: dict[str, AdminSession] = {}
         self.last_persistence_error = ""
+        self._store_lock = threading.RLock()
         if self.storage_path is not None:
             self._load()
             self.cleanup()
@@ -203,13 +205,54 @@ class AdminSessionStore:
             str(password or ""), self.password
         )
 
+    @contextlib.contextmanager
+    def _locked_store(self):
+        """Serialize read/modify/write across threads and API worker processes.
+
+        Each process has its own Python dictionary. Reloading the JSON snapshot
+        only while holding a shared OS file lock prevents a request handled by a
+        different Uvicorn worker from missing a newly-created session or
+        overwriting another worker's session changes.
+        """
+        with self._store_lock:
+            path = self.storage_path
+            if path is None:
+                yield
+                return
+            path.parent.mkdir(parents=True, exist_ok=True)
+            lock_path = path.with_name(path.name + ".lock")
+            with lock_path.open("a+b") as lock_file:
+                if os.name == "nt":
+                    import msvcrt
+                    lock_file.seek(0, os.SEEK_END)
+                    if lock_file.tell() == 0:
+                        lock_file.write(b"\\0")
+                        lock_file.flush()
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+                    def unlock():
+                        lock_file.seek(0)
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                    def unlock():
+                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                try:
+                    self._load()
+                    yield
+                finally:
+                    unlock()
+
     def create(self, username: str | None = None) -> str:
-        self.cleanup()
-        token = secrets.token_urlsafe(40)
-        digest = _token_hash(token)
-        self.sessions[digest] = AdminSession(token_hash=digest, expires_at=time.time() + self.ttl_seconds, username=str(username or self.username))
-        self._save()
-        return token
+        with self._locked_store():
+            now = time.time()
+            self.sessions = {key: item for key, item in self.sessions.items() if item.expires_at > now}
+            token = secrets.token_urlsafe(40)
+            digest = _token_hash(token)
+            self.sessions[digest] = AdminSession(token_hash=digest, expires_at=now + self.ttl_seconds, username=str(username or self.username))
+            self._save()
+            return token
 
     def authenticate(self, token: str | None) -> bool:
         return self.identity(token) is not None
@@ -218,43 +261,47 @@ class AdminSessionStore:
         if not token:
             return None
         digest = _token_hash(str(token))
-        item = self.sessions.get(digest)
-        if not item:
-            return None
-        if item.expires_at <= time.time():
-            self.sessions.pop(digest, None)
-            self._save()
-            return None
-        # Historical persisted v1 sessions lack username and belong to the
-        # configured root administrator only, never to delegated users.
-        return item.username or self.username
+        with self._locked_store():
+            item = self.sessions.get(digest)
+            if not item:
+                return None
+            if item.expires_at <= time.time():
+                self.sessions.pop(digest, None)
+                self._save()
+                return None
+            # Historical persisted v1 sessions lack username and belong to the
+            # configured root administrator only, never to delegated users.
+            return item.username or self.username
 
     def revoke_username(self, username: str) -> int:
-        count = 0
-        for digest, item in list(self.sessions.items()):
-            if (item.username or self.username).casefold() == str(username).casefold():
-                del self.sessions[digest]
-                count += 1
-        if count:
-            self._save()
-        return count
+        with self._locked_store():
+            count = 0
+            for digest, item in list(self.sessions.items()):
+                if (item.username or self.username).casefold() == str(username).casefold():
+                    del self.sessions[digest]
+                    count += 1
+            if count:
+                self._save()
+            return count
 
     def revoke(self, token: str | None) -> None:
         if not token:
             return
         digest = _token_hash(str(token))
-        if self.sessions.pop(digest, None) is not None:
-            self._save()
+        with self._locked_store():
+            if self.sessions.pop(digest, None) is not None:
+                self._save()
 
     def cleanup(self) -> None:
-        now = time.time()
-        changed = False
-        for digest, item in list(self.sessions.items()):
-            if item.expires_at <= now:
-                self.sessions.pop(digest, None)
-                changed = True
-        if changed:
-            self._save()
+        with self._locked_store():
+            now = time.time()
+            changed = False
+            for digest, item in list(self.sessions.items()):
+                if item.expires_at <= now:
+                    self.sessions.pop(digest, None)
+                    changed = True
+            if changed:
+                self._save()
 
     def enable_persistence(self, storage_path: Path | str) -> None:
         """Enable durable storage explicitly and merge any live sessions into it."""
@@ -296,7 +343,7 @@ class AdminSessionStore:
                 if expires_at <= time.time():
                     continue
                 loaded[digest] = AdminSession(token_hash=digest, expires_at=expires_at, username=str(row.get("username") or self.username))
-            self.sessions.update(loaded)
+            self.sessions = loaded
             self.last_persistence_error = ""
         except (OSError, ValueError, RuntimeError) as exc:
             self.last_persistence_error = str(exc)
