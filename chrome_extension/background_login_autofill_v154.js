@@ -2,7 +2,7 @@
   "use strict";
   const KEY = "__CHAT2API_WORKER_AUTO_LOGIN_V154__";
   if (globalThis[KEY]) return;
-  const state = { active: null, kind: null, task: null, code: null, codeAt: 0, otpUnavailable: false, cancelled: false };
+  const state = { active: null, kind: null, task: null, pendingLogoutAttempt: null, code: null, codeAt: 0, otpUnavailable: false, cancelled: false };
   globalThis[KEY] = state;
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   const trustedPage = raw => {
@@ -288,6 +288,8 @@
   handleServerMessage = async message => {
     if (message?.type === "worker.login.logout.v157") {
       const attemptId = String(message.attempt_id || "");
+      if (!/^[A-Za-z0-9_-]{12,64}$/.test(attemptId) || state.pendingLogoutAttempt) return;
+      state.pendingLogoutAttempt = attemptId;
       if (state.active === attemptId && state.kind === "logout") return;
       const previousTask = state.task;
       if (state.active) state.cancelled = true;
@@ -301,7 +303,10 @@
         await logout(message);
       })();
       state.task = task;
-      void task.finally(() => { if (state.task === task) state.task = null; });
+      void task.finally(() => {
+        if (state.task === task) state.task = null;
+        if (state.pendingLogoutAttempt === attemptId) state.pendingLogoutAttempt = null;
+      });
       return;
     }
     if (message?.type === "worker.login.cancel.v154") {
