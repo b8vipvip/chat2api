@@ -63,3 +63,14 @@ def test_v213_entry_installs_last() -> None:
     entry = (ROOT / "app" / "entry.py").read_text(encoding="utf-8")
     assert "from .v21_3_patch import install_v21_3_patch" in entry
     assert entry.index("install_v21_2_patch(app)") < entry.index("install_v21_3_patch(app)")
+
+
+def test_admin_session_bootstrap_has_bounded_timeout_and_visible_failure() -> None:
+    admin = (ROOT / "app" / "admin.py").read_text(encoding="utf-8")
+    control_plane = (ROOT / "app" / "admin_control_plane_admin_v1.js").read_text(encoding="utf-8")
+
+    assert "const timeout=window.setTimeout(()=>controller.abort(),10000)" in admin
+    assert "会话检查超时，请重试登录" in admin
+    assert "signal: controller.signal" in control_plane
+    assert 'sessionApi("/api/admin/auth/session", { timeoutMs: 10000 })' in control_plane
+    assert "管理员会话请求超时" in control_plane
