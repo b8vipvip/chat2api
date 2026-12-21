@@ -43,8 +43,9 @@ def test_restart_recovery_keeps_full_bounded_partial_answer(tmp_path):
         ) == 1
         stalled = telemetry.get("req_long_partial_1210")
         assert stalled["status"] == "stalled"
-        assert stalled["response_text"] == partial
+        assert stalled["response_text"] == ""
         assert stalled["response_text_available"] is False
+        assert stalled["response_text_provisional"] == partial
         snapshot = await journal.snapshot("req_long_partial_1210", "owner-1210")
         assert snapshot["terminal_status"] == "stalled"
         assert snapshot["worker_partial_text"] == partial
@@ -97,7 +98,7 @@ def test_stalled_terminal_keeps_more_than_50k_provisional_text(tmp_path):
             "request_id": "req_provisional_1210",
             "status": "stalled",
             "response_text": partial,
-            "diagnostics": {},
+            "diagnostics": {"web_chat_request_recovery": "broker-state-lost-after-restart-grace-expired"},
         })
         assert saved["status"] == "stalled"
         assert saved["response_text"] == ""
