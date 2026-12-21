@@ -570,7 +570,18 @@ class TelemetryStore:
                     # conflicting partial snapshots. The one explicit
                     # exception is an owner-bound durable Worker terminal
                     # replay, which may replace an older preview.
-                    record["response_text_provisional"] = candidate[:256_000]
+                    recovery_kind = str(
+                        incoming_diagnostics.get("web_chat_request_recovery") or ""
+                    ) if isinstance(incoming_diagnostics, dict) else ""
+                    forensic_limit = (
+                        256_000
+                        if recovery_kind in {
+                            "worker-terminal-replayed-after-broker-restart",
+                            "broker-state-lost-after-restart-grace-expired",
+                        }
+                        else 50_000
+                    )
+                    record["response_text_provisional"] = candidate[:forensic_limit]
                     record["response_text_provisional_chars"] = len(candidate)
                     record["response_text_provisional_unverified"] = True
                 record["response_text"] = ""
