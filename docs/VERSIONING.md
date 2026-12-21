@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.399
+
+- 服务端、Chrome Bridge 和 Worker Bundle 同步升级，Linux 总控 Agent 保持 `0.3.16`。
+- Mode 1 可运行代码块只显示一组语言、换行和复制控件，保留原生运行操作与状态轮询。未更改请求完成判定。
+- 无数据库迁移，升级前备份配置，必要时回退至 v0.22.398。
+
 ## v0.22.398
 
 - 服务端、Chrome Bridge 和 Worker Bundle 同步升级。Linux 总控 Agent 保持 `0.3.16`。

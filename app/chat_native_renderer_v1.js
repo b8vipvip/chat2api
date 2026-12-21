@@ -1861,23 +1861,28 @@
   // owns that presentation. Keep mixed prose, widgets and media intact.
   function codeLayout(node,children,plainWrapper) {
     if(node.tag==="pre")return children.some(part=>part.interactive)?null:{pre:node};
+    if(node.tag==="button" && node.control?.kind==="action" && node.interaction_id &&
+       /^(?:run code|运行代码)$/i.test(String(node.control.label || "").trim()))
+      return {toolbar:true,run:node};
     if(node.tag==="button" && (node.control?.kind==="copy" ||
        (node.control?.kind==="action" &&
         /^(?:scroll to (?:the )?(?:bottom|top)|滚动到(?:底部|顶部)|回到顶部|enable word wrap|disable word wrap|自动换行|取消换行)$/i.test(String(node.control.label || "").trim()))))
       return {toolbar:true};
     if(!plainWrapper && !(node.tag==="p" && !node.control && !node.interaction_id))return null;
-    let label=(node.text || "").trim(), pre=null, toolbar=false;
+    let label=(node.text || "").trim(), pre=null, toolbar=false, run=null;
     for(const child of children) {
       if(child.empty)continue;
       const part=child.code;
       if(!part || (part.pre && pre) || (part.label && (pre || label)))return null;
+      if(part.run && (run || pre))return null;
+      run ||= part.run;
       pre ||= part.pre;
       label ||= part.label;
       toolbar ||= part.toolbar;
     }
     if(label && (label.length>32 || /\s/.test(label) || !normalizeCodeLanguage(label)))return null;
     if(!plainWrapper && (pre || toolbar))return null;
-    return {pre,label,toolbar};
+    return {pre,label,toolbar,run};
   }
   // Inspect once per snapshot. A full-bleed Worker table shell may be a
   // flex column with a wide inner div and empty decoration siblings.
@@ -1915,7 +1920,10 @@
   // Polling and rendering must agree for archived snapshots as well as new ones.
   function codeCardFilter(root) {
     const layouts=classifyLayout(root);
-    return node=>Boolean(layouts.get(node)?.code?.pre);
+    return node=>{
+      const card=layouts.get(node)?.code;
+      return Boolean(card?.pre && !card.run);
+    };
   }
   // Computed grid tracks are Worker-viewport pixels, not responsive CSS.
   // Preserve the column count and relative proportions at client width.
@@ -2093,7 +2101,7 @@
     };
     return labels[language] || language || "code";
   }
-  function nativeCodeBlockElement(pre,language,source) {
+  function nativeCodeBlockElement(pre,language,source,run) {
     const wrapper=document.createElement("div");
     wrapper.className="native-code-block";
     const toolbar=document.createElement("div");
@@ -2125,6 +2133,7 @@
         copy.textContent="已复制";
       }catch(_){copy.textContent="复制失败";}
     });
+    if(run)actions.append(run);
     actions.append(wrap,copy);
     toolbar.append(label,actions);
     wrapper.append(toolbar,pre);
@@ -2137,6 +2146,7 @@
     const card=context.layouts.get(value)?.code;
     if(card?.pre && card.pre!==value){
       return createNode(card.pre,snapshot,depth+1,{...context,
+        codeRunAction:card.run,
         codeLanguageHint:card.label || context.codeLanguageHint});
     }
     // A source pill contains nested flex wrappers. The first matching
@@ -2675,7 +2685,10 @@
       const stored=normalizeCodeLanguage(code?.getAttribute?.("data-code-language") || "");
       const language=detected && detected!=="plain" ? detected : (hinted || stored || detected || "plain");
       if(code && language)code.setAttribute("data-code-language",language);
-      return nativeCodeBlockElement(element,language,source);
+      const run=context.codeRunAction
+        ? createNode(context.codeRunAction,snapshot,depth+1,{...context,codeRunAction:null})
+        : null;
+      return nativeCodeBlockElement(element,language,source,run);
     }
     if(value.control?.kind==="dialog") {
       const portalHost=document.body || document.documentElement;
