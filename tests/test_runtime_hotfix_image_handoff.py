@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PREFLIGHT = "Previous version was unhealthy before update"
 
 
-def _run(tmp_path, *, hotfix, hotfix_exit=1, image_check='{"ci_status":"success"}', image_exit=0):
+def _run(tmp_path, *, hotfix, hotfix_exit=2, image_check='{"ci_status":"success","status":"success","failed_check":""}', image_exit=0):
     source = (ROOT / "scripts" / "chat2api_server_update.sh").read_text(encoding="utf-8")
     start = source.index(
         'if [[ "$SMART_UPDATE_MODE" == "runtime-hotfix" && -f "$SMART_APPLY_TOOL" ]]; then\n'
@@ -66,11 +66,12 @@ def _run(tmp_path, *, hotfix, hotfix_exit=1, image_check='{"ci_status":"success"
 
 
 def _preflight(**fields):
-    return {"error": PREFLIGHT, "ci_status": "", "failed_check": "",
+    return {"error": PREFLIGHT, "ci_status": "", "failed_check": "", "status": "failed",
+            "mutated": False, "failure_kind": "unhealthy_baseline",
             "rollback_result": "not_required", "rollback_succeeded": False, **fields}
 
 
-@pytest.mark.parametrize("fields", [{}, {"ci_status": "success", "failed_check": "old check"}])
+@pytest.mark.parametrize("fields", [{}, {"ci_status": None, "failed_check": None}])
 def test_verified_image_handoff_preserves_empty_fields_and_never_records_hotfix_success(tmp_path, fields):
     run = _run(tmp_path, hotfix=_preflight(**fields))
     assert run.returncode == 0, run.stdout + run.stderr
@@ -80,6 +81,10 @@ def test_verified_image_handoff_preserves_empty_fields_and_never_records_hotfix_
 
 
 @pytest.mark.parametrize("error", [
+    _preflight(ci_status="success", failed_check="old check"),
+    _preflight(mutated=True),
+    _preflight(failure_kind="unknown"),
+    _preflight(rollback_succeeded=None),
     {"error": "unrelated failure", "rollback_result": "not_required"},
     {"error": PREFLIGHT, "rollback_result": "failed"},
     {"error": PREFLIGHT, "rollback_result": "succeeded", "rollback_succeeded": True},
@@ -88,7 +93,7 @@ def test_verified_image_handoff_preserves_empty_fields_and_never_records_hotfix_
 ])
 def test_handoff_is_denied_if_pre_mutation_rejection_is_not_confirmed(tmp_path, error):
     run = _run(tmp_path, hotfix=error)
-    assert run.returncode == 1, run.stdout + run.stderr
+    assert run.returncode == 2, run.stdout + run.stderr
     assert "guarded runtime update failed" in run.stdout
     assert "IMAGE" not in run.stdout
     assert "STATUS succeeded" not in run.stdout
@@ -108,7 +113,10 @@ def test_handoff_requires_both_exact_sha_checks(tmp_path, check, rc):
 
 
 def test_actual_successful_hotfix_still_records_its_receipt(tmp_path):
-    run = _run(tmp_path, hotfix={"changed_files": []}, hotfix_exit=0)
+    run = _run(tmp_path, hotfix={
+        "changed_files": [], "schema": "gptauto.runtime-hotfix/v1", "repo": "chat2api",
+        "deployed_sha": "exact-target", "previous_sha": "old", "container_id": "synthetic-container",
+    }, hotfix_exit=0)
     assert run.returncode == 0, run.stdout + run.stderr
     assert "STATUS succeeded" in run.stdout
     assert "IMAGE" not in run.stdout
