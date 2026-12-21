@@ -42,3 +42,30 @@ def test_reconcile_passes_all_release_ancestry_results_to_the_superseded_proof_h
     assert 'release_covers_merge(*sys.argv[1:7]' not in workflow
     assert workflow.count('read -r release_id release_tag release_sha <<<"$proof"') == 1
     assert "release_source_sha" not in workflow
+
+def test_reconcile_fallback_checks_published_release_metadata_strictly():
+    import json
+    import subprocess
+
+    workflow = (ROOT / ".github" / "workflows" / "gptauto-reconcile.yml").read_text(encoding="utf-8")
+    lines = [line.strip() for line in workflow.splitlines()]
+    gate_start = next(i for i, line in enumerate(lines) if line.startswith('draft="$(jq '))
+    gate = "\n".join(lines[gate_start:gate_start + 3])
+    published = "2026-12-21T04:19:18Z"
+    for fields, expected in [
+        ({"draft": False, "published_at": published}, True),
+        ({"draft": True, "published_at": published}, False),
+        ({"published_at": published}, False),
+        ({"draft": None, "published_at": published}, False),
+        ({"draft": "false", "published_at": published}, False),
+        ({"draft": False, "published_at": None}, False),
+        ({"draft": False, "published_at": ""}, False),
+    ]:
+        result = subprocess.run(
+            ["bash", "-c", 'set -e\ncheck() {\n' + gate + '\n}\nrelease_json="$1"\ncheck',
+             "reconcile-release-test", json.dumps(fields)],
+            capture_output=True,
+            text=True,
+        )
+        assert (result.returncode == 0) is expected, (fields, result.stderr)
+
