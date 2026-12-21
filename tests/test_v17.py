@@ -327,3 +327,30 @@ def test_production_entry_installs_v17_after_v16() -> None:
     assert "from .v17_route_migration_patch import install_v17_route_migration_patch" in source
     assert "from .v17_finalize_patch import install_v17_finalize_patch" in source
     assert source.index("install_v16_patch(app)") < source.index("install_v17_patch(app)")
+
+
+def test_admin_https_login_cookie_round_trip_authenticates_session(tmp_path: Path) -> None:
+    # Model the public HTTPS origin used behind the production TLS reverse proxy.
+    with TestClient(app_v17(tmp_path), base_url="https://testserver") as client:
+        response = client.post(
+            "/api/admin/auth/login",
+            headers={"Origin": "https://testserver", "X-Forwarded-Proto": "https"},
+            json={"username": "owner", "password": "strong-admin-password"},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["ok"] is True
+
+        set_cookie = response.headers.get("set-cookie", "")
+        assert "chat2api_admin_session=" in set_cookie
+        assert "httponly" in set_cookie.lower()
+        assert "secure" in set_cookie.lower()
+        assert "samesite=lax" in set_cookie.lower()
+
+        # TestClient's cookie jar mirrors the browser's same-origin cookie round trip.
+        session = client.get("/api/admin/auth/session")
+        assert session.status_code == 200, session.text
+        assert session.json()["authenticated"] is True
+        assert session.json()["username"] == "owner"
+
+        protected = client.get("/api/admin/overview")
+        assert protected.status_code == 200, protected.text
