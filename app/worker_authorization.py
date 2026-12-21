@@ -207,6 +207,14 @@ class WorkerAuthorizations:
                 return
             if install and install.get("worker_id") == controller_id:
                 await self.sync(install)
+                # The durable Worker rows are the recovery queue. A process
+                # restart clears in-memory tasks/backoff, so admin reconciliation
+                # must also rescan persisted provisioning/provisioning_unknown rows.
+                # schedule()
+                # is safe here: when called from provision(), the current task
+                # is already registered and the duplicate is coalesced.
+                if controller_id in self.app.state.worker_sockets:
+                    self.schedule(controller_id)
 
     def schedule(self, controller_id: str) -> None:
         """Run outside the WebSocket receive loop, which must consume the ACK."""
