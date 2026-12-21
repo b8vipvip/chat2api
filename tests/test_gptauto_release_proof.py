@@ -62,7 +62,7 @@ def test_reconcile_fallback_checks_published_release_metadata_strictly():
         ({"draft": False, "published_at": ""}, False),
     ]:
         result = subprocess.run(
-            ["bash", "-c", 'set -e\\ncheck() {\\n' + gate + '\\n}\\nrelease_json="$1"\\ncheck',
+            ["bash", "-c", 'set -e\ncheck() {\n' + gate + '\n}\nrelease_json="$1"\ncheck',
              "reconcile-release-test", json.dumps(fields)],
             capture_output=True,
             text=True,
