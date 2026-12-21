@@ -542,6 +542,7 @@ def _merge_request_v6_dispatch_diagnostics(
     update.pop(elapsed_key, None)
     # Only the scoped terminal-error path can publish this observation.
     update.pop("response_recovery_roleless_last_anchor_state_v1", None)
+    update.pop("response_recovery_capture_scope_v1", None)
     marker_key = "network_stream_parser_post_marker_state"
     if marker_key in update:
         # The archive accepts bounded state only, never raw Worker buffer data.
@@ -608,6 +609,27 @@ def _merge_request_v6_dispatch_diagnostics(
             target[elapsed_key] = round(numeric_elapsed, 1)
 
 
+def _safe_aborted_capture_scope_observation(raw: dict[str, Any]) -> dict[str, Any] | None:
+    # Only classified topology; neither raw DOM nor a completion verdict.
+    stream_id = raw.get("network_stream_id")
+    if (not isinstance(stream_id, str) or not stream_id
+            or stream_id != raw.get("network_unverified_stream_id")
+            or stream_id != raw.get("network_terminal_stream_id")):
+        return None
+    scope = raw.get("response_recovery_capture_scope_v1")
+    if not isinstance(scope, dict) or scope.keys() != {"mode", "parts", "outside", "ancestors"}:
+        return None
+    mode = scope["mode"]
+    parts, outside, ancestors = (scope[k] for k in ("parts", "outside", "ancestors"))
+    if (mode not in ("native-scope", "merged-parts")
+            or any(type(n) is not int for n in (parts, outside, ancestors))
+            or not (1 <= parts <= 64 and 0 <= outside <= parts and 0 <= ancestors <= parts)
+            or outside + ancestors > parts
+            or (mode == "merged-parts" and (outside or ancestors))):
+        return None
+    return {"mode": mode, "parts": parts, "outside": outside, "ancestors": ancestors}
+
+
 def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
     """Persist a bounded, redacted Worker error for request diagnostics."""
     result: dict[str, Any] = {}
@@ -669,6 +691,9 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
             } and isinstance(latest_stream, str) and latest_stream
                     and latest_stream == raw_diagnostics.get("network_unverified_stream_id")):
                 result[key] = state
+            scope = _safe_aborted_capture_scope_observation(raw_diagnostics)
+            if scope is not None:
+                result["response_recovery_capture_scope_v1"] = scope
         marker_source = raw_diagnostics.get("network_terminal_evidence_source")
         if isinstance(marker_source, str) and marker_source in {
             "sse-protocol-complete", "sse-done-marker",
@@ -1072,6 +1097,21 @@ class RequestBroker:
             # before this terminal event closes the request.
             state.diagnostics.update(_worker_dispatch_failure_provenance(event))
             error_provenance = _worker_terminal_error_provenance(event)
+            capture_scope_key = "response_recovery_capture_scope_v1"
+            capture_scope = error_provenance.pop(capture_scope_key, None)
+            abort_evidence = state.diagnostics.get("network_stream_abort_evidence_v1")
+            raw_diagnostics = event.get("diagnostics")
+            if (state.mode1_web_chat and capture_scope is not None
+                    and isinstance(abort_evidence, dict) and abort_evidence.get("phase") == "error"
+                    and isinstance(raw_diagnostics, dict)
+                    and abort_evidence.get("stream_id") == raw_diagnostics.get("network_stream_id")):
+                # Server diagnostic only: state.diagnostics is rendered into
+                # some API responses and recovery projections.
+                logging.getLogger(__name__).info(
+                    "Mode 1 aborted capture scope request_id=%s mode=%s parts=%d outside=%d ancestors=%d",
+                    request_id, capture_scope["mode"], capture_scope["parts"],
+                    capture_scope["outside"], capture_scope["ancestors"],
+                )
             state.diagnostics.update(error_provenance)
             if event_type == "chat.error":
                 # The archived list can be pinned to a pre-terminal snapshot.
@@ -1105,7 +1145,9 @@ class RequestBroker:
             # durable Mode 1 event journal after diagnostics have been redacted.
             safe_event_diagnostics = {
                 key: value for key, value in error_provenance.items()
-                if key not in {"worker_terminal_error_code", "worker_terminal_error_message"}
+                if key not in {
+                    "worker_terminal_error_code", "worker_terminal_error_message",
+                }
             }
             event = {**event, "error": message, "diagnostics": safe_event_diagnostics}
             if "reason" in event:

@@ -5,6 +5,7 @@ import json
 import zipfile
 from pathlib import Path
 
+import pytest
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
@@ -189,7 +190,8 @@ def test_mode_filter_matches_table_and_batch_log_export_and_keeps_legacy_unknown
             assert report["request"]["execution_mode"] == "mode1"
 
 
-def test_mode1_abort_tail_diagnostic_reaches_admin_archive_without_final_reply(tmp_path, monkeypatch):
+@pytest.mark.parametrize("capture_stream", ["new-2", "old-1"])
+def test_mode1_abort_tail_diagnostic_reaches_admin_archive_without_final_reply(tmp_path, monkeypatch, caplog, capture_stream):
     from concurrent.futures import ThreadPoolExecutor
 
     app = _app(tmp_path)
@@ -220,6 +222,9 @@ def test_mode1_abort_tail_diagnostic_reaches_admin_archive_without_final_reply(t
     headers = {"Authorization": "Bearer mode-history-master-key"}
     evidence_key = "network_stream_parser_post_marker_state"
     anchor_key = "response_recovery_roleless_last_anchor_state_v1"
+    scope_key = "response_recovery_capture_scope_v1"
+    scope_counts = {"mode": "native-scope", "parts": 3, "outside": 1, "ancestors": 1}
+    caplog.set_level("INFO", logger="app.broker")
     with TestClient(app) as client:
         paired = client.post(
             "/api/extensions/register",
@@ -263,6 +268,7 @@ def test_mode1_abort_tail_diagnostic_reaches_admin_archive_without_final_reply(t
                 "network_stream_terminal_marker_abort_order": "marker-observed-before-abort",
                 "network_stream_marker_to_native_abort_bucket_v1": "50-249ms",
                 "network_stream_terminal_proof": False,
+                scope_key: {**scope_counts, "raw": "must-not-leak"},
             })
             stream_event("old-1", "error", stale=True, **{
                 "network_stream_terminal_marker_abort_order": "no-marker-observed",
@@ -276,12 +282,25 @@ def test_mode1_abort_tail_diagnostic_reaches_admin_archive_without_final_reply(t
                 "error_code": "network_stream_unverified_terminal",
                 "diagnostics": {
                     anchor_key: "normalization-mismatch",
-                    "network_stream_id": "new-2",
-                    "network_unverified_stream_id": "new-2",
+                    scope_key: scope_counts,
+                    "network_stream_id": capture_stream,
+                    "network_unverified_stream_id": capture_stream,
+                    "network_terminal_stream_id": capture_stream,
                 },
             })
             response = pending.result(timeout=12)
             assert response.status_code == 200, response.text
+            assert scope_key not in response.text
+        journal = app.state.broker.event_journal
+        events = client.portal.call(journal.events_after, request_id, "shared-mode1-key", 0)["events"]
+        assert events and scope_key not in json.dumps(events)
+        scoped_logs = [r.getMessage() for r in caplog.records if "Mode 1 aborted capture scope" in r.getMessage()]
+        if capture_stream == "new-2":
+            assert scoped_logs == [
+                f"Mode 1 aborted capture scope request_id={request_id} mode=native-scope parts=3 outside=1 ancestors=1"
+            ]
+        else:
+            assert not scoped_logs
         path = f"/api/admin/requests/{request_id}"
         assert client.get(path + "/log").status_code == 401
         detail = client.get(path, headers=headers)
@@ -305,6 +324,7 @@ def test_mode1_abort_tail_diagnostic_reaches_admin_archive_without_final_reply(t
             }
             assert "network_stream_marker_to_native_abort_bucket_v1" not in diagnostics
             assert diagnostics[anchor_key] == "normalization-mismatch"
+            assert scope_key not in diagnostics
             assert row["diagnostics"]["network_stream_terminal_proof"] is False
             assert not row["response_text"]
         assert report["native_delivery_integrity_v296"]["finality"] != "verified-final"
@@ -407,3 +427,17 @@ def test_mode1_roleless_anchor_evidence_rejects_unbounded_or_mixed_stream_facts(
     assert key not in _worker_terminal_error_provenance({**event, "error_code": "other"})
     event["diagnostics"]["network_unverified_stream_id"] = "test-stream-1"
     assert key not in _worker_terminal_error_provenance(event)
+
+
+def test_abort_capture_scope_allowlist_rejects_unbounded_or_conflicting_reports():
+    from app.broker import _safe_aborted_capture_scope_observation
+
+    key = "response_recovery_capture_scope_v1"
+    fields = {"mode": "native-scope", "parts": 3, "outside": 1, "ancestors": 1}
+    raw = {"network_stream_id": "new", "network_unverified_stream_id": "new",
+           "network_terminal_stream_id": "new", key: fields}
+    assert _safe_aborted_capture_scope_observation(raw) == fields
+    assert _safe_aborted_capture_scope_observation({**raw, "network_terminal_stream_id": "other"}) is None
+    for wrong in ({"parts": True}, {"parts": 65}, {"outside": 3}, {"outside": -1},
+                  {"mode": "merged-parts"}, {"mode": "unknown"}, {"raw": "private"}):
+        assert _safe_aborted_capture_scope_observation({**raw, key: {**fields, **wrong}}) is None
