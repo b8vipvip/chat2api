@@ -60,7 +60,8 @@ fi
 python3 "$APP_DIR/scripts/chat2api_update_storage.py" ensure-dir "$DATA_DIR"
 python3 "$APP_DIR/scripts/chat2api_update_storage.py" prepare-lock "$BOOTSTRAP_LOCK"
 exec 8<>"$BOOTSTRAP_LOCK"
-if ! flock -n 8; then
+# A path event can arrive while the API is finishing its atomic enqueue.
+if ! flock -w 2 8; then
   echo "another updater bootstrap already holds the lock" >&2
   exit 75
 fi
@@ -95,7 +96,7 @@ trap cleanup EXIT
 
 fail_request() {
   local message="$1"
-  if [[ -f "$REQUEST_FILE" ]]; then
+  if [[ "$MANUAL_BOOTSTRAP" != "true" && -f "$REQUEST_FILE" ]]; then
     REQUEST_ID="$(python3 "$APP_DIR/scripts/chat2api_update_storage.py" read-request-id "$REQUEST_FILE" 2>/dev/null || true)"
     rm -f -- "$REQUEST_FILE"
   fi
@@ -169,6 +170,8 @@ run_fetch_transport() {
 
 fetch_main() {
   local cycle transport
+  FETCH_STARTED="$(date +%s%3N)"
+  FETCH_COUNT=0
   prepare_github_known_hosts
   for cycle in 1 2; do
     log "GitHub fetch transport cycle ${cycle}/2: SSH-443 -> SSH-22 -> HTTPS"
@@ -176,7 +179,10 @@ fetch_main() {
       if [[ "$transport" != "https" ]] && ! command -v ssh >/dev/null 2>&1; then
         continue
       fi
+      FETCH_COUNT=$((FETCH_COUNT + 1))
       if run_fetch_transport "$transport"; then
+        FETCH_USED="$transport"
+        FETCH_MS=$(($(date +%s%3N) - FETCH_STARTED))
         log "GitHub main fetch succeeded using ${transport}"
         return 0
       fi
@@ -218,6 +224,10 @@ log "using updater from target main ${TARGET_COMMIT:0:12} (server ${TARGET_VERSI
 
 if [[ "$MANUAL_BOOTSTRAP" == "true" ]]; then
   case "$USE_BUILD_CACHE" in true|false) ;; *) echo "CHAT2API_UPDATE_USE_BUILD_CACHE must be true or false" >&2; exit 64 ;; esac
+  if [[ -e "$REQUEST_FILE" || -L "$REQUEST_FILE" ]]; then
+    log "a pending request appeared during fetch; refusing to overwrite it"
+    exit 73
+  fi
   REQUEST_ID="upd_$(python3 -c 'import secrets; print(secrets.token_hex(9))')"
   REQUESTED_AT="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
   python3 "$APP_DIR/scripts/chat2api_update_storage.py" write-json "$REQUEST_FILE" --mode 600 <<JSON
@@ -232,6 +242,8 @@ else
 fi
 
 log "starting the target updater in a fresh Bash process; APP_DIR=${APP_DIR}"
+export CHAT2API_BOOTSTRAP_COMMIT="$TARGET_COMMIT" CHAT2API_BOOTSTRAP_REQUEST="$REQUEST_ID"
+export CHAT2API_BOOTSTRAP_TRANSPORT="$FETCH_USED" CHAT2API_BOOTSTRAP_MS="$FETCH_MS" CHAT2API_BOOTSTRAP_ATTEMPTS="$FETCH_COUNT"
 if APP_DIR="$APP_DIR" BRANCH=main bash "$TEMP_SCRIPT"; then
   UPDATE_RC=0
 else
@@ -243,13 +255,16 @@ if (( UPDATE_RC != 0 )); then
   exit "$UPDATE_RC"
 fi
 
-FINAL_STATUS="$(python3 - "$STATUS_FILE" <<'PY'
-import json, sys
-try:
-    value = json.load(open(sys.argv[1], encoding="utf-8"))
-except Exception:
-    value = {}
-print(value.get("status", ""))
+FINAL_STATUS="$(python3 - "$STATUS_FILE" "$REQUEST_ID" "$TARGET_COMMIT" "$APP_DIR" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[4]) / "scripts"))
+from chat2api_update_storage import read_json
+value = read_json(Path(sys.argv[1]))
+match = (value.get("request_id") == sys.argv[2] and value.get("stage") == "completed"
+         and value.get("percent") == 100 and (value.get("operation") in {"pin", "restore", "remove-pin"}
+         or value.get("deployed_commit") == sys.argv[3]))
+print(value.get("status", "") if match else "unverified")
 PY
 )"
 if [[ "$FINAL_STATUS" != "succeeded" ]]; then
