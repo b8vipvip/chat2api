@@ -184,11 +184,13 @@
     } catch (_) {
       await report(attemptId, "failed");
     } finally {
-      state.active = null;
-      state.code = null;
-      state.codeAt = 0;
-      state.otpUnavailable = false;
-      state.cancelled = false;
+      if (state.active === attemptId) {
+        state.active = null;
+        state.code = null;
+        state.codeAt = 0;
+        state.otpUnavailable = false;
+        state.cancelled = false;
+      }
     }
   }
 
@@ -247,6 +249,7 @@
           await report(attemptId, "logged_out", { worker_login_progress: "Worker 已确认 ChatGPT 会话退出" });
           return;
         }
+        if (lastPhase === "logout_clicked") { await delay(1200); continue; }
         const tab = await chrome.tabs.get(surface.tab_id).catch(() => null);
         const url = tab?.url || tab?.pendingUrl || "";
         if (!trustedPage(url)) { await delay(1000); continue; }
@@ -281,7 +284,7 @@
     if (message?.type === "worker.login.logout.v157") {
       if (state.active) {
         state.cancelled = true;
-        void delay(250).then(() => logout(message));
+        void delay(1600).then(() => logout(message));
       } else {
         void logout(message);
       }
