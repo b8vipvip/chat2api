@@ -114,7 +114,7 @@
         const snapshot = await login.detect(true).catch(() => null);
         if (snapshot?.state === "ready" && snapshot.composer_ready === true &&
             Number(snapshot.checked_at_ms) >= Number(message.started_at_ms || 0)) {
-          await report(attemptId, "logged_in");
+          await report(attemptId, "logged_in", { worker_login_progress: "Worker 已确认 ChatGPT 登录成功" });
           if (typeof sendExtensionStatus === "function") await sendExtensionStatus(false).catch(() => {});
           return;
         }
@@ -139,6 +139,15 @@
         }).catch(() => []);
         if (state.cancelled) return;
         const phase = injected?.[0]?.result?.phase || "awaiting_page";
+        const progressLabels = {
+          login_opened: "正在打开 ChatGPT 登录页面",
+          email_submitted: "邮箱已提交，等待密码页面",
+          password_submitted: "密码已提交，等待身份验证",
+          totp_submitted: "FA2 验证码已提交，正在验证会话",
+        };
+        if (progressLabels[phase]) {
+          await report(attemptId, "automating", { worker_login_progress: progressLabels[phase] });
+        }
         if (["challenge", "credentials_rejected", "blocked_origin"].includes(phase)) {
           await report(attemptId, "manual_required");
           return;
@@ -175,16 +184,112 @@
     } catch (_) {
       await report(attemptId, "failed");
     } finally {
-      state.active = null;
-      state.code = null;
-      state.codeAt = 0;
-      state.otpUnavailable = false;
+      if (state.active === attemptId) {
+        state.active = null;
+        state.code = null;
+        state.codeAt = 0;
+        state.otpUnavailable = false;
+        state.cancelled = false;
+      }
+    }
+  }
+
+  function logoutStep() {
+    if (location.protocol !== "https:" ||
+        !["chatgpt.com", "www.chatgpt.com", "chat.openai.com"].includes(location.hostname)) {
+      return { phase: "blocked_origin" };
+    }
+    const visible = node => {
+      if (!node || !(node instanceof HTMLElement)) return false;
+      const rect = node.getBoundingClientRect();
+      const style = getComputedStyle(node);
+      return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && style.display !== "none";
+    };
+    const nodes = [...document.querySelectorAll("button,a,[role=menuitem]")].filter(visible);
+    const logout = nodes.find(node => /^(log out|sign out|退出登录|退出)$/i.test(
+      String(node.innerText || node.textContent || "").trim()
+    ));
+    if (logout) {
+      logout.click();
+      return { phase: "logout_clicked" };
+    }
+    const account = nodes.find(node => {
+      const label = String(node.getAttribute("aria-label") || "") + " " +
+        String(node.getAttribute("data-testid") || "") + " " +
+        String(node.getAttribute("title") || "");
+      return /profile|account|user menu|用户菜单|账户菜单|个人资料/i.test(label);
+    });
+    if (account) {
+      account.click();
+      return { phase: "menu_opened" };
+    }
+    return { phase: "logout_control_not_found" };
+  }
+
+  async function logout(message) {
+    const attemptId = String(message.attempt_id || "");
+    const login = globalThis.__CHAT2API_LOGIN_READINESS_V27__;
+    try {
+      if (!/^[A-Za-z0-9_-]{12,64}$/.test(attemptId) ||
+          typeof login?.openAutomaticLoginWindow !== "function") throw Error("unavailable");
+      if (state.active) state.cancelled = true;
+      state.active = attemptId;
       state.cancelled = false;
+      await report(attemptId, "logging_out");
+      const surface = await login.openAutomaticLoginWindow();
+      if (!Number.isInteger(surface?.tab_id)) throw Error("login_window_missing");
+      const deadline = Date.now() + 45000;
+      let lastPhase = "";
+      let phaseAt = 0;
+      while (Date.now() < deadline) {
+        if (state.cancelled) return;
+        const snapshot = await login.detect(true).catch(() => null);
+        if (snapshot?.state === "login_required") {
+          if (typeof sendExtensionStatus === "function") await sendExtensionStatus(false).catch(() => {});
+          await report(attemptId, "logged_out", { worker_login_progress: "Worker 已确认 ChatGPT 会话退出" });
+          return;
+        }
+        if (lastPhase === "logout_clicked") { await delay(1200); continue; }
+        const tab = await chrome.tabs.get(surface.tab_id).catch(() => null);
+        const url = tab?.url || tab?.pendingUrl || "";
+        if (!trustedPage(url)) { await delay(1000); continue; }
+        const result = await chrome.scripting.executeScript({
+          target: { tabId: surface.tab_id }, func: logoutStep,
+        }).catch(() => []);
+        const phase = result?.[0]?.result?.phase || "logout_control_not_found";
+        if (phase === "blocked_origin") throw Error("blocked_origin");
+        if (phase !== lastPhase || Date.now() - phaseAt > 8000) {
+          lastPhase = phase; phaseAt = Date.now();
+          await report(attemptId, "logging_out", {
+            worker_login_progress: phase === "menu_opened" ? "已打开账户菜单，正在查找退出入口" :
+              phase === "logout_clicked" ? "已点击退出，正在验证会话失效" :
+              "正在查找 ChatGPT 账户菜单",
+          });
+        }
+        await delay(1200);
+      }
+      await report(attemptId, "logout_failed", { worker_login_progress: "未能确认退出；请检查 Worker 浏览器并人工处理" });
+    } catch (_) {
+      await report(attemptId, "logout_failed", { worker_login_progress: "退出流程异常，请人工检查 Worker 浏览器" });
+    } finally {
+      if (state.active === attemptId) {
+        state.active = null; state.code = null; state.codeAt = 0;
+        state.otpUnavailable = false; state.cancelled = false;
+      }
     }
   }
 
   const previous = handleServerMessage;
   handleServerMessage = async message => {
+    if (message?.type === "worker.login.logout.v157") {
+      if (state.active) {
+        state.cancelled = true;
+        void delay(1600).then(() => logout(message));
+      } else {
+        void logout(message);
+      }
+      return;
+    }
     if (message?.type === "worker.login.cancel.v154") {
       if (state.active === String(message.attempt_id || "")) state.cancelled = true;
       return;

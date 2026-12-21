@@ -4,7 +4,9 @@
 
 ## 控制台
 
-在 **Worker管理** 中选择 **Windows Worker** 或 **Linux Worker**，找到对应 Worker ID 的 **自动登录设置**，输入登录邮箱、密码和可选的 Base32 TOTP 验证器密钥，启用自动检测并保存。可点击 **触发登录恢复** 主动尝试；自动流程遇到挑战时，可点击 **人工接管** 停止自动填写并聚焦已有登录窗口。
+在 **Worker管理** 中选择 **Windows Worker** 或 **Linux Worker**，找到对应 Worker ID 的 **自动登录设置**，输入登录邮箱、密码和可选的 Base32 TOTP 验证器密钥，启用自动检测并保存。
+
+对话框标题右侧的绿色 **已登录** 状态只在 Worker 最近一次登录探测返回新鲜的 `ready + composer_ready` 证据时显示；探测过期时显示“状态待确认”，不会仅凭已保存凭据推断登录成功。未登录时主按钮为 **登录账户**，会先保存当前表单，再触发该 Worker 的自动登录；已登录时主按钮切换为 **退出登录**，命令只发送到该 Worker 当前绑定的 Chrome Bridge。登录与退出阶段会在状态行显示进度。自动流程遇到 CAPTCHA、额外身份挑战或页面结构无法识别时，可点击 **人工接管** 停止自动填写并聚焦登录窗口。
 
 服务器将密码及 TOTP 种子以 Fernet 加密存入数据目录，分别使用文件权限 `0600` 的数据文件和密钥文件；更推荐通过 `CHAT2API_WORKER_LOGIN_KEY` 在独立密钥管理服务中注入密钥。**同时泄露数据文件和本地密钥文件仍会暴露账号凭据。** 请妥善保护备份、数据卷及管理员会话。
 
@@ -13,7 +15,8 @@
 - `GET /api/admin/worker-login/{worker_id}`：查询非敏感配置标识和恢复状态；
 - `PUT /api/admin/worker-login/{worker_id}`：保存或更新账号配置；
 - `DELETE /api/admin/worker-login/{worker_id}`：删除账号配置；
-- `POST /api/admin/worker-login/{worker_id}/trigger`：手动触发自动恢复；
+- `POST /api/admin/worker-login/{worker_id}/trigger`：手动触发自动登录；
+- `POST /api/admin/worker-login/{worker_id}/logout`：请求指定 Worker 退出 ChatGPT 账户；
 - `POST /api/admin/worker-login/{worker_id}/manual`：停止当前自动填写并打开人工登录窗口；
 - `GET /api/admin/worker-login/{worker_id}/totp`：管理员手动获取当前验证码（响应不缓存）。
 
@@ -33,6 +36,10 @@
 必须使用正确配置的 TLS / `wss` 连接，或仅用于可信本机回环环境的明文连接。通过 TLS 反向代理部署时，确保 ASGI 能识别 HTTPS/WSS；如果 ASGI 实际看到的是远端明文 `ws`，恢复自动降级为人工登录，**不会下发密码**。不要通过不可信的中间代理发送账号密码。
 
 扩展只在恢复期间的临时内存持有账号密码与六位 OTP；不写入 `chrome.storage.local` 或 `chrome.storage.session`，不包含在 Worker 元数据或常规日志中。网络上仍需依靠 TLS 和管理员授权来保护凭据。
+
+## 登录/退出状态与边界
+
+登录状态由 Worker 的登录探测元数据计算，要求检测时间在 45 秒内且同时满足 `state=ready` 与 `composer_ready=true`。退出操作通过该 Worker 的 Chrome Bridge 在 ChatGPT 页面中查找账户菜单及退出入口，并等待登录探测确认 `login_required`。如果 ChatGPT 页面结构变化、退出入口无法识别或登录探测没有确认退出，控制台会显示退出失败/待确认，不能把命令发送成功当成退出成功。退出操作不会清除其他 Worker 的浏览器数据，也不会删除已加密保存的登录凭据。
 
 ## 未完成验证
 
