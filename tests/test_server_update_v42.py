@@ -202,7 +202,10 @@ def test_update_console_and_host_scripts_use_narrow_systemd_boundary():
     assert 'cp -a "$ENV_BACKUP" "$APP_DIR/.env"' not in updater
     assert 'git_rc == 0 && env_rc == 0 && compose_rc == 0' in updater
     assert updater.index('CODE_SWITCHED="true"') < updater.index('git -C "$APP_DIR" checkout "$BRANCH"')
-    assert 'REQUEST_CONSUMED="true"' in updater
+    # Consume only the validated request. EXIT cannot unlink a later enqueue.
+    guard = updater.index('if [[ -n "${CHAT2API_BOOTSTRAP_REQUEST:-}"')
+    assert guard < updater.index('rm -f -- "$REQUEST_FILE"', guard) < updater.index('case "$REQUEST_ACTION" in', guard)
+    assert 'rm -f -- "$REQUEST_FILE"' not in updater.split("cleanup() {", 1)[1].split("on_exit() {", 1)[0]
     assert 'trap - EXIT' in updater
     assert ': > "$LOG_FILE"' not in updater
     assert 'tee -a "$LOG_FILE"' not in updater
@@ -477,3 +480,14 @@ def test_runtime_hotfix_preflight_health_failure_falls_back_only_before_mutation
     # Unknown failures or rollback paths must not silently fall through to build.
     assert 'else\n      CURRENT_STAGE="hotfix"' in updater
     assert 'exit "$hotfix_rc"' in updater
+
+
+def test_terminal_bootstrap_blocks_console_before_status_is_written(tmp_path):
+    (tmp_path / update_patch.UPDATER_MARKER_NAME).write_text('{"installed":true}')
+    app = app_for(tmp_path)
+    with TestClient(app) as client, update_patch.private_file_lock(tmp_path / ".admin-update-bootstrap.lock"):
+        client.cookies.set("chat2api_admin_session", "admin-ok")
+        response = client.post("/api/admin/server-update/start", json={"confirm": True})
+        assert response.status_code == 409
+        assert not (tmp_path / update_patch.UPDATE_REQUEST_NAME).exists()
+        assert not (tmp_path / update_patch.UPDATE_STATUS_NAME).exists()

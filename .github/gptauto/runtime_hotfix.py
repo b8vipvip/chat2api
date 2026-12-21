@@ -45,6 +45,10 @@ class HotfixError(RuntimeError):
         self.rollback_succeeded = rollback_succeeded
 
 
+class UnhealthyBaseline(HotfixError):
+    """Only raised by the pre-write health check, after exact-SHA CI."""
+
+
 def run(*args: str, timeout: int = 30) -> str:
     p = subprocess.run(args, check=True, capture_output=True,
                        text=True, timeout=timeout)
@@ -234,8 +238,14 @@ def wait_health(url: str, tries: int = 45) -> bool:
     for _ in range(tries):
         try:
             with urllib.request.urlopen(url, timeout=4) as resp:
-                if 200 <= resp.status < 300:
-                    return True
+                if resp.status == 200 and resp.geturl() == url:
+                    if not url.endswith("/version"):
+                        return True
+                    value = json.loads(resp.read(1024 * 1024))
+                    server = value["server"]
+                    if (value["object"] == "chat2api.version" and server["runtime_aligned"] is True
+                            and server["runtime_version"] and server["runtime_version"] == server["expected_runtime_version"]):
+                        return True
         except Exception:
             pass
         time.sleep(2)
@@ -268,7 +278,7 @@ def apply_hotfix(repo: str, checkout: Path, from_sha: str, target_sha: str,
     source_prefix, destination_prefix, build_key = MAP[repo]
     verify_current_container(cid, from_sha, state_file, image, build_key)
     if not wait_health(health_url, tries=5):
-        raise HotfixError("Previous version was unhealthy before update")
+        raise UnhealthyBaseline("Previous version was unhealthy before update")
 
     paths = []
     for file in plan.changed_files:
@@ -329,6 +339,8 @@ def apply_hotfix(repo: str, checkout: Path, from_sha: str, target_sha: str,
         active = json.loads(run("docker", "inspect", cid))[0]
         if not active.get("State", {}).get("Running"):
             raise HotfixError("Container is not running after restart")
+        if run("docker", "exec", cid, "cat", "/app/.gptauto-runtime-sha") != target_sha:
+            raise HotfixError("Runtime stamp does not match the verified target after restart")
         metadata = {
             "schema": "gptauto.runtime-hotfix/v1", "repo": repo,
             "image_id": image, "container_id": cid,
@@ -438,6 +450,8 @@ def main() -> int:
             "rollback_result": getattr(error, "rollback_result", "not_required"),
             "rollback_succeeded": bool(getattr(error, "rollback_succeeded", False)),
         }
+        if isinstance(error, UnhealthyBaseline):
+            payload.update(failure_kind="unhealthy_baseline", mutated=False)
         if payload["rollback_succeeded"]:
             payload["rollback_commit"] = args.from_sha
         print(json.dumps(payload, ensure_ascii=False))

@@ -23,7 +23,6 @@ REQUEST_PIN_NAME=""
 REQUEST_RUNTIME_SHA=""
 REQUEST_VERSION="unknown"
 ROLLBACK_SOURCE_COMMIT=""
-REQUEST_CONSUMED="false"
 USE_BUILD_CACHE="true"
 SMART_UPDATE_MODE="verified-image"
 SMART_HOTFIX_ATTEMPTED="false"
@@ -40,6 +39,7 @@ DEPLOYMENT_STARTED="false"
 UPDATE_SUCCEEDED="false"
 CI_RESULT_FILE=""
 HOTFIX_RESULT_FILE=""
+FALLBACK_CI_FILE=""
 SMART_PLAN_JSON=""
 LOCAL_COMPOSE_OVERRIDE="false"
 LOCAL_COMPOSE_BACKUP_CREATED="false"
@@ -104,7 +104,7 @@ write_status() {
   CURRENT_STAGE="$stage"
   CURRENT_PERCENT="$percent"
   CURRENT_MESSAGE="$message"
-  python3 - "$STATUS_FILE" "$status" "$stage" "$percent" "$message" "$REQUEST_ID" "$FROM_COMMIT" "$TARGET_COMMIT" "$ROLLBACK_COMMIT" "$ROLLBACK_SUCCEEDED" "$FETCH_TRANSPORT" "$FETCH_ELAPSED_MS" "$FETCH_ATTEMPTS" "$UPDATE_ERROR_DETAIL" "$FAILED_CHECK" "$CI_STATUS" "$ROLLBACK_RESULT" <<'PY'
+  REQUEST_ACTION="$REQUEST_ACTION" REQUEST_PIN_ID="$REQUEST_PIN_ID" python3 - "$STATUS_FILE" "$status" "$stage" "$percent" "$message" "$REQUEST_ID" "$FROM_COMMIT" "$TARGET_COMMIT" "$ROLLBACK_COMMIT" "$ROLLBACK_SUCCEEDED" "$FETCH_TRANSPORT" "$FETCH_ELAPSED_MS" "$FETCH_ATTEMPTS" "$UPDATE_ERROR_DETAIL" "$FAILED_CHECK" "$CI_STATUS" "$ROLLBACK_RESULT" <<'PY'
 from __future__ import annotations
 import json, os, sys
 from datetime import datetime, timezone
@@ -120,6 +120,8 @@ fetch_transport, fetch_elapsed_ms, fetch_attempts = sys.argv[11:14]
 error_detail, failed_check, ci_status, rollback_result = sys.argv[14:18]
 now = datetime.now(timezone.utc).isoformat()
 old = read_json(path)
+if old.get("request_id") != request_id:
+    old = {}
 started = str(old.get("started_at") or now)
 if status == "running" and stage == "starting":
     started = now
@@ -129,8 +131,8 @@ payload = {
     "percent": max(0, min(int(percent), 100)),
     "message": message,
     "request_id": request_id or str(old.get("request_id") or ""),
-    "operation": str(old.get("operation") or "update"),
-    "pin_id": str(old.get("pin_id") or ""),
+    "operation": os.environ["REQUEST_ACTION"],
+    "pin_id": os.environ["REQUEST_PIN_ID"],
     "started_at": started,
     "updated_at": now,
     "completed_at": now if status in {"succeeded", "failed"} else "",
@@ -178,11 +180,23 @@ health_port() {
 wait_health() {
   local port="$1"
   local attempts="${2:-60}"
-  local response_file
+  local response_file status
   response_file="$(mktemp /tmp/chat2api-update-version.XXXXXX)"
   for ((i=1; i<=attempts; i++)); do
-    if curl -fsS --connect-timeout 2 --max-time 5 "http://127.0.0.1:${port}/version" >"$response_file" 2>/dev/null; then
-      python3 -m json.tool "$response_file" || true
+    if status="$(curl --noproxy '*' -fsS --connect-timeout 2 --max-time 5 --max-filesize 1048576 \
+      -o "$response_file" -w '%{http_code}' "http://127.0.0.1:${port}/version" 2>/dev/null)" &&
+      [[ "$status" == 200 ]] && python3 - "$response_file" <<'PY'
+import json,sys
+try:
+    value = json.load(open(sys.argv[1],encoding="utf8"))
+    server = value["server"]
+    valid = (value["object"] == "chat2api.version" and server["runtime_aligned"] is True
+             and server["runtime_version"] and server["runtime_version"] == server["expected_runtime_version"])
+except (OSError, ValueError, KeyError, TypeError):
+    valid = False
+sys.exit(0 if valid else 1)
+PY
+    then
       rm -f -- "$response_file"
       return 0
     fi
@@ -194,13 +208,27 @@ wait_health() {
 
 runtime_sha_for_container() {
   local cid="$1" sha=""
-  sha="$(timeout --signal=TERM 8s docker exec "$cid" cat /app/.gptauto-runtime-sha 2>/dev/null || true)"
-  if [[ ! "$sha" =~ ^[a-f0-9]{40}$ ]]; then
-    sha="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$cid" 2>/dev/null |
-      sed -n 's/^CHAT2API_BUILD_COMMIT=//p' | head -1 || true)"
-  fi
+  # Match app.runtime_code_identity: only an absent hotfix stamp permits
+  # fallback to the baked commit. A corrupt stamp cannot prove identity.
+  sha="$(timeout --signal=TERM --kill-after=3s 8s docker exec "$cid" python -c '
+import os
+from pathlib import Path
+stamp = Path("/app/.gptauto-runtime-sha")
+try:
+    value = stamp.read_text(encoding="ascii").strip()
+except FileNotFoundError:
+    value = "" if stamp.is_symlink() else os.environ.get("CHAT2API_BUILD_COMMIT", "")
+print(value)
+' 2>/dev/null)" || sha=""
   [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || sha=""
   printf '%s' "$sha"
+}
+
+verify_running_revision() {
+  local expected="$1" cid
+  cid="$(timeout --kill-after=3s 12s docker compose -f "$APP_DIR/docker-compose.yml" ps -q chat2api)" || return 1
+  [[ -n "$cid" && "$cid" != *$'\n'* && "$expected" =~ ^[a-f0-9]{40}$ ]] || return 1
+  [[ "$(runtime_sha_for_container "$cid")" == "$expected" ]]
 }
 
 only_docker_compose_dirty() {
@@ -525,7 +553,7 @@ rollback() {
     if (( build_rc == 0 )); then
       replace_chat2api_container "rollback"
       local up_rc=$?
-      if (( up_rc == 0 )) && wait_health "$(health_port)" 45; then
+      if (( up_rc == 0 )) && wait_health "$(health_port)" 45 && verify_running_revision "$ROLLBACK_COMMIT"; then
         ROLLBACK_SUCCEEDED="true"
         ROLLBACK_RESULT="succeeded"
         log "automatic rollback succeeded and previous service passed health check"
@@ -611,15 +639,13 @@ cleanup() {
       log "preserving .env backup for recovery: $ENV_BACKUP_DIR"
     fi
   fi
-  if [[ "$REQUEST_CONSUMED" == "true" ]]; then
-    rm -f -- "$REQUEST_FILE" || true
-  fi
   [[ -n "$GITHUB_KNOWN_HOSTS_FILE" ]] && rm -f -- "$GITHUB_KNOWN_HOSTS_FILE" || true
   [[ -n "$LOCAL_COMPOSE_MERGED_FILE" ]] && rm -f -- "$LOCAL_COMPOSE_MERGED_FILE" || true
   [[ -n "$LOCAL_COMPOSE_BASE_FILE" ]] && rm -f -- "$LOCAL_COMPOSE_BASE_FILE" || true
   [[ -n "$LOCAL_COMPOSE_REMOTE_FILE" ]] && rm -f -- "$LOCAL_COMPOSE_REMOTE_FILE" || true
   [[ -n "$CI_RESULT_FILE" ]] && rm -f -- "$CI_RESULT_FILE" || true
   [[ -n "$HOTFIX_RESULT_FILE" ]] && rm -f -- "$HOTFIX_RESULT_FILE" || true
+  [[ -n "$FALLBACK_CI_FILE" ]] && rm -f -- "$FALLBACK_CI_FILE" || true
   if [[ "$LOCAL_COMPOSE_BACKUP_CREATED" == "true" ]]; then
     if [[ "$CODE_SWITCHED" != "true" || "$LOCAL_COMPOSE_BACKUP_RESTORED" == "true" || "$UPDATE_SUCCEEDED" == "true" ]]; then
       rm -f -- "$LOCAL_COMPOSE_BACKUP_FILE" || true
@@ -657,10 +683,13 @@ if ! REQUEST_ID="$(read_request_id)" || ! USE_BUILD_CACHE="$(read_use_build_cach
    ! REQUEST_VERSION="$(read_request_field version)"; then
   log "updater request file failed private-storage validation; discarding only the request path"
   rm -f -- "$REQUEST_FILE"
-  REQUEST_CONSUMED="true"
   exit 74
 fi
-REQUEST_CONSUMED="true"
+if [[ -n "${CHAT2API_BOOTSTRAP_REQUEST:-}" && "$REQUEST_ID" != "$CHAT2API_BOOTSTRAP_REQUEST" ]]; then
+  log "request changed after bootstrap; leaving the pending request untouched"
+  trap - EXIT
+  exit 75
+fi
 rm -f -- "$REQUEST_FILE"
 [[ -n "$REQUEST_VERSION" ]] || REQUEST_VERSION="unknown"
 if [[ -e "$LOCAL_COMPOSE_BACKUP_FILE" || -L "$LOCAL_COMPOSE_BACKUP_FILE" ]]; then
@@ -780,11 +809,23 @@ if [[ "$REQUEST_ACTION" == "restore" ]]; then
   write_status "running" "restore" "32" "定版备份 SHA-256 校验通过；已创建当前运行版本的自动保护点，目标 ${TARGET_COMMIT:0:12}"
 else
   write_status "running" "fetch" "24" "正在从 GitHub 拉取 main：SSH-443 → SSH-22 → HTTPS 自动容灾"
-  if ! fetch_main; then
-    log "git fetch failed on all bounded transports"
-    exit 5
+  if [[ -n "${CHAT2API_BOOTSTRAP_COMMIT:-}" ]]; then
+    TARGET_COMMIT="$CHAT2API_BOOTSTRAP_COMMIT"
+    if [[ ! "$TARGET_COMMIT" =~ ^[a-f0-9]{40}$ || "$(git -C "$APP_DIR" rev-parse "origin/${BRANCH}")" != "$TARGET_COMMIT" ]]; then
+      log "bootstrap target and remote tracking branch differ; refusing a moving deployment"
+      exit 5
+    fi
+    FETCH_TRANSPORT="${CHAT2API_BOOTSTRAP_TRANSPORT:-bootstrap}"
+    FETCH_ELAPSED_MS="${CHAT2API_BOOTSTRAP_MS:-0}"
+    FETCH_ATTEMPTS="${CHAT2API_BOOTSTRAP_ATTEMPTS:-1}"
+  else
+    # Compatibility with a previously installed bootstrap launcher.
+    if ! fetch_main; then
+      log "git fetch failed on all bounded transports"
+      exit 5
+    fi
+    TARGET_COMMIT="$(git -C "$APP_DIR" rev-parse "origin/${BRANCH}")"
   fi
-  TARGET_COMMIT="$(git -C "$APP_DIR" rev-parse "origin/${BRANCH}")"
   write_status "running" "fetch" "32" "GitHub main=${TARGET_COMMIT:0:12}；通道=${FETCH_TRANSPORT}；耗时=${FETCH_ELAPSED_MS}ms；尝试=${FETCH_ATTEMPTS}"
 fi
 if [[ "$LOCAL_COMPOSE_OVERRIDE" == "true" ]]; then
@@ -804,7 +845,10 @@ if [[ "$TARGET_COMMIT" == "$FROM_COMMIT" && "$RUNTIME_SHA" != "$TARGET_COMMIT" ]
   log "Git already current but running container is unverified/old: ${RUNTIME_SHA:-unknown}; rebuilding"
 fi
 if [[ "$TARGET_COMMIT" == "$FROM_COMMIT" && "$RUNTIME_SHA" == "$TARGET_COMMIT" ]]; then
-  write_status "succeeded" "completed" "100" "当前已经是 GitHub main 最新提交 ${TARGET_COMMIT:0:12}"
+  if ! wait_health "$(health_port)" 3 || ! verify_running_revision "$TARGET_COMMIT"; then
+    UPDATE_ERROR_DETAIL="Current revision failed health or identity verification"
+    exit 6
+  fi
   python3 - "$DEPLOYMENT_FILE" "$TARGET_COMMIT" "$REQUEST_ACTION" "$REQUEST_PIN_ID" <<'PY'
 import os, sys
 from datetime import datetime, timezone
@@ -818,6 +862,8 @@ if action == "restore":
     payload["restored_from_pin"] = pin_id
 write_json_atomic(path, payload)
 PY
+  write_status "succeeded" "completed" "100" "当前已经是 GitHub main 最新提交 ${TARGET_COMMIT:0:12}"
+  UPDATE_SUCCEEDED="true"
   trap - EXIT
   cleanup
   exit 0
@@ -877,6 +923,18 @@ if [[ "$SMART_UPDATE_MODE" == "runtime-hotfix" && -f "$SMART_APPLY_TOOL" ]]; the
 fi
 
 
+if [[ "$SMART_UPDATE_MODE" == "checks-only" ]] && {
+  ! verify_running_revision "$FROM_COMMIT" || ! wait_health "$(health_port)" 3;
+}; then
+  log "checks-only baseline is not healthy or the live revision is different; requiring verified image"
+  SMART_UPDATE_MODE="verified-image"
+fi
+case "$SMART_UPDATE_MODE" in
+  runtime-hotfix|checks-only|verified-image) ;;
+  no-op|client-build) SMART_UPDATE_MODE="verified-image" ;;
+  *) UPDATE_ERROR_DETAIL="Invalid or blocked smart update plan"; exit 8 ;;
+esac
+
 # Every deployment mode is gated on the exact target SHA. Completed failures
 # and cancellations fail immediately; only missing/in-progress runs are polled.
 CI_REQUIRED_CHECKS=()
@@ -891,10 +949,10 @@ if not isinstance(checks, list):
     checks = []
 checks = [item for item in checks if isinstance(item, str) and item]
 mode = sys.argv[2]
+if "CI" not in checks:
+    checks.append("CI")
 if mode == "verified-image" and "Production image smoke" not in checks:
     checks.append("Production image smoke")
-if not checks:
-    checks = ["CI", "Production image smoke"] if mode == "verified-image" else ["CI"]
 for check in dict.fromkeys(checks):
     print(check)
 PY
@@ -908,10 +966,12 @@ if [[ ! -f "$SMART_APPLY_TOOL" ]]; then
   log "$UPDATE_ERROR_DETAIL"
   exit 8
 fi
+(( ${#CI_REQUIRED_CHECKS[@]} > 0 )) || { log "required check selection failed"; exit 8; }
 CI_CHECK_ARGS=()
 for check in "${CI_REQUIRED_CHECKS[@]}"; do
   CI_CHECK_ARGS+=(--required-check "$check")
 done
+ci_rc=0
 CI_RESULT_FILE="$(mktemp "${DATA_DIR}/.admin-update-ci-result.XXXXXX")"
 write_status "running" "verify" "44" "正在校验目标提交 ${TARGET_COMMIT:0:12} 的必需 GitHub Actions：${CI_REQUIRED_CHECKS[*]}"
 if python3 "$SMART_APPLY_TOOL" --check-ci-only --repo chat2api \
@@ -931,16 +991,16 @@ try:
 except Exception:
     payload = {}
 values = [
-    payload.get("ci_status") or payload.get("status") or "",
+    payload.get("ci_status") if payload.get("ci_status") == payload.get("status") else "failure",
     payload.get("error") or payload.get("detail") or "",
     payload.get("failed_check") or "",
     payload.get("rollback_result") or "not_required",
     "true" if payload.get("rollback_succeeded") is True else "false",
 ]
-print("\t".join(str(value).replace("\t", " ").replace("\r", " ").replace("\n", " ") for value in values))
+print("\x1f".join(str(value).replace("\x1f", " ").replace("\t", " ").replace("\r", " ").replace("\n", " ") for value in values))
 PY
 )"
-  IFS=$'\t' read -r RESULT_STATUS RESULT_DETAIL RESULT_FAILED_CHECK RESULT_ROLLBACK_RESULT RESULT_ROLLBACK_SUCCEEDED <<<"$ci_fields"
+  IFS=$'\x1f' read -r RESULT_STATUS RESULT_DETAIL RESULT_FAILED_CHECK RESULT_ROLLBACK_RESULT RESULT_ROLLBACK_SUCCEEDED <<<"$ci_fields"
   [[ -n "$RESULT_STATUS" ]] && CI_STATUS="$RESULT_STATUS"
   [[ -n "$RESULT_DETAIL" ]] && UPDATE_ERROR_DETAIL="$RESULT_DETAIL"
   FAILED_CHECK="$RESULT_FAILED_CHECK"
@@ -949,7 +1009,8 @@ PY
 fi
 rm -f -- "$CI_RESULT_FILE"
 CI_RESULT_FILE=""
-if [[ "$CI_STATUS" != "success" ]]; then
+if (( ci_rc != 0 )) && [[ "$CI_STATUS" == "success" ]]; then CI_STATUS="failure"; fi
+if [[ "$CI_STATUS" != "success" || -n "$FAILED_CHECK" ]]; then
   [[ -n "$UPDATE_ERROR_DETAIL" ]] || UPDATE_ERROR_DETAIL="Exact-SHA GitHub Actions did not pass"
   CURRENT_STAGE="verify"
   CURRENT_PERCENT="44"
@@ -996,15 +1057,23 @@ if [[ "$SMART_UPDATE_MODE" == "runtime-hotfix" && -f "$SMART_APPLY_TOOL" ]]; the
     --state-file "$DATA_DIR/smart-update-runtime.json" \
     --health-url "http://127.0.0.1:${port}/version" \
     >"$HOTFIX_RESULT_FILE"; then
-    log "GPTAuto guarded runtime hotfix completed: $(python3 - "$HOTFIX_RESULT_FILE" <<'PY'
+    if ! python3 - "$HOTFIX_RESULT_FILE" "$FROM_COMMIT" "$TARGET_COMMIT" "$cid" <<'PY'
 import json,sys
 try:
     value=json.load(open(sys.argv[1],encoding="utf-8"))
-    print(str(len(value.get("changed_files",[])))+" files; health verified")
-except Exception:
-    print("result recorded")
+    valid=(value["schema"] == "gptauto.runtime-hotfix/v1" and value["repo"] == "chat2api"
+           and value["previous_sha"] == sys.argv[2] and value["deployed_sha"] == sys.argv[3]
+           and value["container_id"].startswith(sys.argv[4]))
+except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    valid=False
+sys.exit(0 if valid else 1)
 PY
-)"
+    then
+      ROLLBACK_RESULT="unknown"
+      UPDATE_ERROR_DETAIL="Hotfix returned zero without matching runtime evidence"
+      exit 9
+    fi
+    log "GPTAuto guarded runtime hotfix completed: target SHA and health verified"
   else
     hotfix_rc=$?
     hotfix_fields="$(python3 - "$HOTFIX_RESULT_FILE" <<'PY'
@@ -1020,18 +1089,22 @@ values=[
     value.get("failed_check") or "",
     value.get("rollback_result") or "unknown",
     "true" if value.get("rollback_succeeded") is True else "false",
+    "safe" if (value.get("failure_kind") == "unhealthy_baseline" and value.get("status") == "failed"
+               and value.get("rollback_succeeded") is False and value.get("mutated") is False
+               and not value.get("failed_check") and not value.get("ci_status")) else "unknown",
 ]
 print("\x1f".join(str(item).replace("\x1f"," ").replace("\t"," ").replace("\r"," ").replace("\n"," ") for item in values))
 PY
 )"
-    IFS=$'\x1f' read -r UPDATE_ERROR_DETAIL CI_STATUS FAILED_CHECK ROLLBACK_RESULT ROLLBACK_SUCCEEDED <<<"$hotfix_fields"
+    IFS=$'\x1f' read -r UPDATE_ERROR_DETAIL CI_STATUS FAILED_CHECK ROLLBACK_RESULT ROLLBACK_SUCCEEDED FALLBACK_GATE <<<"$hotfix_fields"
     if [[ "$ROLLBACK_SUCCEEDED" == "true" ]]; then ROLLBACK_COMMIT="$FROM_COMMIT"; fi
-    if [[ "$UPDATE_ERROR_DETAIL" == "Previous version was unhealthy before update" && "$ROLLBACK_RESULT" == "not_required" && "$ROLLBACK_SUCCEEDED" == "false" ]]; then
+    if [[ "$hotfix_rc" == 2 && "$FALLBACK_GATE" == safe && "$UPDATE_ERROR_DETAIL" == "Previous version was unhealthy before update" && "$ROLLBACK_RESULT" == "not_required" && "$ROLLBACK_SUCCEEDED" == "false" ]]; then
       SMART_HOTFIX_ATTEMPTED="false"
       DEPLOYMENT_STARTED="false"
       log "runtime hotfix was rejected by its pre-mutation health gate; switching to verified Docker image deployment"
       # Full image deployment is allowed only after its own exact-SHA production
       # image smoke check. Runtime-hotfix mode above required CI only.
+      CI_STATUS="failure"
       FALLBACK_CI_FILE="$(mktemp "${DATA_DIR}/.admin-update-fallback-ci.XXXXXX")"
       if python3 "$SMART_APPLY_TOOL" --check-ci-only --repo chat2api \
         --target-sha "$TARGET_COMMIT" --required-check "CI" \
@@ -1042,7 +1115,7 @@ try:
     payload=json.load(open(sys.argv[1],encoding="utf-8"))
 except Exception:
     payload={}
-print(payload.get("ci_status") or payload.get("status") or "")
+print("success" if payload.get("ci_status") == payload.get("status") == "success" and not payload.get("failed_check") else "failure")
 PY
 )"
         rm -f -- "$FALLBACK_CI_FILE"
@@ -1074,7 +1147,7 @@ PY
     else
       CURRENT_STAGE="hotfix"
       CURRENT_PERCENT="60"
-      CURRENT_MESSAGE="GPTAuto 运行时热修复失败"
+      CURRENT_MESSAGE="GPTAuto 运行时热修复"
       log "GPTAuto guarded runtime update failed: ${UPDATE_ERROR_DETAIL}; ci_status=${CI_STATUS:-n/a}; failed_check=${FAILED_CHECK:-none}; rollback=${ROLLBACK_RESULT}"
       exit "$hotfix_rc"
     fi
@@ -1099,6 +1172,16 @@ PY
   fi
 fi
 
+# Keep room for deployment status and rollback metadata on the host volume.
+if ! python3 - "$APP_DIR" "$DATA_DIR" <<'PY'
+import shutil, sys
+if min(shutil.disk_usage(path).free for path in sys.argv[1:]) < 256 * 1024 ** 2:
+    sys.exit("Insufficient space for verified image deployment")
+PY
+then
+  UPDATE_ERROR_DETAIL="主机更新目录可用空间不足 256 MiB，已停止构建"
+  exit 9
+fi
 write_status "running" "strategy" "50" "智能判断：需要经验证的 Docker 镜像，按原正式构建路径执行"
 if [[ "$USE_BUILD_CACHE" == "false" ]]; then
   write_status "running" "build" "55" "正在校验 Compose 并无缓存构建新 Docker 镜像"
@@ -1119,8 +1202,8 @@ fi
 
 port="$(health_port)"
 write_status "running" "health" "88" "正在等待新服务健康检查 127.0.0.1:${port}/version"
-if ! wait_health "$port" 60; then
-  log "new deployment health check failed"
+if ! wait_health "$port" 60 || ! verify_running_revision "$TARGET_COMMIT"; then
+  log "new deployment health check failed or runtime SHA does not match target"
   docker compose -f "$APP_DIR/docker-compose.yml" ps || true
   docker compose -f "$APP_DIR/docker-compose.yml" logs --tail=160 chat2api || true
   CURRENT_STAGE="health"
