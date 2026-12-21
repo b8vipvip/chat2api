@@ -242,12 +242,18 @@ class WebChatEventJournal:
             return event_type, payload
         if event_type in {"chat.completed", "image.completed"}:
             terminal_text = event.get("text")
+            reported_text_chars = event.get("text_chars")
+            try:
+                reported_text_chars = max(0, int(reported_text_chars))
+            except (TypeError, ValueError, OverflowError):
+                reported_text_chars = 0
+            actual_text_chars = len(terminal_text) if isinstance(terminal_text, str) else 0
             payload: dict[str, Any] = {
                 "status": "completed",
                 "kind": "image" if event_type == "image.completed" else "chat",
                 "message_id": _text(event.get("message_id"), 128),
                 "text": _text(terminal_text, 50_000) if event_type == "chat.completed" else "",
-                "text_chars": len(terminal_text) if isinstance(terminal_text, str) else 0,
+                "text_chars": max(actual_text_chars, reported_text_chars),
             }
             if event_type == "chat.completed":
                 references = normalize_tool_references([
@@ -558,8 +564,16 @@ class WebChatEventJournal:
                             # The terminal text is the Worker controller's final
                             # body. Persist a bounded forensic copy before the
                             # server ACK, but never promote it to delivered_text.
-                            worker_text = terminal_text
-                            worker_truncated = int(payload.get("text_chars") or 0) > len(terminal_text)
+                            # A bounded terminal forensic copy must never erase
+                            # a longer sequence of already durable Worker deltas.
+                            # Prefer the terminal only when it extends the known
+                            # prefix (or when no delta checkpoint exists).
+                            if not worker_text or terminal_text.startswith(worker_text) or len(terminal_text) > len(worker_text):
+                                worker_text = terminal_text
+                            worker_truncated = (
+                                worker_truncated
+                                or int(payload.get("text_chars") or 0) > len(terminal_text)
+                            )
                 elif event_type == "delivery.delta":
                     addition = _text(payload.get("delta"), FINAL_CHUNK_CHARS)
                     remaining = max(0, _MAX_TEXT_CHARS - len(delivered_text))

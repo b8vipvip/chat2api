@@ -74,18 +74,31 @@
   async function sessionApi(path, options = {}) {
     const headers = { ...(options.headers || {}) };
     if (options.body !== undefined) headers["Content-Type"] = "application/json";
-    const response = await fetch(path, {
-      method: options.method || "GET",
-      credentials: "same-origin",
-      cache: "no-store",
-      headers,
-      body: options.body === undefined ? undefined : JSON.stringify(options.body)
-    });
-    const raw = await response.text();
-    let data = {};
-    try { data = raw ? JSON.parse(raw) : {}; } catch (_) { data = { detail: raw }; }
-    if (!response.ok) throw new Error(messageOf(data.detail || data));
-    return data;
+    const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 30000;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(path, {
+        method: options.method || "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers,
+        body: options.body === undefined ? undefined : JSON.stringify(options.body),
+        signal: controller.signal
+      });
+      const raw = await response.text();
+      let data = {};
+      try { data = raw ? JSON.parse(raw) : {}; } catch (_) { data = { detail: raw }; }
+      if (!response.ok) throw new Error(messageOf(data.detail || data));
+      return data;
+    } catch (error) {
+      if (error && error.name === "AbortError") {
+        throw new Error("管理员会话请求超时（" + Math.round(timeoutMs / 1000) + " 秒），请检查服务器认证接口后重试");
+      }
+      throw error;
+    } finally {
+      window.clearTimeout(timeout);
+    }
   }
 
   function button(label, className, handler) {
@@ -206,7 +219,7 @@
     clearInvitationCode();
     const generation = ++sessionRefreshGeneration;
     try {
-      const nextSession = await sessionApi("/api/admin/auth/session");
+      const nextSession = await sessionApi("/api/admin/auth/session", { timeoutMs: 10000 });
       if (generation !== sessionRefreshGeneration) return adminSession;
       adminSession = nextSession;
       renderSessionControls();

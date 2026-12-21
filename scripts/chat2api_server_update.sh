@@ -1026,11 +1026,56 @@ PY
 )"
     IFS=$'\t' read -r UPDATE_ERROR_DETAIL CI_STATUS FAILED_CHECK ROLLBACK_RESULT ROLLBACK_SUCCEEDED <<<"$hotfix_fields"
     if [[ "$ROLLBACK_SUCCEEDED" == "true" ]]; then ROLLBACK_COMMIT="$FROM_COMMIT"; fi
-    CURRENT_STAGE="hotfix"
-    CURRENT_PERCENT="60"
-    CURRENT_MESSAGE="GPTAuto 运行时热修复失败"
-    log "GPTAuto guarded runtime update failed: ${UPDATE_ERROR_DETAIL}; ci_status=${CI_STATUS:-n/a}; failed_check=${FAILED_CHECK:-none}; rollback=${ROLLBACK_RESULT}"
-    exit "$hotfix_rc"
+    if [[ "$UPDATE_ERROR_DETAIL" == "Previous version was unhealthy before update" && "$ROLLBACK_RESULT" == "not_required" ]]; then
+      log "runtime hotfix was rejected by its pre-mutation health gate; switching to verified Docker image deployment"
+      # Full image deployment is allowed only after its own exact-SHA production
+      # image smoke check. Runtime-hotfix mode above required CI only.
+      FALLBACK_CI_FILE="$(mktemp "${DATA_DIR}/.admin-update-fallback-ci.XXXXXX")"
+      if python3 "$SMART_APPLY_TOOL" --check-ci-only --repo chat2api \
+        --target-sha "$TARGET_COMMIT" --required-check "CI" \
+        --required-check "Production image smoke" >"$FALLBACK_CI_FILE"; then
+        fallback_ci_status="$(python3 - "$FALLBACK_CI_FILE" <<'PY'
+import json,sys
+try:
+    payload=json.load(open(sys.argv[1],encoding="utf-8"))
+except Exception:
+    payload={}
+print(payload.get("ci_status") or payload.get("status") or "")
+PY
+)"
+        rm -f -- "$FALLBACK_CI_FILE"
+        if [[ "$fallback_ci_status" == "success" ]]; then
+          SMART_UPDATE_MODE="verified-image"
+          UPDATE_ERROR_DETAIL=""
+          CI_STATUS="success"
+          FAILED_CHECK=""
+          ROLLBACK_RESULT="not_required"
+          log "exact-SHA CI and Production image smoke passed; continuing with verified Docker image build"
+        else
+          UPDATE_ERROR_DETAIL="Production image fallback blocked: exact-SHA CI status=${fallback_ci_status:-unknown}"
+          CURRENT_STAGE="verify"
+          CURRENT_PERCENT="60"
+          CURRENT_MESSAGE="完整镜像部署的生产 Smoke 校验未通过"
+          log "$UPDATE_ERROR_DETAIL"
+          exit 8
+        fi
+      else
+        fallback_ci_rc=$?
+        rm -f -- "$FALLBACK_CI_FILE"
+        UPDATE_ERROR_DETAIL="Production image fallback blocked: exact-SHA checks unavailable or failed (exit ${fallback_ci_rc})"
+        CURRENT_STAGE="verify"
+        CURRENT_PERCENT="60"
+        CURRENT_MESSAGE="完整镜像部署的生产 Smoke 校验未通过"
+        log "$UPDATE_ERROR_DETAIL"
+        exit 8
+      fi
+    else
+      CURRENT_STAGE="hotfix"
+      CURRENT_PERCENT="60"
+      CURRENT_MESSAGE="GPTAuto 运行时热修复失败"
+      log "GPTAuto guarded runtime update failed: ${UPDATE_ERROR_DETAIL}; ci_status=${CI_STATUS:-n/a}; failed_check=${FAILED_CHECK:-none}; rollback=${ROLLBACK_RESULT}"
+      exit "$hotfix_rc"
+    fi
   fi
   rm -f -- "$HOTFIX_RESULT_FILE"
   HOTFIX_RESULT_FILE=""
