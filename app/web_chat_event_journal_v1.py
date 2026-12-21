@@ -242,12 +242,18 @@ class WebChatEventJournal:
             return event_type, payload
         if event_type in {"chat.completed", "image.completed"}:
             terminal_text = event.get("text")
+            reported_text_chars = event.get("text_chars")
+            try:
+                reported_text_chars = max(0, int(reported_text_chars))
+            except (TypeError, ValueError, OverflowError):
+                reported_text_chars = 0
+            actual_text_chars = len(terminal_text) if isinstance(terminal_text, str) else 0
             payload: dict[str, Any] = {
                 "status": "completed",
                 "kind": "image" if event_type == "image.completed" else "chat",
                 "message_id": _text(event.get("message_id"), 128),
                 "text": _text(terminal_text, 50_000) if event_type == "chat.completed" else "",
-                "text_chars": len(terminal_text) if isinstance(terminal_text, str) else 0,
+                "text_chars": max(actual_text_chars, reported_text_chars),
             }
             if event_type == "chat.completed":
                 references = normalize_tool_references([
