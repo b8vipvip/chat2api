@@ -141,7 +141,7 @@
       try { socket.close(4000, "Linux Worker binding completed"); } catch (_) {}
     }
     await restoreChatGpt(binding.tabId);
-    await connectSocket();
+    await connectSocket({ newIdentity: !reuseExisting || !!payload.token || update.clientId !== settings.clientId });
     return payload;
   }
 
