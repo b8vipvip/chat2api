@@ -69,3 +69,41 @@ assert.ok(messages.some(item => item.metadata?.worker_login_recovery_state === "
   "logout must finish only after a fresh login_required observation");
 assert.equal(sandbox.__CHAT2API_WORKER_AUTO_LOGIN_V154__.active, null);
 console.log("worker login/logout serialization VM contract passed");
+
+
+// Script injection failures must terminate the matching login attempt with a
+// diagnosable failure instead of being converted into an endless page wait.
+const failureMessages = [];
+const failureSandbox = {
+  console, URL, Date, Promise, setTimeout, clearTimeout,
+  trySendSocket: async message => { failureMessages.push(message); return true; },
+  sendExtensionStatus: async () => true,
+  handleServerMessage: async () => {},
+  chrome: {
+    tabs: { get: async () => ({ url: "https://chatgpt.com/" }) },
+    scripting: { executeScript: async () => { throw new Error("injection-denied"); } },
+  },
+};
+failureSandbox.globalThis = failureSandbox;
+failureSandbox.__CHAT2API_LOGIN_READINESS_V27__ = {
+  openAutomaticLoginWindow: async () => ({ tab_id: 99 }),
+  detect: async () => ({ state: "login_required", checked_at_ms: Date.now() }),
+};
+vm.createContext(failureSandbox);
+vm.runInContext(source, failureSandbox);
+await failureSandbox.handleServerMessage({
+  type: "worker.login.start.v154",
+  attempt_id: "login_failure_123",
+  started_at_ms: Date.now(),
+  username: "user@example.com",
+  password: "test-only-secret",
+});
+for (let i = 0; i < 100; i += 1) {
+  await new Promise(resolve => setTimeout(resolve, 0));
+  if (failureMessages.some(item => item.metadata?.worker_login_recovery_state === "failed")) break;
+}
+const injectionFailure = failureMessages.find(item => item.metadata?.worker_login_recovery_state === "failed");
+assert.ok(injectionFailure, "injection exception must be reported as failed");
+assert.match(injectionFailure.metadata.worker_login_progress, /自动化脚本/);
+assert.doesNotMatch(JSON.stringify(failureMessages), /test-only-secret/);
+console.log("worker login injection failure contract passed");
