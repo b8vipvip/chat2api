@@ -1,5 +1,12 @@
 # chat2api 版本契约
 
+## v0.22.404
+
+- 修复管理员 Session 在多 API worker 进程间的共享一致性：Linux 使用 flock，Windows 使用 msvcrt；每次 Session 读写均在跨进程锁内重新加载最新状态。
+- 增加四个独立 Python 进程并发创建 Session 的回归测试；不改变 Cookie 与 SHA-256 Token 摘要格式，不引入数据库迁移。
+- 多进程部署必须确认所有 API worker 共享同一 `CHAT2API_DATA_DIR` 持久化目录；不同容器/主机的本地文件不构成共享存储。
+- 正文断网/重启恢复与 tx-03a Linux Worker 授权、删除清理仍待真实设备验收。
+
 ## v0.22.403
 
 - Worker 连续短连接保留退避，重连间隔最长 30 秒。服务端按已认证身份独立限速，同一身份允许突发 6 次，此后每 5 秒恢复一次额度。正常心跳不消耗重连额度。
@@ -115,9 +122,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.403`
-- Chrome Bridge：`0.22.403`
-- Chrome Bundle / manifest：`0.22.403`
+- Server runtime / console：`0.22.404`
+- Chrome Bridge：`0.22.404`
+- Chrome Bundle / manifest：`0.22.404`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
