@@ -417,8 +417,8 @@ snapshot_previous_images() {
   local api_id="" renderer_id=""
   api_id="$(service_container_ids | head -n 1)"
   if [[ -z "$api_id" ]]; then
-    log "cannot snapshot previous API image: no existing container found"
-    return 1
+    log "no previous API container exists (fresh installation); no rollback image is available"
+    return 0
   fi
   PREVIOUS_API_IMAGE_ID="$(docker inspect --format '{{.Image}}' "$api_id")"
   PREVIOUS_API_IMAGE_REF="$(docker inspect --format '{{.Config.Image}}' "$api_id")"
