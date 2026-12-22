@@ -107,3 +107,38 @@ assert.ok(injectionFailure, "injection exception must be reported as failed");
 assert.match(injectionFailure.metadata.worker_login_progress, /自动化脚本/);
 assert.doesNotMatch(JSON.stringify(failureMessages), /test-only-secret/);
 console.log("worker login injection failure contract passed");
+
+
+// Logout script injection failures must be explicit terminal failures too.
+const logoutFailureMessages = [];
+const logoutFailureSandbox = {
+  console, URL, Date, Promise, setTimeout, clearTimeout,
+  trySendSocket: async message => { logoutFailureMessages.push(message); return true; },
+  sendExtensionStatus: async () => true,
+  handleServerMessage: async () => {},
+  chrome: {
+    tabs: { get: async () => ({ url: "https://chatgpt.com/" }) },
+    scripting: { executeScript: async () => { throw new Error("logout-injection-denied"); } },
+  },
+};
+logoutFailureSandbox.globalThis = logoutFailureSandbox;
+logoutFailureSandbox.__CHAT2API_LOGIN_READINESS_V27__ = {
+  openAutomaticLoginWindow: async () => ({ tab_id: 101 }),
+  detect: async () => ({ state: "ready", composer_ready: true, checked_at_ms: Date.now() }),
+};
+vm.createContext(logoutFailureSandbox);
+vm.runInContext(source, logoutFailureSandbox);
+await logoutFailureSandbox.handleServerMessage({
+  type: "worker.login.logout.v157",
+  attempt_id: "logout_failure_789",
+  worker_id: "worker-1",
+  started_at_ms: Date.now(),
+});
+for (let i = 0; i < 100; i += 1) {
+  await new Promise(resolve => setTimeout(resolve, 0));
+  if (logoutFailureMessages.some(item => item.metadata?.worker_login_recovery_state === "logout_failed")) break;
+}
+const logoutInjectionFailure = logoutFailureMessages.find(item => item.metadata?.worker_login_recovery_state === "logout_failed");
+assert.ok(logoutInjectionFailure, "logout injection exception must be reported as logout_failed");
+assert.match(logoutInjectionFailure.metadata.worker_login_progress, /退出脚本/);
+console.log("worker logout injection failure contract passed");
