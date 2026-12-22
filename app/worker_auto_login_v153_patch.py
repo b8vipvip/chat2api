@@ -203,6 +203,8 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
         if attempt and attempt.get("status") in {"starting", "opening", "automating", "waiting_otp", "manual_required", "logging_out"}:
             if time.monotonic() - float(attempt.get("monotonic") or 0) > RECOVERY_TIMEOUT_SECONDS:
                 attempt["status"] = "timeout"
+                attempt["progress"] = "Worker 登录任务超过 180 秒没有完成，服务端已终止本次任务；请检查 Worker 扩展状态后重新触发"
+                attempt["finished_at"] = int(time.time())
                 record_failure(worker_id)
         return attempt or {}
 
@@ -463,8 +465,11 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
         }:
             if attempt.get("status") in {"opening", "starting", "automating", "waiting_otp", "manual_required", "logging_out"}:
                 attempt["status"] = ack_state
-                if ack_state == "failed":
+                if ack_state in {"failed", "logout_failed"}:
+                    attempt["finished_at"] = int(time.time())
                     record_failure(worker_id)
+                elif ack_state in {"logged_in", "logged_out"}:
+                    attempt["finished_at"] = int(time.time())
                 if ack_state == "logged_out":
                     failures.pop(worker_id, None)
         progress = str(metadata.get("worker_login_progress") or "").strip()
