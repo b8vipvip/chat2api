@@ -453,6 +453,41 @@ restore_previous_image_tags() {
   log "restored previous image tags directly from retained local image IDs"
 }
 
+wait_renderer_healthy() {
+  local container_id="$1"
+  local timeout_seconds="${2:-240}"
+  local elapsed=0 status=""
+  local has_healthcheck=""
+  has_healthcheck="$(docker inspect --format '{{if .Config.Healthcheck}}yes{{end}}' "$container_id" 2>/dev/null || true)"
+  if [[ "$has_healthcheck" != "yes" ]]; then
+    log "video-renderer has no Docker healthcheck; relying on running state"
+    return 0
+  fi
+  while (( elapsed < timeout_seconds )); do
+    status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}' "$container_id" 2>/dev/null || true)"
+    case "$status" in
+      healthy)
+        log "video-renderer Docker healthcheck passed"
+        return 0
+        ;;
+      unhealthy)
+        log "video-renderer Docker healthcheck reported unhealthy"
+        docker logs --tail=120 "$container_id" || true
+        return 1
+        ;;
+      missing)
+        log "video-renderer healthcheck metadata disappeared"
+        return 1
+        ;;
+    esac
+    sleep 2
+    elapsed=$((elapsed + 2))
+  done
+  log "video-renderer did not become healthy within ${timeout_seconds}s (last status=${status:-unknown})"
+  docker logs --tail=120 "$container_id" || true
+  return 1
+}
+
 replace_chat2api_container() {
   local phase="$1"
   local ids=""
@@ -529,6 +564,10 @@ replace_chat2api_container() {
       return 1
     fi
     log "$phase: isolated video-renderer is running"
+    if ! wait_renderer_healthy "$renderer_id" 240; then
+      log "$phase: isolated video-renderer failed its Docker healthcheck"
+      return 1
+    fi
   else
     orphan_renderer_ids="$(docker ps -aq --filter "label=com.docker.compose.service=video-renderer" --filter "label=com.docker.compose.project.working_dir=$APP_DIR")"
     if [[ -n "$orphan_renderer_ids" ]]; then
