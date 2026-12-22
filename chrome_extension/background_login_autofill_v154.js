@@ -297,12 +297,42 @@
         }
         if (lastPhase === "logout_clicked") { await delay(1200); continue; }
         const tab = await chrome.tabs.get(surface.tab_id).catch(() => null);
-        const url = tab?.url || tab?.pendingUrl || "";
-        if (!trustedPage(url)) { await delay(1000); continue; }
-        const result = await chrome.scripting.executeScript({
-          target: { tabId: surface.tab_id }, func: logoutStep,
-        }).catch(() => []);
-        const phase = result?.[0]?.result?.phase || "logout_control_not_found";
+        if (!tab) {
+          await report(attemptId, "logout_failed", {
+            worker_login_progress: "退出登录标签页已关闭或无法访问，请重新触发退出",
+          });
+          return;
+        }
+        const url = tab.url || tab.pendingUrl || "";
+        if (!trustedPage(url)) {
+          if (Date.now() - Number(message.started_at_ms || Date.now()) > 30000) {
+            await report(attemptId, "logout_failed", {
+              worker_login_progress: "退出标签页未进入受信任的 ChatGPT 页面，已停止自动退出",
+            });
+            return;
+          }
+          await delay(1000);
+          continue;
+        }
+        let result;
+        try {
+          result = await chrome.scripting.executeScript({
+            target: { tabId: surface.tab_id }, func: logoutStep,
+          });
+        } catch (error) {
+          const kind = String(error?.name || "Error").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32) || "Error";
+          await report(attemptId, "logout_failed", {
+            worker_login_progress: "无法在登录标签页执行退出脚本（" + kind + "），请检查 Worker 扩展权限或标签页状态",
+          });
+          return;
+        }
+        const phase = result?.[0]?.result?.phase || "";
+        if (!phase) {
+          await report(attemptId, "logout_failed", {
+            worker_login_progress: "退出脚本未返回页面状态，已停止自动退出；请检查扩展运行状态",
+          });
+          return;
+        }
         if (phase === "blocked_origin") throw Error("blocked_origin");
         if (phase !== lastPhase || Date.now() - phaseAt > 8000) {
           lastPhase = phase; phaseAt = Date.now();
