@@ -501,7 +501,10 @@ replace_chat2api_container() {
   if [[ "$phase" == "deploy" ]]; then
     # Capture immutable local image IDs and their Compose tags before stopping
     # anything. Rollback must never need to contact Docker Hub or rebuild.
+    # Do not mark deployment as started until this preflight succeeds: a
+    # snapshot failure leaves the currently running containers untouched.
     snapshot_previous_images || return 1
+    DEPLOYMENT_STARTED="true"
   fi
 
   ids="$(service_container_ids)"
@@ -1283,7 +1286,6 @@ fi
 build_new_image
 
 write_status "running" "deploy" "76" "新镜像构建成功，正在有界停止旧容器并启动新 chat2api 容器"
-DEPLOYMENT_STARTED="true"
 if ! replace_chat2api_container "deploy"; then
   CURRENT_STAGE="deploy"
   CURRENT_PERCENT="76"
