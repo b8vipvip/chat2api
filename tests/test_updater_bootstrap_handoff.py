@@ -124,6 +124,7 @@ case "$*" in
   "inspect --format {{.Image}} oldcid") echo sha256:oldimage ;;
   "inspect --format {{.Config.Image}} oldcid") echo chat2api:old ;;
   "image inspect sha256:oldimage") ;;
+  "stop --timeout "*|"rm -f "*|"kill "*) ;;
   "tag sha256:oldimage chat2api:old")
      echo restore-image >> "$TRACE"
      touch "$LIVE.rollback" ;;
