@@ -1,5 +1,4 @@
 from pathlib import Path
-import re
 import unittest
 
 
@@ -28,6 +27,12 @@ class UpdaterImageRollbackTests(unittest.TestCase):
         self.assertIn('if [[ "$phase" == "deploy" ]]; then', script)
         self.assertIn('PREVIOUS_API_IMAGE_ID=""', script)
         self.assertIn('PREVIOUS_RENDERER_IMAGE_ID=""', script)
+
+    def test_renderer_healthcheck_is_required_before_deployment_is_accepted(self):
+        script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
+        self.assertIn("wait_renderer_healthy \"$renderer_id\" 240", script)
+        self.assertIn("{{.State.Health.Status}}", script)
+        self.assertIn("video-renderer Docker healthcheck passed", script)
 
     def test_release_publishes_both_images_only_after_exact_sha_gate(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
