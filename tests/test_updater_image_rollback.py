@@ -1,0 +1,61 @@
+from pathlib import Path
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class UpdaterImageRollbackTests(unittest.TestCase):
+    def test_snapshot_happens_before_production_container_stop(self):
+        script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
+        replace = script.split("replace_chat2api_container() {", 1)[1].split("\nrollback() {", 1)[0]
+        self.assertLess(replace.index("snapshot_previous_images"), replace.index("docker stop"))
+        self.assertIn("docker inspect --format '{{.Image}}'", script)
+        self.assertIn("docker inspect --format '{{.Config.Image}}'", script)
+
+    def test_rollback_uses_retained_image_ids_without_registry_or_build(self):
+        script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
+        rollback = script.split("\nrollback() {", 1)[1].split("\nrestore_local_compose_backup() {", 1)[0]
+        self.assertIn("restore_previous_image_tags", rollback)
+        self.assertIn("replace_chat2api_container \"rollback\"", rollback)
+        self.assertNotIn("docker compose build", rollback)
+        self.assertNotIn("docker compose pull", rollback)
+        self.assertIn('docker tag "$PREVIOUS_API_IMAGE_ID" "$PREVIOUS_API_IMAGE_REF"', script)
+
+    def test_snapshot_is_only_taken_for_forward_deployment(self):
+        script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
+        self.assertIn('if [[ "$phase" == "deploy" ]]; then', script)
+        self.assertIn('PREVIOUS_API_IMAGE_ID=""', script)
+        self.assertIn('PREVIOUS_RENDERER_IMAGE_ID=""', script)
+
+    def test_deployment_mutation_flag_is_set_only_after_image_snapshot(self):
+        script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
+        replace = script.split("replace_chat2api_container() {", 1)[1].split("\nrollback() {", 1)[0]
+        self.assertLess(replace.index("snapshot_previous_images || return 1"), replace.index('DEPLOYMENT_STARTED="true"'))
+        self.assertLess(replace.index('DEPLOYMENT_STARTED="true"'), replace.index('docker stop --timeout'))
+        self.assertNotIn('DEPLOYMENT_STARTED="true"\nif ! replace_chat2api_container', script)
+
+    def test_renderer_healthcheck_is_required_before_deployment_is_accepted(self):
+        script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
+        self.assertIn("wait_renderer_healthy \"$renderer_id\" 240", script)
+        self.assertIn("{{.State.Health.Status}}", script)
+        self.assertIn("video-renderer Docker healthcheck passed", script)
+
+    def test_release_publishes_both_images_only_after_exact_sha_gate(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        self.assertIn("packages: write", workflow)
+        self.assertIn("steps.gate.outputs.ready == 'true'", workflow)
+        self.assertIn("ghcr.io/${{ github.repository }}:sha-${{ steps.candidate.outputs.sha }}", workflow)
+        self.assertIn("ghcr.io/${{ github.repository }}-video-renderer:sha-${{ steps.candidate.outputs.sha }}", workflow)
+        self.assertIn("cache-to: type=gha,mode=max,scope=chat2api-production", workflow)
+        self.assertIn("cache-to: type=gha,mode=max,scope=chat2api-video-renderer", workflow)
+        self.assertIn("provenance: true", workflow)
+        self.assertIn("sbom: true", workflow)
+        self.assertIn("gh release upload", workflow)
+        self.assertIn('"source_commit": "${SOURCE_SHA}"', workflow)
+        self.assertIn('"digest": "${API_DIGEST}"', workflow)
+        self.assertIn('"digest": "${RENDERER_DIGEST}"', workflow)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -31,6 +31,10 @@ TARGET_COMMIT=""
 ROLLBACK_COMMIT=""
 ROLLBACK_SUCCEEDED="false"
 ROLLBACK_RESULT="not_required"
+PREVIOUS_API_IMAGE_ID=""
+PREVIOUS_API_IMAGE_REF=""
+PREVIOUS_RENDERER_IMAGE_ID=""
+PREVIOUS_RENDERER_IMAGE_REF=""
 UPDATE_ERROR_DETAIL=""
 FAILED_CHECK=""
 CI_STATUS=""
@@ -409,6 +413,81 @@ service_container_ids() {
       --filter "label=com.docker.compose.service=${COMPOSE_SERVICE}" 2>/dev/null || true
 }
 
+snapshot_previous_images() {
+  local api_id="" renderer_id=""
+  api_id="$(service_container_ids | head -n 1)"
+  if [[ -z "$api_id" ]]; then
+    log "no previous API container exists (fresh installation); no rollback image is available"
+    return 0
+  fi
+  PREVIOUS_API_IMAGE_ID="$(docker inspect --format '{{.Image}}' "$api_id")"
+  PREVIOUS_API_IMAGE_REF="$(docker inspect --format '{{.Config.Image}}' "$api_id")"
+  [[ "$PREVIOUS_API_IMAGE_ID" == sha256:* && -n "$PREVIOUS_API_IMAGE_REF" ]] || {
+    log "previous API image snapshot is incomplete"
+    return 1
+  }
+
+  renderer_id="$(docker compose ps -q video-renderer 2>/dev/null | head -n 1 || true)"
+  if [[ -n "$renderer_id" ]]; then
+    PREVIOUS_RENDERER_IMAGE_ID="$(docker inspect --format '{{.Image}}' "$renderer_id")"
+    PREVIOUS_RENDERER_IMAGE_REF="$(docker inspect --format '{{.Config.Image}}' "$renderer_id")"
+    [[ "$PREVIOUS_RENDERER_IMAGE_ID" == sha256:* && -n "$PREVIOUS_RENDERER_IMAGE_REF" ]] || {
+      log "previous video-renderer image snapshot is incomplete"
+      return 1
+    }
+  fi
+  log "captured rollback image IDs before container replacement: api=$PREVIOUS_API_IMAGE_ID renderer=${PREVIOUS_RENDERER_IMAGE_ID:-none}"
+}
+
+restore_previous_image_tags() {
+  [[ "$PREVIOUS_API_IMAGE_ID" == sha256:* && -n "$PREVIOUS_API_IMAGE_REF" ]] || {
+    log "previous API image ID was not captured; refusing to rebuild rollback image from registries"
+    return 1
+  }
+  docker image inspect "$PREVIOUS_API_IMAGE_ID" >/dev/null
+  docker tag "$PREVIOUS_API_IMAGE_ID" "$PREVIOUS_API_IMAGE_REF"
+  if [[ -n "$PREVIOUS_RENDERER_IMAGE_ID" ]]; then
+    docker image inspect "$PREVIOUS_RENDERER_IMAGE_ID" >/dev/null
+    docker tag "$PREVIOUS_RENDERER_IMAGE_ID" "$PREVIOUS_RENDERER_IMAGE_REF"
+  fi
+  log "restored previous image tags directly from retained local image IDs"
+}
+
+wait_renderer_healthy() {
+  local container_id="$1"
+  local timeout_seconds="${2:-240}"
+  local elapsed=0 status=""
+  local has_healthcheck=""
+  has_healthcheck="$(docker inspect --format '{{if .Config.Healthcheck}}yes{{end}}' "$container_id" 2>/dev/null || true)"
+  if [[ "$has_healthcheck" != "yes" ]]; then
+    log "video-renderer has no Docker healthcheck; relying on running state"
+    return 0
+  fi
+  while (( elapsed < timeout_seconds )); do
+    status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}' "$container_id" 2>/dev/null || true)"
+    case "$status" in
+      healthy)
+        log "video-renderer Docker healthcheck passed"
+        return 0
+        ;;
+      unhealthy)
+        log "video-renderer Docker healthcheck reported unhealthy"
+        docker logs --tail=120 "$container_id" || true
+        return 1
+        ;;
+      missing)
+        log "video-renderer healthcheck metadata disappeared"
+        return 1
+        ;;
+    esac
+    sleep 2
+    elapsed=$((elapsed + 2))
+  done
+  log "video-renderer did not become healthy within ${timeout_seconds}s (last status=${status:-unknown})"
+  docker logs --tail=120 "$container_id" || true
+  return 1
+}
+
 replace_chat2api_container() {
   local phase="$1"
   local ids=""
@@ -418,6 +497,15 @@ replace_chat2api_container() {
   local orphan_renderer_ids=""
   if [[ -z "$phase" ]]; then phase="deploy"; fi
   cd "$APP_DIR"
+
+  if [[ "$phase" == "deploy" ]]; then
+    # Capture immutable local image IDs and their Compose tags before stopping
+    # anything. Rollback must never need to contact Docker Hub or rebuild.
+    # Do not mark deployment as started until this preflight succeeds: a
+    # snapshot failure leaves the currently running containers untouched.
+    snapshot_previous_images || return 1
+    DEPLOYMENT_STARTED="true"
+  fi
 
   ids="$(service_container_ids)"
   if [[ -n "$ids" ]]; then
@@ -479,6 +567,10 @@ replace_chat2api_container() {
       return 1
     fi
     log "$phase: isolated video-renderer is running"
+    if ! wait_renderer_healthy "$renderer_id" 240; then
+      log "$phase: isolated video-renderer failed its Docker healthcheck"
+      return 1
+    fi
   else
     orphan_renderer_ids="$(docker ps -aq --filter "label=com.docker.compose.service=video-renderer" --filter "label=com.docker.compose.project.working_dir=$APP_DIR")"
     if [[ -n "$orphan_renderer_ids" ]]; then
@@ -548,16 +640,19 @@ rollback() {
   restore_env || env_rc=$?
   restore_local_compose_backup || compose_rc=$?
   if (( git_rc == 0 && env_rc == 0 && compose_rc == 0 )); then
-    (cd "$APP_DIR" && DOCKER_BUILDKIT=1 docker compose build --build-arg "CHAT2API_BUILD_COMMIT=$ROLLBACK_COMMIT")
-    local build_rc=$?
-    if (( build_rc == 0 )); then
+    # The old container has already been replaced, but its image layers remain
+    # addressable by the captured image ID. Reapply the original Compose tag and
+    # recreate from that exact local image; do not invoke build or pull here.
+    if restore_previous_image_tags; then
       replace_chat2api_container "rollback"
       local up_rc=$?
       if (( up_rc == 0 )) && wait_health "$(health_port)" 45 && verify_running_revision "$ROLLBACK_COMMIT"; then
         ROLLBACK_SUCCEEDED="true"
         ROLLBACK_RESULT="succeeded"
-        log "automatic rollback succeeded and previous service passed health check"
+        log "automatic rollback succeeded from retained image IDs; previous service passed health check"
       fi
+    else
+      log "automatic rollback could not restore retained image IDs; no registry/build fallback will risk a second outage"
     fi
   else
     log "rollback source/config restoration failed (git=${git_rc}, env=${env_rc}, compose=${compose_rc}); recovery backups are preserved"
@@ -1191,7 +1286,6 @@ fi
 build_new_image
 
 write_status "running" "deploy" "76" "新镜像构建成功，正在有界停止旧容器并启动新 chat2api 容器"
-DEPLOYMENT_STARTED="true"
 if ! replace_chat2api_container "deploy"; then
   CURRENT_STAGE="deploy"
   CURRENT_PERCENT="76"

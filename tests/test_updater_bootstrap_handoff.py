@@ -111,9 +111,23 @@ case "$*" in
      echo build >> "$TRACE"
      echo "${4#*=}" > "$LIVE.build" ;;
   "compose up "*)
-     echo deploy >> "$TRACE"
-     if [[ "$SCENARIO" != wrong-sha ]]; then cp "$LIVE.build" "$LIVE"; fi ;;
+     if [[ -f "$LIVE.rollback" ]]; then
+       echo rollback-deploy >> "$TRACE"
+       printf '%s' "$OLD" > "$LIVE"
+       rm -f "$LIVE.rollback"
+     else
+       echo deploy >> "$TRACE"
+       if [[ "$SCENARIO" != wrong-sha ]]; then cp "$LIVE.build" "$LIVE"; fi
+     fi ;;
   "compose "*"ps -q chat2api") echo testcid ;;
+  "ps -aq "*) echo oldcid ;;
+  "inspect --format {{.Image}} oldcid") echo sha256:oldimage ;;
+  "inspect --format {{.Config.Image}} oldcid") echo chat2api:old ;;
+  "image inspect sha256:oldimage") ;;
+  "stop --timeout "*|"rm -f "*|"kill "*) ;;
+  "tag sha256:oldimage chat2api:old")
+     echo restore-image >> "$TRACE"
+     touch "$LIVE.rollback" ;;
   "exec testcid python -c "*) cat "$LIVE" ;;
   "compose version"|"compose config "*|"ps "*|"compose "*"ps"|"compose "*"logs "*) ;;
   *) echo "unexpected docker command: $*" >&2; exit 90 ;;
@@ -131,7 +145,7 @@ printf 200
             action="update", use_build_cache=True, version="1.0.1",
         )))
     env = dict(os.environ, APP_DIR=str(work), PATH=str(binary)+":"+os.environ["PATH"],
-               SCENARIO=scenario, TARGET=target, REAL_GIT=shutil.which("git"), TRACE=str(trace), LIVE=str(live))
+               SCENARIO=scenario, TARGET=target, REAL_GIT=shutil.which("git"), TRACE=str(trace), LIVE=str(live), OLD=old)
     result = subprocess.run(
         ["bash", str(scripts / "chat2api_server_update_bootstrap.sh")] + (["--bootstrap"] if manual else []),
         env=env, cwd=work, text=True, capture_output=True, timeout=25,
@@ -158,7 +172,7 @@ printf 200
         assert git("rev-parse", "HEAD") == old
         assert live.read_text().strip() == old
         if scenario == "wrong-sha":
-            assert events[4:] == ["image-check", "build", "deploy", "build", "deploy"]
+            assert events[4:] == ["image-check", "build", "deploy", "restore-image", "rollback-deploy"]
             assert status["rollback_succeeded"] is True
         else:
             assert "build" not in events

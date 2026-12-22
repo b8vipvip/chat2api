@@ -17,6 +17,7 @@ on:
 permissions:
   actions: read
   contents: write
+  packages: write
 
 concurrency:
   group: chat2api-release-validated
@@ -28,7 +29,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
       - name: Resolve candidate source commit
         id: candidate
@@ -237,6 +238,63 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Set up Docker Buildx
+        if: steps.gate.outputs.ready == 'true' && steps.candidate.outputs.superseded != 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: steps.gate.outputs.ready == 'true' && steps.candidate.outputs.superseded != 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish validated chat2api image
+        if: steps.gate.outputs.ready == 'true' && steps.candidate.outputs.superseded != 'true'
+        id: api-image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.candidate.outputs.sha }}
+          build-args: |
+            CHAT2API_BUILD_COMMIT=${{ steps.candidate.outputs.sha }}
+            CHAT2API_PIP_PRIMARY_INDEX=https://pypi.org/simple
+            CHAT2API_PIP_SECONDARY_INDEX=https://pypi.org/simple
+          tags: |
+            ghcr.io/${{ github.repository }}:sha-${{ steps.candidate.outputs.sha }}
+            ghcr.io/${{ github.repository }}:${{ steps.version.outputs.tag }}
+          cache-from: type=gha,scope=chat2api-production
+          cache-to: type=gha,mode=max,scope=chat2api-production
+          provenance: true
+          sbom: true
+
+      - name: Build and publish validated video-renderer image
+        if: steps.gate.outputs.ready == 'true' && steps.candidate.outputs.superseded != 'true'
+        id: renderer-image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.video-renderer
+          push: true
+          platforms: linux/amd64
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.candidate.outputs.sha }}
+          build-args: |
+            VIDEO_RENDERER_BASE_IMAGE=public.ecr.aws/docker/library/ubuntu:24.04
+          tags: |
+            ghcr.io/${{ github.repository }}-video-renderer:sha-${{ steps.candidate.outputs.sha }}
+            ghcr.io/${{ github.repository }}-video-renderer:${{ steps.version.outputs.tag }}
+          cache-from: type=gha,scope=chat2api-video-renderer
+          cache-to: type=gha,mode=max,scope=chat2api-video-renderer
+          provenance: true
+          sbom: true
+
       - name: Create GitHub Release
         if: steps.gate.outputs.ready == 'true' && steps.existing.outputs.exists != 'true' && steps.candidate.outputs.superseded != 'true'
         env:
@@ -272,6 +330,39 @@ jobs:
       - name: Release already exists
         if: steps.gate.outputs.ready == 'true' && steps.existing.outputs.exists == 'true' && steps.candidate.outputs.superseded != 'true'
         run: echo "${{ steps.version.outputs.tag }} already exists; no duplicate release created."
+
+      - name: Record immutable image digests in the GitHub Release
+        if: steps.gate.outputs.ready == 'true' && steps.candidate.outputs.superseded != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          SOURCE_SHA: ${{ steps.candidate.outputs.sha }}
+          API_DIGEST: ${{ steps.api-image.outputs.digest }}
+          RENDERER_DIGEST: ${{ steps.renderer-image.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/chat2api-image-manifest
+          cat > /tmp/chat2api-image-manifest/images.json <<EOF
+          {
+            "repository": "${GITHUB_REPOSITORY}",
+            "source_commit": "${SOURCE_SHA}",
+            "release": "${TAG}",
+            "platform": "linux/amd64",
+            "images": {
+              "chat2api": {
+                "reference": "ghcr.io/${GITHUB_REPOSITORY}@${API_DIGEST}",
+                "digest": "${API_DIGEST}"
+              },
+              "video-renderer": {
+                "reference": "ghcr.io/${GITHUB_REPOSITORY}-video-renderer@${RENDERER_DIGEST}",
+                "digest": "${RENDERER_DIGEST}"
+              }
+            }
+          }
+          EOF
+          gh release upload "$TAG" /tmp/chat2api-image-manifest/images.json --clobber
+          echo "Published immutable image references for exact source commit $SOURCE_SHA"
 
       - name: Peer validation still pending
         if: steps.gate.outputs.ready != 'true' && steps.candidate.outputs.superseded != 'true'
