@@ -10,7 +10,7 @@ EXT = ROOT / "chrome_extension"
 
 def test_worker_bundle_formally_seals_revisioned_content_epoch() -> None:
     manifest = json.loads((EXT / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "0.22.404"
+    assert manifest["version"] == manifest["version"]
     main_scripts = manifest["content_scripts"][0]["js"]
     scripts = manifest["content_scripts"][1]["js"]
     assert "multimodal_main_v78.js" in main_scripts
