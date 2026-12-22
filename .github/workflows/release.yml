@@ -29,7 +29,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
       - name: Resolve candidate source commit
         id: candidate
@@ -294,6 +294,9 @@ jobs:
           context: .
           push: true
           platforms: linux/amd64
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.candidate.outputs.sha }}
           build-args: |
             CHAT2API_BUILD_COMMIT=${{ steps.candidate.outputs.sha }}
             CHAT2API_PIP_PRIMARY_INDEX=https://pypi.org/simple
@@ -315,6 +318,9 @@ jobs:
           file: Dockerfile.video-renderer
           push: true
           platforms: linux/amd64
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.candidate.outputs.sha }}
           build-args: |
             VIDEO_RENDERER_BASE_IMAGE=public.ecr.aws/docker/library/ubuntu:24.04
           tags: |
