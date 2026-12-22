@@ -135,13 +135,26 @@
         }
         if (state.cancelled || state.active !== attemptId) return;
         const currentCode = state.code && Date.now() - state.codeAt < 22000 ? state.code : "";
-        const injected = await chrome.scripting.executeScript({
-          target: { tabId: surface.tab_id },
-          func: loginStep,
-          args: [message.username, message.password, currentCode, lastAction, lastUrl],
-        }).catch(() => []);
+        let injected;
+        try {
+          injected = await chrome.scripting.executeScript({
+            target: { tabId: surface.tab_id },
+            func: loginStep,
+            args: [message.username, message.password, currentCode, lastAction, lastUrl],
+          });
+        } catch (error) {
+          const kind = String(error?.name || "Error").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32) || "Error";
+          await report(attemptId, "failed", {
+            worker_login_progress: "无法在登录标签页执行自动化脚本（" + kind + "），请检查 Worker 扩展权限或更新扩展",
+          });
+          return;
+        }
         if (state.cancelled) return;
-        const phase = injected?.[0]?.result?.phase || "awaiting_page";
+        const phase = injected?.[0]?.result?.phase || "";
+        if (!phase) {
+          await report(attemptId, "failed", { worker_login_progress: "自动化脚本未返回页面状态，已停止登录；请检查扩展运行状态" });
+          return;
+        }
         const progressLabels = {
           login_opened: "正在打开 ChatGPT 登录页面",
           email_submitted: "邮箱已提交，等待密码页面",
