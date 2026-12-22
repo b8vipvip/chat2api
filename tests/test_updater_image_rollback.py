@@ -28,6 +28,13 @@ class UpdaterImageRollbackTests(unittest.TestCase):
         self.assertIn('PREVIOUS_API_IMAGE_ID=""', script)
         self.assertIn('PREVIOUS_RENDERER_IMAGE_ID=""', script)
 
+    def test_deployment_mutation_flag_is_set_only_after_image_snapshot(self):
+        script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
+        replace = script.split("replace_chat2api_container() {", 1)[1].split("\\nrollback() {", 1)[0]
+        self.assertLess(replace.index("snapshot_previous_images || return 1"), replace.index('DEPLOYMENT_STARTED="true"'))
+        self.assertLess(replace.index('DEPLOYMENT_STARTED="true"'), replace.index('docker stop --timeout'))
+        self.assertNotIn('DEPLOYMENT_STARTED="true"\\nif ! replace_chat2api_container', script)
+
     def test_renderer_healthcheck_is_required_before_deployment_is_accepted(self):
         script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
         self.assertIn("wait_renderer_healthy \"$renderer_id\" 240", script)
