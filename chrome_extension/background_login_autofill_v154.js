@@ -103,11 +103,14 @@
     let lastActionAt = 0;
     let lastCodeRequest = 0;
     let lastUrl = "";
+    let lastPhase = "";
+    let lastProgressAt = Date.now();
     try {
       if (!/^[A-Za-z0-9_-]{12,64}$/.test(attemptId) || typeof login?.openAutomaticLoginWindow !== "function") throw Error("unavailable");
-      await report(attemptId, "automating");
+      await report(attemptId, "automating", { worker_login_progress: "正在定位此 Worker 专属登录标签页" });
       const surface = await login.openAutomaticLoginWindow();
       if (!Number.isInteger(surface?.tab_id)) throw Error("login_window_missing");
+      await report(attemptId, "automating", { worker_login_progress: "已定位登录标签页，正在检查登录页面" });
       const deadline = Date.now() + 150000;
       while (Date.now() < deadline) {
         if (state.cancelled) return;
@@ -121,8 +124,16 @@
         }
         const tab = await chrome.tabs.get(surface.tab_id).catch(() => null);
         if (state.cancelled || state.active !== attemptId) return;
-        const url = tab?.url || tab?.pendingUrl || "";
+        if (!tab) {
+          await report(attemptId, "failed", { worker_login_progress: "登录标签页已关闭或无法访问，请重新触发登录" });
+          return;
+        }
+        const url = tab.url || tab.pendingUrl || "";
         if (!trustedPage(url)) {
+          if (Date.now() - lastProgressAt > 30000) {
+            await report(attemptId, "failed", { worker_login_progress: "登录标签页未进入受信任的 ChatGPT/OpenAI 页面，自动登录已停止" });
+            return;
+          }
           await delay(1200);
           continue;
         }
@@ -161,16 +172,28 @@
           password_submitted: "密码已提交，等待身份验证",
           totp_submitted: "FA2 验证码已提交，正在验证会话",
         };
+        if (phase !== lastPhase) {
+          lastPhase = phase;
+          lastProgressAt = Date.now();
+        }
         if (progressLabels[phase]) {
           await report(attemptId, "automating", { worker_login_progress: progressLabels[phase] });
         }
-        if (["challenge", "credentials_rejected", "blocked_origin"].includes(phase)) {
-          await report(attemptId, "manual_required");
+        if (phase === "challenge") {
+          await report(attemptId, "manual_required", { worker_login_progress: "检测到 CAPTCHA 或额外安全验证，请在 Worker 浏览器中人工完成验证" });
+          return;
+        }
+        if (phase === "credentials_rejected") {
+          await report(attemptId, "failed", { worker_login_progress: "ChatGPT 拒绝了当前账户凭据，请检查账户信息后重试" });
+          return;
+        }
+        if (phase === "blocked_origin") {
+          await report(attemptId, "failed", { worker_login_progress: "当前页面不属于受信任的 ChatGPT/OpenAI 登录域名，已阻止自动填写" });
           return;
         }
         if (phase === "need_totp") {
           if (state.otpUnavailable) {
-            await report(attemptId, "manual_required");
+            await report(attemptId, "manual_required", { worker_login_progress: "当前 Worker 未配置可用的 TOTP 验证器，请人工完成验证" });
             return;
           }
           if (now - lastCodeRequest > 5000) {
@@ -187,18 +210,23 @@
         if (phase !== "awaiting_page") {
           const action = phase + ":" + url;
           if (lastAction === action && now - lastActionAt < 20000) {
-            await report(attemptId, "manual_required");
+            await report(attemptId, "manual_required", { worker_login_progress: "登录页面重复停留在同一操作阶段，请人工检查当前页面" });
             return;
           }
           lastAction = action;
           lastActionAt = now;
           lastUrl = url;
         }
+        if (phase === "awaiting_page" && Date.now() - lastProgressAt > 45000) {
+          await report(attemptId, "failed", { worker_login_progress: "登录页面 45 秒内没有出现可识别的邮箱、密码或验证码控件，自动登录已停止" });
+          return;
+        }
         await delay(1200);
       }
-      await report(attemptId, "manual_required");
-    } catch (_) {
-      await report(attemptId, "failed");
+      await report(attemptId, "failed", { worker_login_progress: "自动登录超过 150 秒仍未完成，已超时终止；可重新触发或使用人工接管" });
+    } catch (error) {
+      const kind = String(error?.name || "Error").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32) || "Error";
+      await report(attemptId, "failed", { worker_login_progress: "自动登录执行异常（" + kind + "），请检查 Worker 扩展运行状态" });
     } finally {
       if (state.active === attemptId) {
         state.active = null;
