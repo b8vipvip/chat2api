@@ -308,3 +308,40 @@ def test_linux_worker_logout_targets_only_its_bound_extension(tmp_path: Path) ->
     assert target == "linux-bridge-1"
     assert command["worker_id"] == "linux-1"
     assert command["type"] == "worker.login.logout.v157"
+
+
+
+def test_worker_login_timeout_has_terminal_reason(tmp_path: Path, monkeypatch) -> None:
+    import app.worker_auto_login_v153_patch as login_patch
+
+    client, _app, registry, _linux = make_client(tmp_path)
+    configured(client, "windows-1")
+    response = client.post("/api/admin/worker-login/windows-1/trigger")
+    assert response.status_code == 200
+    before = client.get("/api/admin/worker-login/windows-1").json()
+    assert before["runtime"] == "automating"
+
+    original = login_patch.time.monotonic
+    monkeypatch.setattr(login_patch.time, "monotonic", lambda: original() + 181)
+    timed_out = client.get("/api/admin/worker-login/windows-1").json()
+    assert timed_out["runtime"] == "timeout"
+    assert "180 秒" in timed_out["progress"]
+    assert timed_out["recent_failures"] == 1
+
+
+def test_login_injection_failure_ack_is_visible_and_counted(tmp_path: Path) -> None:
+    client, _app, registry, _linux = make_client(tmp_path)
+    configured(client, "windows-1")
+    response = client.post("/api/admin/worker-login/windows-1/trigger")
+    assert response.status_code == 200
+    attempt_id = response.json()["attempt_id"]
+
+    asyncio.run(registry.touch("windows-1", {
+        "worker_login_attempt_id": attempt_id,
+        "worker_login_recovery_state": "failed",
+        "worker_login_progress": "无法在登录标签页执行自动化脚本（Error），请检查 Worker 扩展权限或更新扩展",
+    }))
+    state = client.get("/api/admin/worker-login/windows-1").json()
+    assert state["runtime"] == "failed"
+    assert "自动化脚本" in state["progress"]
+    assert state["recent_failures"] == 1
