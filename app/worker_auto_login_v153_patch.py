@@ -23,6 +23,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
 
 from .admin_auth import SESSION_COOKIE
+from .runtime_contract import CHROME_BRIDGE_BUNDLE_VERSION
 
 
 ASSET_PATH = "/assets/chat2api-unified-workers-v153.js"
@@ -163,6 +164,41 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
         peer = getattr(getattr(socket, "client", None), "host", "")
         return str(peer).lower() in {"127.0.0.1", "::1", "localhost"}
 
+    def bridge_contract(client_id: str) -> dict[str, Any]:
+        client = registry.clients.get(client_id)
+        metadata = client.metadata if client and isinstance(client.metadata, dict) else {}
+        # Registry persists the authenticated extension version separately from
+        # metadata; use it as a fallback while metadata hydration catches up.
+        current = str(
+            metadata.get("extension_version")
+            or metadata.get("version")
+            or getattr(client, "version", "")
+            or ""
+        ).strip()
+        current_match = re.match(r"^(\d+)\.(\d+)\.(\d+)", current)
+        target_match = re.match(r"^(\d+)\.(\d+)\.(\d+)", CHROME_BRIDGE_BUNDLE_VERSION)
+        current_key = tuple(map(int, current_match.groups())) if current_match else None
+        target_key = tuple(map(int, target_match.groups())) if target_match else None
+        compatible = bool(current_key is not None and target_key is not None and current_key >= target_key)
+        return {
+            "current_bridge_version": current or "unknown",
+            "target_bridge_version": CHROME_BRIDGE_BUNDLE_VERSION,
+            "bridge_compatible": compatible,
+            "bridge_update_required": not compatible,
+        }
+
+    def require_current_bridge(client_id: str) -> None:
+        contract = bridge_contract(client_id)
+        if not contract["bridge_compatible"]:
+            raise HTTPException(
+                409,
+                "Worker Chrome Bridge 版本过旧或无法确认（当前 "
+                + contract["current_bridge_version"]
+                + "，需要 "
+                + contract["target_bridge_version"]
+                + "），请先更新 Worker 后再登录",
+            )
+
     def admin(request: Request) -> None:
         sessions = getattr(app.state, "admin_sessions", None)
         if not sessions or not sessions.authenticate(request.cookies.get(SESSION_COOKIE)):
@@ -216,6 +252,7 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
             client_id = str(linux_worker.get("extension_client_id") or "")
         client = registry.clients.get(client_id)
         metadata = client.metadata if client and isinstance(client.metadata, dict) else {}
+        bridge = bridge_contract(client_id)
         try:
             checked_at = int(metadata.get("chatgpt_login_checked_at_ms") or 0)
         except (TypeError, ValueError):
@@ -233,6 +270,7 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
             "is_logged_in": logged_in,
             "login_state": observed_state if fresh else "stale",
             "login_checked_at_ms": checked_at or None,
+            **bridge,
         }
 
     async def dispatch(worker_id: str, *, forced: bool = False) -> dict[str, Any]:
@@ -242,6 +280,7 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
         client_id = extension_for(worker_id)
         if client_id not in registry.online_client_ids():
             raise HTTPException(409, "Worker Chrome Bridge 当前离线")
+        require_current_bridge(client_id)
         async with lock:
             now = time.monotonic()
             latest = runtime(worker_id)
@@ -349,6 +388,7 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
         client_id = extension_for(worker_id)
         if client_id not in registry.online_client_ids():
             raise HTTPException(409, "Worker Chrome Bridge 当前离线")
+        require_current_bridge(client_id)
         async with lock:
             previous = runtime(worker_id)
             if previous.get("status") in {"opening", "automating", "waiting_otp", "manual_required"}:
@@ -410,6 +450,7 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
         client_id = extension_for(worker_id)
         if client_id not in registry.online_client_ids():
             raise HTTPException(409, "Worker Chrome Bridge 当前离线")
+        require_current_bridge(client_id)
         async with lock:
             previous = runtime(worker_id)
             active = previous.get("status") in {"opening", "automating", "waiting_otp", "manual_required"}

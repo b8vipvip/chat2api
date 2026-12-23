@@ -232,6 +232,8 @@
       "配置：" + (state.configured ? "已保存" : "未设置") +
       " · 密码：" + (state.has_password ? "已保存" : "未设置") +
       " · TOTP：" + (state.has_totp ? "已保存" : "未设置") +
+      " · Chrome Bridge：" + (state.bridge_compatible ? "版本正常 " : "需要更新 ") +
+      (state.current_bridge_version || "unknown") + " → " + (state.target_bridge_version || "unknown") +
       " · 登录进度：" + progress +
       " · 近30分钟失败：" + (state.recent_failures || 0) + "/3";
   }
