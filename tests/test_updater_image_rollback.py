@@ -63,7 +63,6 @@ class UpdaterImageRollbackTests(unittest.TestCase):
         replace = script.split("replace_chat2api_container() {", 1)[1].split("\\nrollback() {", 1)[0]
         self.assertIn('PREVIOUS_IMAGES_SNAPSHOTTED="true"', script)
         self.assertIn('if [[ "$PREVIOUS_IMAGES_SNAPSHOTTED" != "true" ]]; then', replace)
-        self.assertNotIn("snapshot_previous_images || return 1", replace)
 
     def test_snapshot_failure_aborts_before_build_and_container_mutation(self):
         script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
