@@ -2,6 +2,7 @@
 import json
 import re
 import sys
+import subprocess
 
 REPOSITORY = "b8vipvip/chat2api"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -36,14 +37,42 @@ def validate_manifest(payload, commit, release):
     return refs
 
 
+
+def pull_verified_images(payload, commit, release, run=subprocess.run):
+    """Pull both immutable references without changing Compose or running containers."""
+    refs = validate_manifest(payload, commit, release)
+    verified = {}
+    for service, reference in refs.items():
+        run(["docker", "pull", "--platform", "linux/amd64", reference],
+            check=True, timeout=900)
+        result = run(["docker", "image", "inspect", reference],
+                     check=True, timeout=30, capture_output=True, text=True)
+        records = json.loads(result.stdout)
+        if not isinstance(records, list) or len(records) != 1:
+            raise ValueError("unexpected Docker inspect result")
+        record = records[0]
+        labels = (record.get("Config") or {}).get("Labels") or {}
+        if (record.get("Os") != "linux" or record.get("Architecture") != "amd64"
+                or reference not in (record.get("RepoDigests") or [])
+                or labels.get("org.opencontainers.image.revision") != commit
+                or labels.get("org.opencontainers.image.source") != "https://github.com/" + REPOSITORY):
+            raise ValueError(f"pulled image identity mismatch: {service}")
+        image_id = record.get("Id")
+        if not isinstance(image_id, str) or not DIGEST.fullmatch(image_id):
+            raise ValueError("invalid local image ID")
+        verified[service] = {"reference": reference, "id": image_id}
+    return verified
+
+
 def main():
-    if len(sys.argv) != 4:
-        raise SystemExit("usage: chat2api_image_manifest.py FILE COMMIT RELEASE")
+    if len(sys.argv) not in (4, 5) or (len(sys.argv) == 5 and sys.argv[4] != "--pull"):
+        raise SystemExit("usage: chat2api_image_manifest.py FILE COMMIT RELEASE [--pull]")
     try:
         with open(sys.argv[1], encoding="utf-8") as stream:
             payload = json.load(stream)
-        print(json.dumps(validate_manifest(payload, sys.argv[2], sys.argv[3])))
-    except (OSError, ValueError) as exc:
+        operation = pull_verified_images if len(sys.argv) == 5 else validate_manifest
+        print(json.dumps(operation(payload, sys.argv[2], sys.argv[3])))
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise SystemExit(f"image manifest rejected: {exc}") from exc
 
 
