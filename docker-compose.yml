@@ -3,6 +3,8 @@ services:
     build:
       context: .
       args:
+        CHAT2API_NODE_BASE_IMAGE: ${CHAT2API_NODE_BASE_IMAGE:-public.ecr.aws/docker/library/node:22-alpine}
+        CHAT2API_PYTHON_BASE_IMAGE: ${CHAT2API_PYTHON_BASE_IMAGE:-public.ecr.aws/docker/library/python:3.12-slim}
         CHAT2API_PIP_PRIMARY_INDEX: ${CHAT2API_PIP_PRIMARY_INDEX:-https://pypi.tuna.tsinghua.edu.cn/simple}
         CHAT2API_PIP_SECONDARY_INDEX: ${CHAT2API_PIP_SECONDARY_INDEX:-https://mirrors.aliyun.com/pypi/simple}
     restart: unless-stopped
@@ -21,6 +23,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.video-renderer
+      args:
+        VIDEO_RENDERER_BASE_IMAGE: ${VIDEO_RENDERER_BASE_IMAGE:-public.ecr.aws/docker/library/ubuntu:24.04}
     restart: unless-stopped
     init: true
     stop_grace_period: 45s
