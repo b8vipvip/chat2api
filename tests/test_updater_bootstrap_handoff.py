@@ -123,7 +123,7 @@ case "$*" in
   "ps -aq "*) echo oldcid ;;
   "inspect --format {{.Image}} oldcid") echo sha256:oldimage ;;
   "inspect --format {{.Config.Image}} oldcid") echo chat2api:old ;;
-  "image inspect sha256:oldimage") ;;
+  "image inspect sha256:oldimage"|"tag sha256:oldimage chat2api-rollback-api:previous") ;;
   "stop --timeout "*|"rm -f "*|"kill "*) ;;
   "tag sha256:oldimage chat2api:old")
      echo restore-image >> "$TRACE"
