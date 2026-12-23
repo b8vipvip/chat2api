@@ -167,7 +167,14 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
     def bridge_contract(client_id: str) -> dict[str, Any]:
         client = registry.clients.get(client_id)
         metadata = client.metadata if client and isinstance(client.metadata, dict) else {}
-        current = str(metadata.get("extension_version") or metadata.get("version") or "").strip()
+        # Registry persists the authenticated extension version separately from
+        # metadata; use it as a fallback while metadata hydration catches up.
+        current = str(
+            metadata.get("extension_version")
+            or metadata.get("version")
+            or getattr(client, "version", "")
+            or ""
+        ).strip()
         current_match = re.match(r"^(\d+)\.(\d+)\.(\d+)", current)
         target_match = re.match(r"^(\d+)\.(\d+)\.(\d+)", CHROME_BRIDGE_BUNDLE_VERSION)
         current_key = tuple(map(int, current_match.groups())) if current_match else None
