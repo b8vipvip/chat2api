@@ -44,7 +44,7 @@ def pull_verified_images(payload, commit, release, run=subprocess.run):
     verified = {}
     for service, reference in refs.items():
         run(["docker", "pull", "--platform", "linux/amd64", reference],
-            check=True, timeout=900)
+            check=True, timeout=900, stdout=sys.stderr)
         result = run(["docker", "image", "inspect", reference],
                      check=True, timeout=30, capture_output=True, text=True)
         records = json.loads(result.stdout)
