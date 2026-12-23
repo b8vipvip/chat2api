@@ -1,8 +1,9 @@
 # Use BuildKit's bundled Dockerfile frontend; do not fetch a frontend from Docker Hub.
+ARG CHAT2API_NODE_BASE_IMAGE=public.ecr.aws/docker/library/node:22-alpine
+ARG CHAT2API_PYTHON_BASE_IMAGE=public.ecr.aws/docker/library/python:3.12-slim
 
 # KaTeX is pinned and packaged locally; Web Chat never loads math code/fonts
 # from a third-party CDN at runtime.
-ARG CHAT2API_NODE_BASE_IMAGE=public.ecr.aws/docker/library/node:22-alpine
 FROM ${CHAT2API_NODE_BASE_IMAGE} AS katex-assets
 WORKDIR /tmp/katex
 RUN npm pack --ignore-scripts --silent katex@0.19.1 \
@@ -14,7 +15,6 @@ RUN npm pack --ignore-scripts --silent katex@0.19.1 \
     && cp /tmp/package/LICENSE /out/LICENSE \
     && printf '0.19.1\n' > /out/VERSION
 
-ARG CHAT2API_PYTHON_BASE_IMAGE=public.ecr.aws/docker/library/python:3.12-slim
 FROM ${CHAT2API_PYTHON_BASE_IMAGE}
 
 WORKDIR /app
