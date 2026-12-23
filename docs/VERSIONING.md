@@ -7,7 +7,7 @@
 - Server runtime、Chrome Bridge、Worker Bundle 与 manifest 同步升级至 `0.22.411`；Python package 保持 `0.7.4`，Linux Worker Agent 保持 `0.3.16`，Realtime Voice 协议不变。
 - 真实生产主机更新与自动回滚仍需实机验收。
 
-## v0.22.411（当前版本）
+## v0.22.404
 
 - 修复管理员 Session 在多 API worker 进程间的共享一致性：Linux 使用 flock，Windows 使用 msvcrt；每次 Session 读写均在跨进程锁内重新加载最新状态。
 - 增加四个独立 Python 进程并发创建 Session 的回归测试；不改变 Cookie 与 SHA-256 Token 摘要格式，不引入数据库迁移。
