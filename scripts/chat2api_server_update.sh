@@ -367,9 +367,49 @@ run_compose_build() {
   DOCKER_BUILDKIT=1 docker compose build "${args[@]}"
 }
 
+try_release_images() {
+  local tag manifest verified config
+  [[ "$REQUEST_ACTION" == "update" && "$USE_BUILD_CACHE" != "false" ]] || return 1
+  tag="$(git -C "$APP_DIR" tag --points-at "$TARGET_COMMIT" --list 'v*' | head -n 1)" || return 1
+  [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  manifest="$(mktemp)" || return 1
+  if ! curl -fsSL --connect-timeout 8 --max-time 30 \
+      "https://github.com/b8vipvip/chat2api/releases/download/$tag/images.json" -o "$manifest"; then
+    rm -f "$manifest"
+    return 1
+  fi
+  if ! verified="$(python3 "$APP_DIR/scripts/chat2api_image_manifest.py" "$manifest" "$TARGET_COMMIT" "$tag" --pull)"; then
+    rm -f "$manifest"
+    return 1
+  fi
+  rm -f "$manifest"
+  config="$(docker compose config --format json)" || return 1
+  # Preserve local Compose customizations: only use published images for the
+  # unmodified upstream build definitions and the standard two-service project.
+  git -C "$APP_DIR" diff --quiet "$TARGET_COMMIT" -- docker-compose.yml Dockerfile Dockerfile.video-renderer || return 1
+  python3 - "$verified" "$config" <<'PY'
+import json, subprocess, sys
+verified, config = map(json.loads, sys.argv[1:])
+services = config["services"]
+if set(services) != set(verified):
+    sys.exit(1)
+for name, item in verified.items():
+    service = services[name]
+    target = service.get("image") or f'{config["name"]}-{name}'
+    if "@" in target:
+        sys.exit(1)
+    subprocess.run(["docker", "tag", item["id"], target], check=True, timeout=30)
+PY
+}
+
 build_new_image() {
   cd "$APP_DIR"
   docker compose config -q
+  if try_release_images; then
+    log "verified GHCR images prepared under local Compose tags"
+    return 0
+  fi
+  log "release images unavailable; using existing local build path"
   local build_log rc
   build_log="$(mktemp /tmp/chat2api-update-build.XXXXXX)"
   if [[ "$USE_BUILD_CACHE" == "false" ]]; then
