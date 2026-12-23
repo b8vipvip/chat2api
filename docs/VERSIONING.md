@@ -1,6 +1,13 @@
 # chat2api 版本契约
 
-## v0.22.404
+## v0.22.411
+
+- 修复生产更新器在 BuildKit 构建覆盖 Compose 镜像标签后才保存旧镜像 ID 的时序问题。现在在构建前固定 API 与 video-renderer 回滚镜像；快照失败时不构建、不停止生产容器。
+- 保留旧镜像 ID 的独立回滚标签，部署阶段复用预先保存的镜像身份；新增回归测试覆盖构建前快照和快照失败早退。
+- Server runtime、Chrome Bridge、Worker Bundle 与 manifest 同步升级至 `0.22.411`；Python package 保持 `0.7.4`，Linux Worker Agent 保持 `0.3.16`，Realtime Voice 协议不变。
+- 真实生产主机更新与自动回滚仍需实机验收。
+
+## v0.22.411（当前版本）
 
 - 修复管理员 Session 在多 API worker 进程间的共享一致性：Linux 使用 flock，Windows 使用 msvcrt；每次 Session 读写均在跨进程锁内重新加载最新状态。
 - 增加四个独立 Python 进程并发创建 Session 的回归测试；不改变 Cookie 与 SHA-256 Token 摘要格式，不引入数据库迁移。
@@ -122,9 +129,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.404`
-- Chrome Bridge：`0.22.404`
-- Chrome Bundle / manifest：`0.22.404`
+- Server runtime / console：`0.22.411`
+- Chrome Bridge：`0.22.411`
+- Chrome Bundle / manifest：`0.22.411`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
