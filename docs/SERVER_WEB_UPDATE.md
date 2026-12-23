@@ -73,8 +73,8 @@ CHAT2API_PIP_SECONDARY_INDEX=https://mirrors.aliyun.com/pypi/simple
 4. 备份 `.env`；
 5. 使用 `SSH-443 → SSH-22 → HTTPS` 有界自动容灾拉取 GitHub main；
 6. 切换到远端 main；
-7. 先执行 `docker compose build`，构建成功后才切换容器；
-8. 有界停止并删除旧 service container（不使用 `-v`），再从已构建镜像执行 `docker compose up -d --no-deps --no-build chat2api`；
+7. 优先读取目标版本 GitHub Release 的 `images.json`，按不可变 digest 拉取并校验 GHCR 镜像的仓库、平台、源码 SHA 与 OCI 标签；即使本机 `docker-compose.yml` 有端口、卷、环境变量或资源限制等本地覆盖，也保留这些配置并复用云端镜像。只有目标版本没有可验证的 Release 镜像，或 Dockerfile 与目标提交不一致时，才回退到宿主机 `docker compose build`；
+8. 有界停止并删除旧 service container（不使用 `-v`），再从已验证镜像执行 `docker compose up -d --no-deps --no-build --pull never chat2api`；
 9. 轮询本机 `/version` 健康检查；
 10. 成功后写入 `data/deployment.json`；
 11. 如果切换后健康检查失败，自动 reset 回更新前提交、重新构建并恢复旧容器。
