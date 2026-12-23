@@ -369,7 +369,7 @@ run_compose_build() {
 
 try_release_images() {
   local tag manifest verified config
-  [[ "$REQUEST_ACTION" == "update" && "$USE_BUILD_CACHE" != "false" ]] || return 1
+  [[ "$USE_BUILD_CACHE" != "false" && "${REQUEST_ACTION:-update}" == "update" ]] || return 1
   tag="$(git -C "$APP_DIR" tag --points-at "$TARGET_COMMIT" --list 'v*' | head -n 1)" || return 1
   [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
   manifest="$(mktemp)" || return 1
