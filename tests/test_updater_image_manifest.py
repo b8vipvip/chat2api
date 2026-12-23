@@ -47,3 +47,45 @@ def test_reject_invalid_image(field, value):
     data["images"]["chat2api"][field] = value
     with pytest.raises(ValueError):
         validate_manifest(data, COMMIT, TAG)
+
+
+@pytest.mark.parametrize("bad_field", [None, "Architecture", "RepoDigests", "revision", "source"])
+def test_pull_preflight(bad_field):
+    import json
+    from types import SimpleNamespace
+    from chat2api_image_manifest import pull_verified_images
+
+    calls = []
+    def run(args, **kwargs):
+        calls.append(args)
+        if args[1] == "pull":
+            return SimpleNamespace()
+        record = {"Os": "linux", "Architecture": "amd64",
+                  "RepoDigests": [args[-1]], "Id": "sha256:" + "d" * 64,
+                  "Config": {"Labels": {
+                      "org.opencontainers.image.revision": COMMIT,
+                      "org.opencontainers.image.source": "https://github.com/b8vipvip/chat2api"}}}
+        if bad_field in ("revision", "source"):
+            record["Config"]["Labels"]["org.opencontainers.image." + bad_field] = "wrong"
+        elif bad_field:
+            record[bad_field] = "arm64" if bad_field == "Architecture" else []
+        return SimpleNamespace(stdout=json.dumps([record]))
+
+    if bad_field:
+        with pytest.raises(ValueError):
+            pull_verified_images(manifest(), COMMIT, TAG, run=run)
+    else:
+        assert len(pull_verified_images(manifest(), COMMIT, TAG, run=run)) == 2
+        assert len(calls) == 4
+    assert all(args[1] in ("pull", "image") for args in calls)
+
+
+def test_pull_failure_stops_preflight():
+    import subprocess
+    from chat2api_image_manifest import pull_verified_images
+
+    def run(args, **kwargs):
+        raise subprocess.CalledProcessError(1, args)
+
+    with pytest.raises(subprocess.CalledProcessError):
+        pull_verified_images(manifest(), COMMIT, TAG, run=run)
