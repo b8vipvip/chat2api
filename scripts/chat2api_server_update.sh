@@ -476,6 +476,10 @@ snapshot_previous_images() {
       return 1
     }
   fi
+  docker tag "$PREVIOUS_API_IMAGE_ID" chat2api-rollback-api:previous || return 1
+  if [[ -n "$PREVIOUS_RENDERER_IMAGE_ID" ]]; then
+    docker tag "$PREVIOUS_RENDERER_IMAGE_ID" chat2api-rollback-renderer:previous || return 1
+  fi
   log "captured rollback image IDs before container replacement: api=$PREVIOUS_API_IMAGE_ID renderer=${PREVIOUS_RENDERER_IMAGE_ID:-none}"
 }
 
@@ -567,7 +571,7 @@ replace_chat2api_container() {
 
   log "$phase: creating $COMPOSE_SERVICE from the already-built image"
   if ! timeout --signal=TERM --kill-after=10s "$COMPOSE_UP_COMMAND_SECONDS"s \
-    docker compose up -d --no-deps --no-build "$COMPOSE_SERVICE"; then
+    docker compose up -d --no-deps --no-build --pull never "$COMPOSE_SERVICE"; then
     # A Compose CLI can time out after the engine has already started the new
     # container. Accept that case only if the actual HTTP service is healthy.
     log "$phase: docker compose up did not finish in time; checking service health before failing"
@@ -592,7 +596,7 @@ replace_chat2api_container() {
     fi
     log "$phase: starting isolated video-renderer from the already-built exact-SHA image"
     if ! timeout --signal=TERM --kill-after=10s "$COMPOSE_UP_COMMAND_SECONDS"s \
-      docker compose up -d --no-deps --no-build video-renderer; then
+      docker compose up -d --no-deps --no-build --pull never video-renderer; then
       log "$phase: video-renderer compose up failed or timed out"
       return 1
     fi
