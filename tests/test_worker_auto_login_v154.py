@@ -268,6 +268,7 @@ def test_worker_login_status_requires_fresh_ready_composer_evidence(tmp_path: Pa
     client, _app, registry, _linux = make_client(tmp_path)
     configured(client, "windows-1")
     registry.clients["windows-1"].metadata = {
+        "extension_version": CHROME_BRIDGE_BUNDLE_VERSION,
         "chatgpt_login_state": "ready",
         "chatgpt_login_composer_ready": True,
         "chatgpt_login_checked_at_ms": int(time.time() * 1000),
@@ -284,6 +285,7 @@ def test_worker_account_logout_is_worker_scoped_and_correlated(tmp_path: Path) -
     client, _app, registry, _linux = make_client(tmp_path)
     configured(client, "windows-1")
     registry.clients["windows-1"].metadata = {
+        "extension_version": CHROME_BRIDGE_BUNDLE_VERSION,
         "chatgpt_login_state": "ready",
         "chatgpt_login_composer_ready": True,
         "chatgpt_login_checked_at_ms": int(time.time() * 1000),
