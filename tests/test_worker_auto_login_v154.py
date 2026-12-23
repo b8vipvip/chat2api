@@ -94,7 +94,7 @@ def test_worker_login_refuses_stale_or_unknown_bridge_before_creating_attempt(tm
     assert client.get("/api/admin/worker-login/linux-1").json()["runtime"] == "idle"
 
 
-def test_worker_login_secure_dispatch_and_secret_isolation(tmp_path: Path) -> None
+def test_worker_login_secure_dispatch_and_secret_isolation(tmp_path: Path) -> None:
     client, _app, registry, _linux = make_client(tmp_path)
     configured(client, "windows-1")
     response = client.post("/api/admin/worker-login/windows-1/trigger")
