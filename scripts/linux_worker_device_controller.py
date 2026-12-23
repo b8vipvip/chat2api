@@ -68,6 +68,31 @@ def _server_from_websocket(websocket_url: str) -> str:
     return urlunsplit((scheme, parsed.netloc, "", "", "")).rstrip("/")
 
 
+def _websocket_failure_details(exc: Exception, websocket_url: str) -> dict[str, Any]:
+    """Return safe, actionable connection diagnostics without exposing URL secrets."""
+    parsed = urlsplit(str(websocket_url or ""))
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    reason = str(getattr(response, "reason_phrase", "") or "")[:120]
+    headers = getattr(response, "headers", {}) or {}
+    if hasattr(headers, "get"):
+        server = str(headers.get("Server") or "")[:80]
+        content_type = str(headers.get("Content-Type") or "")[:100]
+    else:
+        server = ""
+        content_type = ""
+    return {
+        "error_type": type(exc).__name__[:100],
+        "http_status": int(status) if isinstance(status, int) else None,
+        "http_reason": reason,
+        "server": server,
+        "content_type": content_type,
+        "host": str(parsed.hostname or "")[:255],
+        "port": parsed.port,
+        "path": str(parsed.path or "")[:160],
+    }
+
+
 def _slot_layout(slot: int) -> dict[str, Any]:
     slot = int(slot)
     if slot < 1 or slot > 32:
@@ -759,7 +784,10 @@ async def main() -> None:
                     command_tasks.add(task)
                     task.add_done_callback(command_tasks.discard)
         except Exception as exc:
-            print(f"device controller connection unavailable: {type(exc).__name__}", flush=True)
+            details = _websocket_failure_details(exc, str(config.get("websocket_url") or ""))
+            details["retry_delay_seconds"] = delay
+            print("[chat2api-device-controller] websocket_connect_failed " +
+                  json.dumps(details, ensure_ascii=False, sort_keys=True), flush=True)
             await asyncio.sleep(delay)
             delay = min(delay * 2, 60)
         finally:
