@@ -6,7 +6,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_dockerfile_keeps_dependency_layer_cacheable():
     source = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    assert source.startswith("# syntax=docker/dockerfile:1.7")
+    assert not source.startswith("# syntax=docker/dockerfile:")
+    assert "ARG CHAT2API_NODE_BASE_IMAGE=public.ecr.aws/docker/library/node:22-alpine" in source
+    assert "ARG CHAT2API_PYTHON_BASE_IMAGE=public.ecr.aws/docker/library/python:3.12-slim" in source
     assert "COPY requirements.txt ./" in source
     assert "COPY app ./app" in source
     assert source.index("COPY requirements.txt ./") < source.index("COPY app ./app")
@@ -52,5 +54,5 @@ def test_dockerignore_excludes_churn_but_allows_worker_bundle_payload():
 
 def test_video_renderer_base_image_is_overridable_without_changing_default():
     source = (ROOT / "Dockerfile.video-renderer").read_text(encoding="utf-8")
-    assert source.startswith("ARG VIDEO_RENDERER_BASE_IMAGE=ubuntu:24.04\nFROM ${VIDEO_RENDERER_BASE_IMAGE}\n")
+    assert source.startswith("ARG VIDEO_RENDERER_BASE_IMAGE=public.ecr.aws/docker/library/ubuntu:24.04\nFROM ${VIDEO_RENDERER_BASE_IMAGE}\n")
     assert "apt-get install -y --no-install-recommends" in source
