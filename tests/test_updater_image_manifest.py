@@ -89,3 +89,10 @@ def test_pull_failure_stops_preflight():
 
     with pytest.raises(subprocess.CalledProcessError):
         pull_verified_images(manifest(), COMMIT, TAG, run=run)
+
+
+def test_reject_renderer_digest_mismatch():
+    data = manifest()
+    data["images"]["video-renderer"]["reference"] = data["images"]["chat2api"]["reference"]
+    with pytest.raises(ValueError):
+        validate_manifest(data, COMMIT, TAG)
