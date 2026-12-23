@@ -35,6 +35,7 @@ PREVIOUS_API_IMAGE_ID=""
 PREVIOUS_API_IMAGE_REF=""
 PREVIOUS_RENDERER_IMAGE_ID=""
 PREVIOUS_RENDERER_IMAGE_REF=""
+PREVIOUS_IMAGES_SNAPSHOTTED="false"
 UPDATE_ERROR_DETAIL=""
 FAILED_CHECK=""
 CI_STATUS=""
@@ -460,6 +461,7 @@ snapshot_previous_images() {
   local api_id="" renderer_id=""
   api_id="$(service_container_ids | head -n 1)"
   if [[ -z "$api_id" ]]; then
+    PREVIOUS_IMAGES_SNAPSHOTTED="true"
     log "no previous API container exists (fresh installation); no rollback image is available"
     return 0
   fi
@@ -483,7 +485,8 @@ snapshot_previous_images() {
   if [[ -n "$PREVIOUS_RENDERER_IMAGE_ID" ]]; then
     docker tag "$PREVIOUS_RENDERER_IMAGE_ID" chat2api-rollback-renderer:previous || return 1
   fi
-  log "captured rollback image IDs before container replacement: api=$PREVIOUS_API_IMAGE_ID renderer=${PREVIOUS_RENDERER_IMAGE_ID:-none}"
+  PREVIOUS_IMAGES_SNAPSHOTTED="true"
+  log "captured rollback image IDs before image build/replacement: api=$PREVIOUS_API_IMAGE_ID renderer=${PREVIOUS_RENDERER_IMAGE_ID:-none}"
 }
 
 restore_previous_image_tags() {
@@ -550,7 +553,9 @@ replace_chat2api_container() {
     # anything. Rollback must never need to contact Docker Hub or rebuild.
     # Do not mark deployment as started until this preflight succeeds: a
     # snapshot failure leaves the currently running containers untouched.
-    snapshot_previous_images || return 1
+    if [[ "$PREVIOUS_IMAGES_SNAPSHOTTED" != "true" ]]; then
+      snapshot_previous_images || return 1
+    fi
     DEPLOYMENT_STARTED="true"
   fi
 
@@ -1325,6 +1330,15 @@ then
   exit 9
 fi
 write_status "running" "strategy" "50" "智能判断：需要经验证的 Docker 镜像，按原正式构建路径执行"
+
+# Pin current production image IDs before BuildKit can replace their Compose tags.
+# This preserves an immutable rollback target even if the build garbage-collects old IDs.
+if ! snapshot_previous_images; then
+  UPDATE_ERROR_DETAIL="无法在构建前固定当前生产镜像，已停止更新且未触碰运行中的容器"
+  FAILED_CHECK="previous_image_snapshot"
+  exit 8
+fi
+
 if [[ "$USE_BUILD_CACHE" == "false" ]]; then
   write_status "running" "build" "55" "正在校验 Compose 并无缓存构建新 Docker 镜像"
 else

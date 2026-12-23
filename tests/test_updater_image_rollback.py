@@ -56,6 +56,23 @@ class UpdaterImageRollbackTests(unittest.TestCase):
         self.assertIn('"digest": "${API_DIGEST}"', workflow)
         self.assertIn('"digest": "${RENDERER_DIGEST}"', workflow)
 
+    def test_rollback_image_ids_are_pinned_before_build_can_replace_compose_tags(self):
+        script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
+        deployment = script.split('write_status "running" "strategy"', 1)[1]
+        self.assertLess(deployment.index("snapshot_previous_images"), deployment.index("build_new_image"))
+        replace = script.split("replace_chat2api_container() {", 1)[1].split("\\nrollback() {", 1)[0]
+        self.assertIn('PREVIOUS_IMAGES_SNAPSHOTTED="true"', script)
+        self.assertIn('if [[ "$PREVIOUS_IMAGES_SNAPSHOTTED" != "true" ]]; then', replace)
+
+    def test_snapshot_failure_aborts_before_build_and_container_mutation(self):
+        script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
+        deployment = script.split('write_status "running" "strategy"', 1)[1]
+        snapshot = deployment.index("if ! snapshot_previous_images; then")
+        build = deployment.index("build_new_image")
+        self.assertLess(snapshot, build)
+        self.assertIn('FAILED_CHECK="previous_image_snapshot"', deployment)
+        self.assertLess(deployment.index('exit 8'), build)
+
 
 if __name__ == "__main__":
     unittest.main()
