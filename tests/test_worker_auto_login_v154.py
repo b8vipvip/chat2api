@@ -17,8 +17,8 @@ from app.worker_auto_login_v153_patch import install_worker_auto_login_v153_patc
 class FakeRegistry:
     def __init__(self) -> None:
         self.clients = {
-            "windows-1": SimpleNamespace(connection_enabled=True, metadata={"extension_version": CHROME_BRIDGE_BUNDLE_VERSION}),
-            "linux-bridge-1": SimpleNamespace(connection_enabled=True, metadata={"linux_worker_id": "linux-1", "extension_version": CHROME_BRIDGE_BUNDLE_VERSION}),
+            "windows-1": SimpleNamespace(connection_enabled=True, version=CHROME_BRIDGE_BUNDLE_VERSION, metadata={"extension_version": CHROME_BRIDGE_BUNDLE_VERSION}),
+            "linux-bridge-1": SimpleNamespace(connection_enabled=True, version=CHROME_BRIDGE_BUNDLE_VERSION, metadata={"linux_worker_id": "linux-1", "extension_version": CHROME_BRIDGE_BUNDLE_VERSION}),
         }
         self.sockets = {
             name: SimpleNamespace(url=SimpleNamespace(scheme="wss"), client=SimpleNamespace(host="203.0.113.2"))
@@ -74,6 +74,22 @@ def configured(client: TestClient, worker_id: str, *, totp: bool = True) -> None
         payload["totp_secret"] = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
     response = client.put(f"/api/admin/worker-login/{worker_id}", json=payload)
     assert response.status_code == 200, response.text
+
+
+def test_worker_login_uses_persisted_registry_version_when_metadata_is_not_hydrated(tmp_path: Path) -> None:
+    client, _app, registry, _linux = make_client(tmp_path)
+    configured(client, "windows-1")
+    registry.clients["windows-1"].metadata = {}
+    registry.clients["windows-1"].version = CHROME_BRIDGE_BUNDLE_VERSION
+
+    state = client.get("/api/admin/worker-login/windows-1").json()
+    assert state["current_bridge_version"] == CHROME_BRIDGE_BUNDLE_VERSION
+    assert state["bridge_compatible"] is True
+    assert state["bridge_update_required"] is False
+
+    response = client.post("/api/admin/worker-login/windows-1/trigger")
+    assert response.status_code == 200, response.text
+    assert registry.sent[-1][1]["type"] == "worker.login.start.v154"
 
 
 def test_worker_login_refuses_stale_or_unknown_bridge_before_creating_attempt(tmp_path: Path) -> None:
