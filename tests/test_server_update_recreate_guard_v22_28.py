@@ -19,7 +19,7 @@ def test_updater_bypasses_unbounded_compose_recreate_path():
         "graceful stop timed out/failed",
         "docker kill $ids",
         "docker rm -f $ids",
-        'docker compose up -d --no-deps --no-build "$COMPOSE_SERVICE"',
+        'docker compose up -d --no-deps --no-build --pull never "$COMPOSE_SERVICE"',
         "COMPOSE_UP_COMMAND_SECONDS",
         "service is healthy despite Compose CLI timeout",
         'replace_chat2api_container "rollback"',
