@@ -384,9 +384,12 @@ try_release_images() {
   fi
   rm -f "$manifest"
   config="$(docker compose config --format json)" || return 1
-  # Preserve local Compose customizations: only use published images for the
-  # unmodified upstream build definitions and the standard two-service project.
-  git -C "$APP_DIR" diff --quiet "$TARGET_COMMIT" -- docker-compose.yml Dockerfile Dockerfile.video-renderer || return 1
+  # The published images are bound to the exact target Git SHA and verified by
+  # digest + OCI revision/source labels. Local Compose overrides may customize
+  # ports, volumes, environment, resource limits, and restart policy; preserve
+  # those settings while reusing the already-built release images. Only Dockerfile
+  # changes invalidate this image proof and force the local build fallback.
+  git -C "$APP_DIR" diff --quiet "$TARGET_COMMIT" -- Dockerfile Dockerfile.video-renderer || return 1
   python3 - "$verified" "$config" <<'PY'
 import json, subprocess, sys
 verified, config = map(json.loads, sys.argv[1:])
