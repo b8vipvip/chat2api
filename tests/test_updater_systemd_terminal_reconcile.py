@@ -148,3 +148,10 @@ def test_reconcile_refuses_symlinked_compose_destination(tmp_path):
     result = run_reconcile(tmp_path, "timeout")
     assert result.returncode == 1
     assert outside.read_text(encoding="utf-8") == "keep"
+
+
+
+def test_legacy_bootstrap_is_installed_outside_git_worktree():
+    docs = (ROOT / "docs" / "SERVER_WEB_UPDATE.md").read_text(encoding="utf-8")
+    assert "/usr/local/sbin/chat2api-server-update-bootstrap" in docs
+    assert "install -m 0755 \"$tmp\" /opt/chat2api/scripts/chat2api_server_update_bootstrap.sh" not in docs
