@@ -34,8 +34,8 @@ class UpdaterImageRollbackTests(unittest.TestCase):
 
     def test_missing_previous_image_is_recovered_from_exact_old_release_before_snapshot(self):
         script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
-        snapshot = script.split("snapshot_previous_images() {", 1)[1].split("\\nrestore_previous_image_tags()", 1)[0]
-        recovery = script.split("ensure_previous_image_available() {", 1)[1].split("\\nsnapshot_previous_images()", 1)[0]
+        snapshot = script.split("snapshot_previous_images() {", 1)[1].split("\nrestore_previous_image_tags()", 1)[0]
+        recovery = script.split("ensure_previous_image_available() {", 1)[1].split("\nsnapshot_previous_images()", 1)[0]
         self.assertIn('PREVIOUS_RUNTIME_VERSION="$(python3', script)
         self.assertIn('git -C "$APP_DIR" rev-parse HEAD', script)
         self.assertIn('service_container_ids video-renderer', snapshot)
