@@ -172,14 +172,14 @@ GET /version
   "contract_version": 1,
   "server": {
     "package_version": "0.7.4",
-    "runtime_version": "0.22.383",
-    "expected_runtime_version": "0.22.383",
+    "runtime_version": "0.22.412",
+    "expected_runtime_version": "0.22.412",
     "entrypoint": "app.entry:app",
     "runtime_aligned": true
   },
   "chrome_bridge": {
-    "version": "0.22.383",
-    "bundle_version": "0.22.383",
+    "version": "0.22.412",
+    "bundle_version": "0.22.412",
     "multimodal_revision": 85
   },
   "protocols": {
