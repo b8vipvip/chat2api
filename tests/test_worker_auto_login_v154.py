@@ -161,7 +161,8 @@ def test_manual_required_handoff_survives_server_restart_and_blocks_auto_retry(t
     }))
     assert new_registry.sent == []
     state = restarted.get("/api/admin/worker-login/windows-1").json()
-    assert state["runtime"] == "idle"
+    assert state["runtime"] == "manual_required"
+    assert state["progress"].startswith("上次自动登录已安全交由人工验证")
     assert state["recent_failures"] == 0
 
     # Explicit administrator retry clears the durable hand-off and dispatches.
@@ -178,6 +179,9 @@ def test_worker_login_secure_dispatch_and_secret_isolation(tmp_path: Path) -> No
     response = client.post("/api/admin/worker-login/windows-1/trigger")
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "automating"
+    assert response.json()["transport_secure"] is True
+    assert response.json()["transport_scheme"] == "wss"
+    assert response.json()["command_type"] == "worker.login.start.v154"
     target, message = registry.sent[-1]
     assert target == "windows-1"
     assert message["type"] == "worker.login.start.v154"

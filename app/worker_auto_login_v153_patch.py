@@ -10,6 +10,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -33,6 +34,7 @@ RECOVERY_TIMEOUT_SECONDS = 180
 OBSERVATION_MAX_AGE_MS = 45000
 MAX_RECOVERY_FAILURES = 3
 FAILURE_WINDOW_SECONDS = 1800
+logger = logging.getLogger(__name__)
 
 
 def normalize_totp(value: str) -> str:
@@ -275,7 +277,22 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
                 attempt["progress"] = "Worker 登录任务超过 180 秒没有完成，服务端已终止本次任务；请检查 Worker 扩展状态后重新触发"
                 attempt["finished_at"] = int(time.time())
                 record_failure(worker_id)
-        return attempt or {}
+        if attempt:
+            return attempt
+        # Runtime attempts are intentionally in-memory, but a manual hand-off
+        # is durable in the encrypted vault. Reconstruct its public state after
+        # process restart so the UI never reports a misleading idle state.
+        profile = vault.get(worker_id)
+        if profile and profile.get("manual_required_at"):
+            return {
+                "status": "manual_required",
+                "at": int(profile.get("manual_required_at") or 0),
+                "finished_at": int(profile.get("manual_required_at") or 0),
+                "id": str(profile.get("manual_required_attempt_id") or ""),
+                "progress": "上次自动登录已安全交由人工验证；完成登录后会自动清除，或点击「登录账户」显式重试",
+                "durable": True,
+            }
+        return {}
 
     def view(worker_id: str) -> dict[str, Any]:
         attempt = runtime(worker_id)
@@ -348,6 +365,9 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
             # previously authenticated extension socket. The TOTP seed never
             # leaves the encrypted server-side vault; fresh codes are requested
             # by the bound Worker for the exact in-flight attempt.
+            socket = registry.sockets.get(client_id)
+            transport_scheme = str(getattr(getattr(socket, "url", None), "scheme", "") or "").lower()
+            transport_peer = str(getattr(getattr(socket, "client", None), "host", "") or "")
             automated = secure_extension_socket(client_id)
             command = {
                 "type": "worker.login.start.v154" if automated else "worker.login.open.v153",
@@ -361,13 +381,29 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
                     "started_at_ms": attempts[worker_id]["started_at_ms"],
                 })
             attempts[worker_id]["status"] = "automating" if automated else "opening"
+            logger.info(
+                "Worker login dispatch worker_id=%s client_id=%s attempt_id=%s command=%s "
+                "transport_scheme=%s transport_peer=%s forced=%s",
+                worker_id, client_id, attempt_id, command["type"],
+                transport_scheme or "unknown", transport_peer or "unknown", forced,
+            )
             try:
                 await registry.send(client_id, command)
             except Exception:
                 attempts[worker_id]["status"] = "offline"
+                logger.exception(
+                    "Worker login dispatch failed worker_id=%s client_id=%s attempt_id=%s",
+                    worker_id, client_id, attempt_id,
+                )
                 raise HTTPException(503, "登录恢复指令发送失败，请检查 Worker 连接") from None
+            logger.info(
+                "Worker login command queued worker_id=%s client_id=%s attempt_id=%s command=%s",
+                worker_id, client_id, attempt_id, command["type"],
+            )
             return {"queued": True, "status": "automating" if automated else "opening",
-                    "attempt_id": attempt_id, "transport_secure": automated}
+                    "attempt_id": attempt_id, "transport_secure": automated,
+                    "transport_scheme": transport_scheme or "unknown",
+                    "command_type": command["type"]}
 
     @app.get("/api/admin/worker-login")
     async def list_worker_logins(request: Request) -> dict[str, Any]:
@@ -558,6 +594,11 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
             "opening", "automating", "waiting_otp", "manual_required", "failed",
             "logging_out", "logged_out", "logout_failed",
         }:
+            logger.info(
+                "Worker login acknowledgment worker_id=%s client_id=%s attempt_id=%s state=%s progress=%s",
+                worker_id, client_id, ack_id, ack_state,
+                str(metadata.get("worker_login_progress") or "")[:120],
+            )
             if attempt.get("status") in {"opening", "starting", "automating", "waiting_otp", "manual_required", "logging_out"}:
                 attempt["status"] = ack_state
                 if ack_state in {"failed", "logout_failed"}:

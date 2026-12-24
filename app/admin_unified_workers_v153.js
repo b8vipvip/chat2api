@@ -177,8 +177,13 @@
           byId("v153-clear-totp").checked = false;
           output.textContent = "配置已保存，正在启动 Worker 自动登录…";
           const data = await api("/api/admin/worker-login/" + encodeURIComponent(workerId) + "/trigger", {method:"POST"});
-          output.textContent = data.queued ? "已启动登录流程，正在等待 Worker 完成验证…" :
-            (data.reason === "in_progress" ? "该 Worker 已有登录任务进行中。" : "登录未能启动：" + (data.reason || data.status || "请检查 Worker 状态"));
+          output.textContent = data.queued ?
+            (data.transport_secure === true ?
+              "已通过 " + (data.transport_scheme || "安全") + " 安全连接发送自动登录指令，正在等待 Worker 回执…" :
+              "自动填写未启用（连接协议：" + (data.transport_scheme || "未知") + "），已打开人工登录窗口；为保护账户凭据，未发送密码。") :
+            (data.reason === "in_progress" ? "该 Worker 已有登录任务进行中。" :
+              data.reason === "manual_required" ? "当前处于人工验证接管状态；请完成浏览器验证，或再次点击「登录账户」显式重试。" :
+              "登录未能启动：" + (data.reason || data.status || "请检查 Worker 状态"));
         }
         await loadProfile();
       } catch (err) { output.textContent = err.message; }
