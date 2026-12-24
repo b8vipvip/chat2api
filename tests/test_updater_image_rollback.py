@@ -27,12 +27,13 @@ class UpdaterImageRollbackTests(unittest.TestCase):
         self.assertIn('docker tag "$api_backup_ref" "$PREVIOUS_API_IMAGE_REF"', restore)
         self.assertIn('docker tag "$renderer_backup_ref" "$PREVIOUS_RENDERER_IMAGE_REF"', restore)
         self.assertIn('if [[ "$retained_id" != "$PREVIOUS_API_ROLLBACK_IMAGE_ID" ]]; then', restore)
+        self.assertIn('[[ "$PREVIOUS_API_ROLLBACK_IMAGE_ID" == sha256:*', restore)
         self.assertIn('if [[ "$retained_id" != "$PREVIOUS_RENDERER_ROLLBACK_IMAGE_ID" ]]; then', restore)
         self.assertNotIn('docker tag "$PREVIOUS_API_IMAGE_ID" "$PREVIOUS_API_IMAGE_REF"', restore)
         self.assertNotIn("docker compose build", restore)
         self.assertNotIn("docker compose pull", restore)
 
-    def test_missing_previous_image_is_recovered_from_exact_old_release_before_snapshot(self):
+    def test_missing_previous_image_is_reconstructed_from_old_container_before_snapshot(self):
         script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
         snapshot = script.split("snapshot_previous_images() {", 1)[1].split("\nrestore_previous_image_tags()", 1)[0]
         recovery = script.split("ensure_previous_image_available() {", 1)[1].split("\nsnapshot_previous_images()", 1)[0]
@@ -44,6 +45,9 @@ class UpdaterImageRollbackTests(unittest.TestCase):
         self.assertIn('chat2api_previous_image.py', recovery)
         self.assertIn('--release-version "$PREVIOUS_RUNTIME_VERSION"', recovery)
         self.assertIn('--from-commit "$FROM_COMMIT"', recovery)
+        self.assertIn('git -C "$APP_DIR" show', (ROOT / "scripts/chat2api_previous_image.py").read_text())
+        self.assertIn('docker export --output', (ROOT / "scripts/chat2api_previous_image.py").read_text())
+        self.assertIn('docker import', (ROOT / "scripts/chat2api_previous_image.py").read_text())
         self.assertIn('--container-id "$container_id"', recovery)
         self.assertIn('--backup-ref "$backup_ref"', recovery)
         self.assertIn('--repo-dir "$APP_DIR"', recovery)
@@ -52,12 +56,12 @@ class UpdaterImageRollbackTests(unittest.TestCase):
         self.assertIn('PREVIOUS_API_ROLLBACK_IMAGE_ID', snapshot)
         self.assertIn('PREVIOUS_RENDERER_ROLLBACK_IMAGE_ID', snapshot)
 
-    def test_missing_image_recovery_is_documented_as_exact_digest_then_rootfs_export(self):
+    def test_missing_image_recovery_is_documented_as_offline_rootfs_export(self):
         docs = (ROOT / "docs" / "SERVER_WEB_UPDATE.md").read_text()
-        self.assertIn("images.json", docs)
-        self.assertIn("OCI config blob", docs)
+        self.assertIn("Dockerfile.video-renderer", docs)
         self.assertIn("导出仍在运行的容器 rootfs", docs)
         self.assertIn("导出不包含挂载卷", docs)
+        self.assertIn("不再依赖 Docker Hub 或 GHCR", docs)
         self.assertIn("不构建、不停止或替换生产容器", docs)
 
     def test_snapshot_is_only_taken_for_forward_deployment(self):
