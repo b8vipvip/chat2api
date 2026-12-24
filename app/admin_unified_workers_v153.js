@@ -728,6 +728,19 @@
   function render(){
     const snap=globalThis.__chat2apiWindowsSnapshotV156;
     if(snap?.data)data=snap.data;
+    // Never paint a partial/stale cross-source snapshot. The device grouping
+    // depends on both canonical Linux inventory and the live extension list.
+    if(!extensionsLoaded||!linuxLoaded){
+      const deviceBody=el("unifiedDeviceRowsV160");
+      if(deviceBody)deviceBody.innerHTML='<tr><td colspan="7" class="v153-muted">正在同步设备与 Worker 状态…</td></tr>';
+      const deviceSummary=el("unifiedDeviceSummaryV160");
+      if(deviceSummary)deviceSummary.textContent="正在获取设备状态…";
+      const workerBody=el("unifiedWorkerRowsV160");
+      if(workerBody)workerBody.innerHTML='<tr><td colspan="10" class="v153-muted">正在同步 Worker 状态…</td></tr>';
+      const workerSummary=el("unifiedWorkerSummaryV160");
+      if(workerSummary)workerSummary.textContent="正在获取 Worker 状态…";
+      return;
+    }
     const groups=aggregate(getLinux(),data);
     displayedGroups=new Map(groups.map(group=>[group.key,group]));
     const body=el("unifiedDeviceRowsV160");
@@ -742,9 +755,13 @@
   async function refresh(){
     if(refreshing)return refreshing;
     const task=(async()=>{
+      const linuxAuthority=globalThis.__CHAT2API_LINUX_DEVICE_AUTHORITY_V124__;
+      if(typeof linuxAuthority?.refresh!=="function"){
+        throw new Error("Linux Worker 数据源尚未就绪，拒绝使用旧快照渲染设备列表");
+      }
       await Promise.all([
         Promise.resolve(globalThis.chat2apiReloadCanonicalWorkerListV59?.()),
-        Promise.resolve().then(()=>el("refreshLinuxDevicesV124")?.click()),
+        linuxAuthority.refresh(true),
       ]);
       render();
     })();
