@@ -501,7 +501,7 @@ snapshot_previous_images() {
   fi
   PREVIOUS_API_IMAGE_ID="$(docker inspect --format '{{.Image}}' "$api_id")"
   PREVIOUS_API_IMAGE_REF="$(docker inspect --format '{{.Config.Image}}' "$api_id")"
-  [[ "$PREVIOUS_API_ROLLBACK_IMAGE_ID" == sha256:* && -n "$PREVIOUS_API_IMAGE_REF" ]] || {
+  [[ "$PREVIOUS_API_IMAGE_ID" == sha256:* && -n "$PREVIOUS_API_IMAGE_REF" ]] || {
     log "previous API image snapshot is incomplete"
     return 1
   }
