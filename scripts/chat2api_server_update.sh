@@ -34,8 +34,10 @@ ROLLBACK_SUCCEEDED="false"
 ROLLBACK_RESULT="not_required"
 PREVIOUS_API_IMAGE_ID=""
 PREVIOUS_API_IMAGE_REF=""
+PREVIOUS_API_ROLLBACK_IMAGE_ID=""
 PREVIOUS_RENDERER_IMAGE_ID=""
 PREVIOUS_RENDERER_IMAGE_REF=""
+PREVIOUS_RENDERER_ROLLBACK_IMAGE_ID=""
 PREVIOUS_IMAGES_SNAPSHOTTED="false"
 UPDATE_ERROR_DETAIL=""
 FAILED_CHECK=""
@@ -460,27 +462,33 @@ service_container_ids() {
 }
 
 ensure_previous_image_available() {
-  local image_id="$1" service="$2"
-  if docker image inspect "$image_id" >/dev/null 2>&1; then
-    return 0
-  fi
-  [[ -n "$PREVIOUS_RUNTIME_VERSION" ]] || {
+  local image_id="$1" service="$2" container_id="$3" backup_ref="$4"
+  local result="" backup_id="" tagged_id=""
+  if [[ -z "$PREVIOUS_RUNTIME_VERSION" ]]; then
     log "previous $service image is missing and the old runtime release version cannot be determined"
     return 1
-  }
-  log "previous $service image ID is missing locally; attempting exact-digest recovery from v$PREVIOUS_RUNTIME_VERSION"
-  if ! python3 "$APP_DIR/scripts/chat2api_previous_image.py" \
+  fi
+  log "pinning previous $service image; if its image object is missing, recover from exact release digest or live rootfs"
+  if ! result="$(python3 "$APP_DIR/scripts/chat2api_previous_image.py" \
     --image-id "$image_id" --service "$service" \
     --release-version "$PREVIOUS_RUNTIME_VERSION" --from-commit "$FROM_COMMIT" \
-    --pull-timeout 240; then
-    log "exact previous-release image recovery failed for $service; refusing build and container mutation"
+    --container-id "$container_id" --backup-ref "$backup_ref" \
+    --data-dir "$DATA_DIR" --pull-timeout 240 --export-timeout 180)"; then
+    log "previous $service image could not be pinned or reconstructed; refusing build and container mutation"
     return 1
   fi
-  docker image inspect "$image_id" >/dev/null 2>&1 || {
-    log "previous $service image is still unavailable after exact-digest recovery"
+  backup_id="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("backup_image_id", ""))' <<< "$result")" || return 1
+  [[ "$backup_id" == sha256:* ]] || {
+    log "previous $service rollback image ID is invalid"
     return 1
   }
-  log "restored exact previous $service image ID from its immutable release digest"
+  tagged_id="$(docker image inspect --format '{{.Id}}' "$backup_ref")" || return 1
+  [[ "$tagged_id" == "$backup_id" ]] || {
+    log "previous $service rollback tag does not match the verified backup image ID"
+    return 1
+  }
+  log "pinned previous $service rollback image source=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("source", "unknown"))' <<< "$result")"
+  printf '%s' "$backup_id"
 }
 
 snapshot_previous_images() {
@@ -493,7 +501,7 @@ snapshot_previous_images() {
   fi
   PREVIOUS_API_IMAGE_ID="$(docker inspect --format '{{.Image}}' "$api_id")"
   PREVIOUS_API_IMAGE_REF="$(docker inspect --format '{{.Config.Image}}' "$api_id")"
-  [[ "$PREVIOUS_API_IMAGE_ID" == sha256:* && -n "$PREVIOUS_API_IMAGE_REF" ]] || {
+  [[ "$PREVIOUS_API_ROLLBACK_IMAGE_ID" == sha256:* && -n "$PREVIOUS_API_IMAGE_REF" ]] || {
     log "previous API image snapshot is incomplete"
     return 1
   }
@@ -507,14 +515,12 @@ snapshot_previous_images() {
       return 1
     }
   fi
-  ensure_previous_image_available "$PREVIOUS_API_IMAGE_ID" chat2api || return 1
-  docker tag "$PREVIOUS_API_IMAGE_ID" chat2api-rollback-api:previous || return 1
+  PREVIOUS_API_ROLLBACK_IMAGE_ID="$(ensure_previous_image_available "$PREVIOUS_API_IMAGE_ID" chat2api "$api_id" chat2api-rollback-api:previous)" || return 1
   if [[ -n "$PREVIOUS_RENDERER_IMAGE_ID" ]]; then
-    ensure_previous_image_available "$PREVIOUS_RENDERER_IMAGE_ID" video-renderer || return 1
-    docker tag "$PREVIOUS_RENDERER_IMAGE_ID" chat2api-rollback-renderer:previous || return 1
+    PREVIOUS_RENDERER_ROLLBACK_IMAGE_ID="$(ensure_previous_image_available "$PREVIOUS_RENDERER_IMAGE_ID" video-renderer "$renderer_id" chat2api-rollback-renderer:previous)" || return 1
   fi
   PREVIOUS_IMAGES_SNAPSHOTTED="true"
-  log "captured rollback image IDs before image build/replacement: api=$PREVIOUS_API_IMAGE_ID renderer=${PREVIOUS_RENDERER_IMAGE_ID:-none}"
+  log "captured rollback images before image build/replacement: api=$PREVIOUS_API_IMAGE_ID backup=$PREVIOUS_API_ROLLBACK_IMAGE_ID renderer=${PREVIOUS_RENDERER_IMAGE_ID:-none} renderer_backup=${PREVIOUS_RENDERER_ROLLBACK_IMAGE_ID:-none}"
 }
 
 restore_previous_image_tags() {
@@ -535,13 +541,13 @@ restore_previous_image_tags() {
     return 1
   fi
   retained_id="$(docker image inspect --format '{{.Id}}' "$api_backup_ref")" || return 1
-  if [[ "$retained_id" != "$PREVIOUS_API_IMAGE_ID" ]]; then
-    log "retained API rollback tag ID mismatch: expected=$PREVIOUS_API_IMAGE_ID actual=$retained_id"
+  if [[ "$retained_id" != "$PREVIOUS_API_ROLLBACK_IMAGE_ID" ]]; then
+    log "retained API rollback tag ID mismatch: expected=$PREVIOUS_API_ROLLBACK_IMAGE_ID actual=$retained_id"
     return 1
   fi
   docker tag "$api_backup_ref" "$PREVIOUS_API_IMAGE_REF" || return 1
   retained_id="$(docker image inspect --format '{{.Id}}' "$PREVIOUS_API_IMAGE_REF")" || return 1
-  [[ "$retained_id" == "$PREVIOUS_API_IMAGE_ID" ]] || {
+  [[ "$retained_id" == "$PREVIOUS_API_ROLLBACK_IMAGE_ID" ]] || {
     log "restored API image reference does not match the captured image ID"
     return 1
   }
@@ -552,13 +558,13 @@ restore_previous_image_tags() {
       return 1
     fi
     retained_id="$(docker image inspect --format '{{.Id}}' "$renderer_backup_ref")" || return 1
-    if [[ "$retained_id" != "$PREVIOUS_RENDERER_IMAGE_ID" ]]; then
-      log "retained video-renderer rollback tag ID mismatch: expected=$PREVIOUS_RENDERER_IMAGE_ID actual=$retained_id"
+    if [[ "$retained_id" != "$PREVIOUS_RENDERER_ROLLBACK_IMAGE_ID" ]]; then
+      log "retained video-renderer rollback tag ID mismatch: expected=$PREVIOUS_RENDERER_ROLLBACK_IMAGE_ID actual=$retained_id"
       return 1
     fi
     docker tag "$renderer_backup_ref" "$PREVIOUS_RENDERER_IMAGE_REF" || return 1
     retained_id="$(docker image inspect --format '{{.Id}}' "$PREVIOUS_RENDERER_IMAGE_REF")" || return 1
-    [[ "$retained_id" == "$PREVIOUS_RENDERER_IMAGE_ID" ]] || {
+    [[ "$retained_id" == "$PREVIOUS_RENDERER_ROLLBACK_IMAGE_ID" ]] || {
       log "restored video-renderer image reference does not match the captured image ID"
       return 1
     }
