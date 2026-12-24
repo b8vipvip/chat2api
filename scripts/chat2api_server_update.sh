@@ -468,7 +468,7 @@ ensure_previous_image_available() {
     log "previous $service image is missing and the old runtime release version cannot be determined"
     return 1
   fi
-  log "pinning previous $service image; if its image object is missing, recover from exact release digest or live rootfs"
+  log "pinning previous $service image; if its image object is missing, reconstruct from the live container rootfs"
   if ! result="$(python3 "$APP_DIR/scripts/chat2api_previous_image.py" \
     --image-id "$image_id" --service "$service" \
     --release-version "$PREVIOUS_RUNTIME_VERSION" --from-commit "$FROM_COMMIT" \
@@ -529,7 +529,7 @@ restore_previous_image_tags() {
   local retained_id=""
 
   [[ "$PREVIOUS_API_ROLLBACK_IMAGE_ID" == sha256:* && -n "$PREVIOUS_API_IMAGE_REF" ]] || {
-    log "previous API image snapshot is incomplete; refusing registry/build rollback"
+    log "previous API rollback image snapshot is incomplete; refusing unsafe rollback"
     return 1
   }
 
