@@ -164,8 +164,43 @@ def test_remote_plaintext_socket_gets_manual_fallback_without_credentials(tmp_pa
     asyncio.run(registry.touch("windows-1", {
         "worker_login_attempt_id": message["attempt_id"],
         "worker_login_recovery_state": "manual_required",
+        "worker_login_progress": "检测到额外验证，请人工完成",
     }))
-    assert client.get("/api/admin/worker-login/windows-1").json()["runtime"] == "manual_required"
+    state = client.get("/api/admin/worker-login/windows-1").json()
+    assert state["runtime"] == "manual_required"
+    assert state["progress"] == "检测到额外验证，请人工完成"
+    assert state["recent_failures"] == 0
+
+    # A terminal human hand-off must never be reclassified as a timeout,
+    # and passive login probes must not launch another unattended attempt.
+    import app.worker_auto_login_v153_patch as login_patch
+    original = login_patch.time.monotonic
+    monkeypatch_value = original() + 181
+    login_patch.time.monotonic = lambda: monkeypatch_value
+    try:
+        later = client.get("/api/admin/worker-login/windows-1").json()
+        assert later["runtime"] == "manual_required"
+        assert later["recent_failures"] == 0
+        checked = int(time.time() * 1000)
+        asyncio.run(registry.touch("windows-1", {
+            "chatgpt_login_state": "login_required",
+            "chatgpt_login_confidence": "high",
+            "chatgpt_login_checked_at_ms": checked,
+        }))
+        asyncio.run(registry.touch("windows-1", {
+            "chatgpt_login_state": "login_required",
+            "chatgpt_login_confidence": "high",
+            "chatgpt_login_checked_at_ms": checked + 1,
+        }))
+        assert len(registry.sent) == 1
+    finally:
+        login_patch.time.monotonic = original
+
+    # An explicit administrator retry remains possible after the hand-off.
+    retry = client.post("/api/admin/worker-login/windows-1/trigger")
+    assert retry.status_code == 200
+    assert retry.json()["queued"] is True
+    assert len(registry.sent) == 2
 
 
 def test_linux_binding_is_authoritative_before_sending_secrets(tmp_path: Path) -> None:
