@@ -125,10 +125,31 @@ def test_manual_required_handoff_survives_server_restart_and_blocks_auto_retry(t
     assert profile["manual_required_at"] > 0
     assert profile["manual_required_attempt_id"] == attempt_id
 
-    # A new app instance has an empty in-memory attempts map but reuses the
-    # encrypted vault. Passive login probes must preserve the human hand-off.
-    restarted, _new_app, new_registry, _new_linux = make_client(tmp_path)
+    # Simulate an upgrade from the previous release: the encrypted profile
+    # predates the durable marker, but persisted Registry metadata remembers
+    # that this Worker was handed to a human.
+    profile.pop("manual_required_at", None)
+    profile.pop("manual_required_attempt_id", None)
+    app.state.worker_login_vault.put("windows-1", profile)
     checked = int(time.time() * 1000)
+    new_registry = FakeRegistry()
+    new_registry.clients["windows-1"].metadata.update({
+        "worker_login_attempt_id": attempt_id,
+        "worker_login_recovery_state": "manual_required",
+        "chatgpt_login_state": "login_required",
+        "chatgpt_login_confidence": "high",
+        "chatgpt_login_checked_at_ms": checked,
+    })
+    new_app = FastAPI()
+    new_app.state.settings = SimpleNamespace(data_dir=tmp_path)
+    new_app.state.registry = new_registry
+    new_app.state.linux_workers = FakeLinuxWorkers()
+    new_app.state.admin_sessions = SimpleNamespace(authenticate=lambda token: token == "test-admin")
+    install_worker_auto_login_v153_patch(new_app)
+    restarted = TestClient(new_app)
+    restarted.cookies.set(SESSION_COOKIE, "test-admin")
+    migrated = new_app.state.worker_login_vault.get("windows-1")
+    assert migrated["manual_required_at"] > 0
     login_required = {
         "chatgpt_login_state": "login_required",
         "chatgpt_login_confidence": "high",
