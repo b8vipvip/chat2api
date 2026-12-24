@@ -480,29 +480,29 @@ ensure_previous_image_available() {
   local image_id="$1" service="$2" container_id="$3" backup_ref="$4"
   local result="" backup_id="" tagged_id=""
   if [[ -z "$PREVIOUS_RUNTIME_VERSION" ]]; then
-    log "previous $service image is missing and the old runtime release version cannot be determined"
+    log "previous $service image is missing and the old runtime release version cannot be determined" >&2
     return 1
   fi
-  log "pinning previous $service image; if its image object is missing, reconstruct from the live container rootfs"
+  log "pinning previous $service image; if its image object is missing, reconstruct from the live container rootfs" >&2
   if ! result="$(python3 "$APP_DIR/scripts/chat2api_previous_image.py" \
     --image-id "$image_id" --service "$service" \
     --release-version "$PREVIOUS_RUNTIME_VERSION" --from-commit "$FROM_COMMIT" \
     --container-id "$container_id" --backup-ref "$backup_ref" \
     --repo-dir "$APP_DIR" --data-dir "$DATA_DIR" --export-timeout 180)"; then
-    log "previous $service image could not be pinned or reconstructed; refusing build and container mutation"
+    log "previous $service image could not be pinned or reconstructed; refusing build and container mutation" >&2
     return 1
   fi
   backup_id="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("backup_image_id", ""))' <<< "$result")" || return 1
   [[ "$backup_id" == sha256:* ]] || {
-    log "previous $service rollback image ID is invalid"
+    log "previous $service rollback image ID is invalid" >&2
     return 1
   }
   tagged_id="$(docker image inspect --format '{{.Id}}' "$backup_ref")" || return 1
   [[ "$tagged_id" == "$backup_id" ]] || {
-    log "previous $service rollback tag does not match the verified backup image ID"
+    log "previous $service rollback tag does not match the verified backup image ID" >&2
     return 1
   }
-  log "pinned previous $service rollback image source=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("source", "unknown"))' <<< "$result")"
+  log "pinned previous $service rollback image source=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("source", "unknown"))' <<< "$result")" >&2
   printf '%s' "$backup_id"
 }
 
