@@ -451,10 +451,18 @@ build_new_image() {
 }
 
 service_container_ids() {
-  local service="${1:-$COMPOSE_SERVICE}"
-  # Query Docker directly instead of asking Compose to inspect/reconcile the
-  # project. This remains usable even when a Compose recreate operation itself
-  # is the component that is wedged.
+  local service="${1:-$COMPOSE_SERVICE}" running=""
+  # Prefer the active container. If none is running, return a stopped container
+  # too so the snapshot path fails closed instead of mistaking a stopped
+  # production service for a fresh installation.
+  running="$(timeout --signal=TERM --kill-after=5s 15s \
+    docker ps -q \
+      --filter "label=com.docker.compose.project.working_dir=${APP_DIR}" \
+      --filter "label=com.docker.compose.service=${service}" 2>/dev/null || true)"
+  if [[ -n "$running" ]]; then
+    printf '%s\\n' "$running"
+    return 0
+  fi
   timeout --signal=TERM --kill-after=5s 15s \
     docker ps -aq \
       --filter "label=com.docker.compose.project.working_dir=${APP_DIR}" \
