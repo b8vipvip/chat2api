@@ -99,7 +99,7 @@ CHAT2API_PIP_SECONDARY_INDEX=https://mirrors.aliyun.com/pypi/simple
 
 正向部署前，更新器会将当前运行容器对应的镜像 ID 分别固定到 `chat2api-rollback-api:previous` 与 `chat2api-rollback-renderer:previous` 本地标签。回滚时必须先检查这些标签存在，并确认它们解析出的镜像 ID 与部署前记录完全一致，再将标签恢复到 Compose 原镜像引用。不得仅凭已捕获的 `sha256` ID 执行恢复，因为 BuildKit/Compose 构建可能替换服务标签；回滚路径禁止访问 Registry 或执行构建。
 
-如果运行中容器引用的旧镜像对象已经不在本机，更新器会读取部署前版本对应 Release 的 `images.json`，按旧版本、旧源码 SHA、`linux/amd64` 与服务名校验不可变 digest，再在最多 240 秒内尝试从 GHCR 拉回旧镜像。拉回后的镜像配置 ID 必须与运行容器记录的 ID 完全一致，才允许创建回滚标签；资产缺失、网络失败或 ID 不匹配时立即中止，不构建、不停止或替换生产容器。
+如果运行中容器引用的旧镜像对象已经不在本机，更新器会读取部署前版本对应 Release 的 `images.json`，按旧版本、旧源码 SHA、`linux/amd64` 与服务名校验不可变 digest，再在最多 240 秒内尝试从 GHCR 拉回旧镜像。若大镜像层下载超时，则只获取并校验 GHCR 的小型 OCI config blob（其 digest 必须等于运行容器记录的 image ID），随后导出仍在运行的容器 rootfs，并用原镜像配置重建一个本地回滚镜像；导出不包含挂载卷，业务数据仍留在原持久化卷。重建镜像通过本地导入与 API 导入检查后，才固定到独立回滚标签。Release 资产、OCI config 校验、rootfs 导出或重建检查任一步失败时立即中止，不构建、不停止或替换生产容器。
 
 更新状态保存到 `data/admin-update-status.json`，日志保存到 `data/admin-update.log`，所以服务重启期间页面重新连接后仍能恢复进度。
 
