@@ -110,6 +110,47 @@ def test_worker_login_refuses_stale_or_unknown_bridge_before_creating_attempt(tm
     assert client.get("/api/admin/worker-login/linux-1").json()["runtime"] == "idle"
 
 
+def test_manual_required_handoff_survives_server_restart_and_blocks_auto_retry(tmp_path: Path) -> None:
+    client, app, registry, _linux = make_client(tmp_path)
+    configured(client, "windows-1")
+    started = client.post("/api/admin/worker-login/windows-1/trigger")
+    assert started.status_code == 200
+    attempt_id = registry.sent[-1][1]["attempt_id"]
+    asyncio.run(registry.touch("windows-1", {
+        "worker_login_attempt_id": attempt_id,
+        "worker_login_recovery_state": "manual_required",
+        "worker_login_progress": "检测到额外验证，请人工完成",
+    }))
+    profile = app.state.worker_login_vault.get("windows-1")
+    assert profile["manual_required_at"] > 0
+    assert profile["manual_required_attempt_id"] == attempt_id
+
+    # A new app instance has an empty in-memory attempts map but reuses the
+    # encrypted vault. Passive login probes must preserve the human hand-off.
+    restarted, _new_app, new_registry, _new_linux = make_client(tmp_path)
+    checked = int(time.time() * 1000)
+    login_required = {
+        "chatgpt_login_state": "login_required",
+        "chatgpt_login_confidence": "high",
+        "chatgpt_login_checked_at_ms": checked,
+    }
+    asyncio.run(new_registry.touch("windows-1", login_required))
+    asyncio.run(new_registry.touch("windows-1", {
+        **login_required, "chatgpt_login_checked_at_ms": checked + 1,
+    }))
+    assert new_registry.sent == []
+    state = restarted.get("/api/admin/worker-login/windows-1").json()
+    assert state["runtime"] == "idle"
+    assert state["recent_failures"] == 0
+
+    # Explicit administrator retry clears the durable hand-off and dispatches.
+    retry = restarted.post("/api/admin/worker-login/windows-1/trigger")
+    assert retry.status_code == 200
+    assert retry.json()["queued"] is True
+    assert new_registry.sent[-1][1]["type"] == "worker.login.start.v154"
+    assert "manual_required_at" not in _new_app.state.worker_login_vault.get("windows-1")
+
+
 def test_worker_login_secure_dispatch_and_secret_isolation(tmp_path: Path) -> None:
     client, _app, registry, _linux = make_client(tmp_path)
     configured(client, "windows-1")
