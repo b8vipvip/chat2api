@@ -139,10 +139,17 @@ def test_missing_image_is_reconstructed_from_running_container_rootfs(tmp_path):
         if args[0:2] == ["docker", "import"]:
             assert "WORKDIR /app" in args
             assert any(item.startswith("CMD [") for item in args)
+            assert args[-1].startswith("chat2api-rollback-api:reconstructed-")
             return subprocess.CompletedProcess(args, 0, NEW_BACKUP_ID, "")
-        if args[0:3] == ["docker", "image", "inspect"] and args[-1] == BACKUP_REF:
+        if args[0:3] == ["docker", "image", "inspect"] and args[-1].startswith("chat2api-rollback-api:reconstructed-"):
             return subprocess.CompletedProcess(args, 0, NEW_BACKUP_ID + "\n", "")
         if args[0:2] == ["docker", "run"]:
+            return subprocess.CompletedProcess(args, 0, "", "")
+        if args[0:2] == ["docker", "tag"]:
+            return subprocess.CompletedProcess(args, 0, "", "")
+        if args[0:3] == ["docker", "image", "inspect"] and args[-1] == BACKUP_REF:
+            return subprocess.CompletedProcess(args, 0, NEW_BACKUP_ID + "\n", "")
+        if args[0:3] == ["docker", "image", "rm"]:
             return subprocess.CompletedProcess(args, 0, "", "")
         raise AssertionError(args)
 
