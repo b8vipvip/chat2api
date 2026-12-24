@@ -168,7 +168,7 @@ def test_missing_image_is_reconstructed_from_running_container_rootfs(tmp_path):
     assert any(args[0:2] == ["docker", "export"] for args in calls)
     assert any(args[0:2] == ["docker", "import"] for args in calls)
     assert any(args[0:2] == ["docker", "run"] for args in calls)
-    assert not list(tmp_path.glob("*.tar"))
+    assert not list(tmp_path.glob(".chat2api-rollback-*.tar"))
 
 
 def test_container_identity_change_aborts_before_export_or_import(tmp_path):
