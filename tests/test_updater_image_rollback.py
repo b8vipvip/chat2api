@@ -34,9 +34,10 @@ class UpdaterImageRollbackTests(unittest.TestCase):
         self.assertNotIn("docker compose pull", restore)
 
     def test_container_discovery_prefers_running_and_detects_stopped_services(self):
-        start = SCRIPT.index("service_container_ids() {")
-        end = SCRIPT.index("\\nensure_previous_image_available()", start)
-        discovery = SCRIPT[start:end]
+        script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
+        start = script.index("service_container_ids() {")
+        end = script.index("\nensure_previous_image_available()", start)
+        discovery = script[start:end]
         self.assertIn("docker ps -q", discovery)
         self.assertIn('if [[ -n "$running" ]]', discovery)
         self.assertIn("docker ps -aq", discovery)
