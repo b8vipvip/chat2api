@@ -33,6 +33,14 @@ class UpdaterImageRollbackTests(unittest.TestCase):
         self.assertNotIn("docker compose build", restore)
         self.assertNotIn("docker compose pull", restore)
 
+    def test_container_discovery_prefers_running_and_detects_stopped_services(self):
+        start = SCRIPT.index("service_container_ids() {")
+        end = SCRIPT.index("\\nensure_previous_image_available()", start)
+        discovery = SCRIPT[start:end]
+        self.assertIn("docker ps -q", discovery)
+        self.assertIn('if [[ -n "$running" ]]', discovery)
+        self.assertIn("docker ps -aq", discovery)
+
     def test_missing_previous_image_is_reconstructed_from_old_container_before_snapshot(self):
         script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
         snapshot = script.split("snapshot_previous_images() {", 1)[1].split("\nrestore_previous_image_tags()", 1)[0]
