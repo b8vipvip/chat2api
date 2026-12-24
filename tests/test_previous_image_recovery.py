@@ -171,6 +171,56 @@ def test_missing_image_is_reconstructed_from_running_container_rootfs(tmp_path):
     assert not list(tmp_path.glob(".chat2api-rollback-*.tar"))
 
 
+
+def test_missing_renderer_image_is_reconstructed_with_renderer_dockerfile_and_volume(tmp_path):
+    renderer_image_id = "sha256:" + "e" * 64
+    backup_ref = recovery.BACKUP_REFERENCES["video-renderer"]
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        if args[0:3] == ["docker", "image", "inspect"] and args[-1] == renderer_image_id:
+            return subprocess.CompletedProcess(args, 1, "", "No such image")
+        if args[0:3] == ["git", "-C", str(tmp_path)]:
+            assert args[-1] == f"{COMMIT}:Dockerfile.video-renderer"
+            return subprocess.CompletedProcess(args, 0, RENDERER_DOCKERFILE, "")
+        if args[0:3] == ["docker", "inspect", "--format"]:
+            return subprocess.CompletedProcess(args, 0, renderer_image_id + " true", "")
+        if args[0:2] == ["docker", "export"]:
+            Path(args[3]).write_bytes(b"renderer-rootfs")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        if args[0:2] == ["docker", "import"]:
+            assert 'VOLUME ["/var/lib/chat2api/video-generation"]' in args
+            assert any(item.startswith("ENTRYPOINT [") for item in args)
+            return subprocess.CompletedProcess(args, 0, NEW_BACKUP_ID, "")
+        if args[0:3] == ["docker", "image", "inspect"] and args[-1].startswith("chat2api-rollback-renderer:reconstructed-"):
+            return subprocess.CompletedProcess(args, 0, NEW_BACKUP_ID + "\\n", "")
+        if args[0:2] == ["docker", "run"]:
+            assert "--network" in args and "none" in args
+            return subprocess.CompletedProcess(args, 0, "", "")
+        if args[0:2] == ["docker", "tag"]:
+            return subprocess.CompletedProcess(args, 0, "", "")
+        if args[0:3] == ["docker", "image", "inspect"] and args[-1] == backup_ref:
+            return subprocess.CompletedProcess(args, 0, NEW_BACKUP_ID + "\\n", "")
+        if args[0:3] == ["docker", "image", "rm"]:
+            return subprocess.CompletedProcess(args, 0, "", "")
+        raise AssertionError(args)
+
+    result = recovery.ensure_image_available(
+        renderer_image_id,
+        service="video-renderer",
+        release_version=VERSION,
+        from_commit=COMMIT,
+        container_id=CONTAINER_ID,
+        backup_ref=backup_ref,
+        repo_dir=tmp_path,
+        data_dir=tmp_path,
+        run=run,
+    )
+    assert result == {"backup_image_id": NEW_BACKUP_ID, "source": "container-export"}
+    assert any(args[0:2] == ["docker", "export"] for args in calls)
+    assert any(args[0:2] == ["docker", "import"] for args in calls)
+
 def test_container_identity_change_aborts_before_export_or_import(tmp_path):
     calls = []
 
