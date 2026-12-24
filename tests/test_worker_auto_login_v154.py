@@ -179,6 +179,9 @@ def test_worker_login_secure_dispatch_and_secret_isolation(tmp_path: Path) -> No
     response = client.post("/api/admin/worker-login/windows-1/trigger")
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "automating"
+    assert response.json()["transport_secure"] is True
+    assert response.json()["transport_scheme"] == "wss"
+    assert response.json()["command_type"] == "worker.login.start.v154"
     target, message = registry.sent[-1]
     assert target == "windows-1"
     assert message["type"] == "worker.login.start.v154"
