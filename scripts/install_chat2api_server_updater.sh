@@ -4,6 +4,7 @@ set -Eeuo pipefail
 APP_DIR="${APP_DIR:-/opt/chat2api}"
 DATA_DIR="${APP_DIR}/data"
 UPDATER_SCRIPT="${APP_DIR}/scripts/chat2api_server_update.sh"
+BOOTSTRAP_SCRIPT="${APP_DIR}/scripts/chat2api_server_update_bootstrap.sh"
 PATH_UNIT="/etc/systemd/system/chat2api-admin-update.path"
 SERVICE_UNIT="/etc/systemd/system/chat2api-admin-update.service"
 MARKER_FILE="${DATA_DIR}/admin-updater-installed.json"
@@ -17,6 +18,7 @@ fi
 [[ -d "${APP_DIR}/.git" ]] || { echo "未找到 Git 仓库：${APP_DIR}" >&2; exit 2; }
 [[ -f "${APP_DIR}/docker-compose.yml" ]] || { echo "未找到 ${APP_DIR}/docker-compose.yml" >&2; exit 2; }
 [[ -f "${UPDATER_SCRIPT}" ]] || { echo "未找到更新脚本：${UPDATER_SCRIPT}" >&2; exit 2; }
+[[ -f "${BOOTSTRAP_SCRIPT}" ]] || { echo "未找到稳定更新入口：${BOOTSTRAP_SCRIPT}" >&2; exit 2; }
 command -v systemctl >/dev/null
 command -v docker >/dev/null
 docker compose version >/dev/null
@@ -49,7 +51,7 @@ Type=oneshot
 WorkingDirectory=${APP_DIR}
 Environment=APP_DIR=${APP_DIR}
 Environment=BRANCH=main
-ExecStart=/bin/bash ${UPDATER_SCRIPT}
+ExecStart=/bin/bash ${BOOTSTRAP_SCRIPT}
 TimeoutStartSec=75min
 # Reconcile admin-update-status.json on SIGTERM/timeouts so UI never stays running.
 ExecStopPost=/usr/bin/python3 ${APP_DIR}/scripts/chat2api_update_reconcile.py
@@ -118,5 +120,6 @@ echo "监听单元：chat2api-admin-update.path"
 echo "执行单元：chat2api-admin-update.service"
 echo "部署目录：${APP_DIR}"
 echo "当前提交：${current_sha}"
+echo "稳定更新入口：${BOOTSTRAP_SCRIPT}"
 echo "GitHub 拉取策略：SSH-443 → SSH-22 → HTTPS 自动容灾（均带硬超时）"
 echo "现在可以在 chat2api 控制台 → 版本更新 中直接执行 GitHub main 自动更新。"
