@@ -180,7 +180,7 @@ printf 200
         assert git("rev-parse", "HEAD") == old
         assert live.read_text().strip() == old
         if scenario == "wrong-sha":
-            assert events[4:] == ["image-check", "build", "deploy", "restore-image", "rollback-deploy"]
+            assert events[4:] == ["image-check", "build", "deploy", "restore-image", "rollback-deploy"], result.stdout + result.stderr + repr(status)
             assert status["rollback_succeeded"] is True
         else:
             assert "build" not in events
