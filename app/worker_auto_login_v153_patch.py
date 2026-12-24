@@ -144,6 +144,35 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
     failures: dict[str, list[float]] = {}
     lock = asyncio.Lock()
 
+    # Migrate a human-verification hand-off reported before durable markers
+    # existed. Registry metadata is persisted independently of this process's
+    # in-memory attempts map, so it is the recovery source after a restart.
+    for client_id, client in list(registry.clients.items()):
+        metadata = client.metadata if isinstance(client.metadata, dict) else {}
+        if str(metadata.get("worker_login_recovery_state") or "") != "manual_required":
+            continue
+        worker = linux.worker_for_extension(client_id)
+        worker_id = str(worker.get("worker_id") or "") if worker else client_id
+        profile = vault.get(worker_id)
+        if not profile or not profile.get("enabled"):
+            continue
+        checked_at = int(metadata.get("chatgpt_login_checked_at_ms") or 0)
+        fresh_ready = (
+            str(metadata.get("chatgpt_login_state") or "").lower() == "ready"
+            and metadata.get("chatgpt_login_composer_ready") is True
+            and 0 <= int(time.time() * 1000) - checked_at <= OBSERVATION_MAX_AGE_MS
+        )
+        if fresh_ready:
+            profile.pop("manual_required_at", None)
+            profile.pop("manual_required_attempt_id", None)
+        else:
+            profile.setdefault("manual_required_at", int(time.time()))
+            profile.setdefault(
+                "manual_required_attempt_id",
+                str(metadata.get("worker_login_attempt_id") or ""),
+            )
+        vault.put(worker_id, profile)
+
     def failure_count(worker_id: str) -> int:
         now = time.monotonic()
         rows = [stamp for stamp in failures.get(worker_id, []) if now - stamp < FAILURE_WINDOW_SECONDS]
