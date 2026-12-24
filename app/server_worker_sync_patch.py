@@ -7,6 +7,7 @@ import os
 import time
 import uuid
 from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -27,6 +28,7 @@ GITHUB_COMPARE_API = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/compare"
 POLL_SECONDS = 5.0
 COMPARE_RETRY_SECONDS = 300.0
 WORKER_RETRY_SECONDS = 60.0
+STALE_UPGRADE_SECONDS = 900.0
 MAX_AUTO_ATTEMPTS_PER_COMMIT = 3
 logger = logging.getLogger("chat2api.server_worker_sync")
 
@@ -382,6 +384,22 @@ class ServerWorkerSyncCoordinator:
             return True, "worker-payload-changed"
         return False, "up-to-date"
 
+    @staticmethod
+    def _upgrade_in_progress_is_stale(upgrade: dict[str, Any]) -> bool:
+        if str(upgrade.get("state") or "") not in {"queued", "running"}:
+            return False
+        raw = str(upgrade.get("updated_at") or upgrade.get("started_at") or "").strip()
+        if not raw:
+            return True
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            age = time.time() - parsed.timestamp()
+        except (TypeError, ValueError, OverflowError):
+            return True
+        return age > STALE_UPGRADE_SECONDS
+
     def _retry_allowed(self, sync: dict[str, Any], target_commit: str) -> bool:
         if str(sync.get("target_commit") or "") != target_commit:
             return True
@@ -638,13 +656,37 @@ class ServerWorkerSyncCoordinator:
                 if upgrade_state in {"queued", "running"} and not (
                     upgrade_state == "queued" and upgrade_stage == "drain-deferred"
                 ):
-                    self._update_worker_meta(
+                    if not self._upgrade_in_progress_is_stale(upgrade):
+                        self._update_worker_meta(
+                            worker_id,
+                            target_commit=target_commit,
+                            state="running",
+                            reason=reason,
+                        )
+                        continue
+
+                    stale_message = (
+                        "Worker 升级任务超过 15 分钟没有进度回执，已将过期状态转为可重试；"
+                        "不会删除 Chrome Profile 或重置 Worker 凭据"
+                    )
+                    logger.warning(
+                        "Worker auto-sync recovered stale upgrade worker_id=%s stage=%s updated_at=%s target_commit=%s",
+                        worker_id, upgrade_stage, str(upgrade.get("updated_at") or ""), target_commit,
+                    )
+                    self._write_upgrade_state(
+                        worker_id,
+                        state="failed",
+                        stage="stale-timeout",
+                        message=stale_message,
+                        percent=int(upgrade.get("percent") or 1),
+                        reset=False,
+                    )
+                    sync = self._update_worker_meta(
                         worker_id,
                         target_commit=target_commit,
-                        state="running",
-                        reason=reason,
+                        state="failed",
+                        last_error=stale_message,
                     )
-                    continue
 
                 if not self._retry_allowed(sync, target_commit):
                     continue
