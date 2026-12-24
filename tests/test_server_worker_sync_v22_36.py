@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -168,6 +170,68 @@ def test_child_worker_is_offline_when_its_controller_socket_is_missing(tmp_path:
     assert result["pending_offline"] == 1
     assert result["workers"][0]["online"] is False
     assert store.data["workers"]["wrk_test"]["metadata"]["server_update_sync"]["state"] == "pending-offline"
+
+
+
+def test_stale_running_upgrade_is_marked_failed_and_retried(tmp_path: Path) -> None:
+    coordinator, store, calls = _coordinator(tmp_path, worker=_worker(bundle="0.8.7"), online=True)
+    coordinator._compare_decision = _decision(False)
+    worker = store.data["workers"]["wrk_test"]
+    worker["metadata"]["server_update_sync"] = {
+        "target_commit": TARGET,
+        "state": "running",
+        "attempts": 0,
+        "last_attempt_epoch": time.time() - 1800,
+    }
+    worker["metadata"]["worker_upgrade"] = {
+        "state": "running",
+        "stage": "scheduled",
+        "percent": 2,
+        "message": "old scheduled task",
+        "started_at": "2026-12-20T08:00:00+00:00",
+        "updated_at": "2026-12-20T08:00:00+00:00",
+    }
+    store._save()
+
+    result = asyncio.run(coordinator.run_once())
+
+    assert calls == [("wrk_test", "upgrade_worker")]
+    assert result["scheduled"] == 1
+    sync = store.data["workers"]["wrk_test"]["metadata"]["server_update_sync"]
+    upgrade = store.data["workers"]["wrk_test"]["metadata"]["worker_upgrade"]
+    assert sync["state"] == "scheduled"
+    assert sync["attempts"] == 1
+    assert upgrade["state"] == "running"
+    assert upgrade["stage"] == "scheduled"
+
+
+def test_fresh_running_upgrade_is_not_duplicated(tmp_path: Path) -> None:
+    coordinator, store, calls = _coordinator(tmp_path, worker=_worker(bundle="0.8.7"), online=True)
+    coordinator._compare_decision = _decision(False)
+    now = datetime.now(timezone.utc).isoformat()
+    worker = store.data["workers"]["wrk_test"]
+    worker["metadata"]["server_update_sync"] = {
+        "target_commit": TARGET,
+        "state": "running",
+        "attempts": 1,
+        "last_attempt_epoch": time.time(),
+    }
+    worker["metadata"]["worker_upgrade"] = {
+        "state": "running",
+        "stage": "downloading",
+        "percent": 25,
+        "message": "download in progress",
+        "started_at": now,
+        "updated_at": now,
+    }
+    store._save()
+
+    result = asyncio.run(coordinator.run_once())
+
+    assert calls == []
+    assert result["scheduled"] == 0
+    assert result["retry_wait"] == 1
+    assert store.data["workers"]["wrk_test"]["metadata"]["worker_upgrade"]["stage"] == "downloading"
 
 
 def test_runtime_and_entry_expose_auto_sync_contract() -> None:
