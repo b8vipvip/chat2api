@@ -14,7 +14,7 @@ def test_updater_bypasses_unbounded_compose_recreate_path():
         "replace_chat2api_container()",
         "service_container_ids()",
         'label=com.docker.compose.project.working_dir=${APP_DIR}',
-        'label=com.docker.compose.service=${COMPOSE_SERVICE}',
+        'label=com.docker.compose.service=${service}',
         'docker stop --timeout "$CONTAINER_STOP_SECONDS"',
         "graceful stop timed out/failed",
         "docker kill $ids",
