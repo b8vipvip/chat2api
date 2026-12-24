@@ -63,6 +63,9 @@ def test_installer_has_longer_bound_and_failure_hook():
     assert "TimeoutStartSec=75min" in source
     assert "ExecStopPost=/usr/bin/python3" in source
     assert "scripts/chat2api_update_reconcile.py" in source
+    assert "scripts/chat2api_server_update_bootstrap.sh" in source
+    assert "ExecStart=/bin/bash ${BOOTSTRAP_SCRIPT}" in source
+    assert "ExecStart=/bin/bash ${UPDATER_SCRIPT}" not in source
     assert "TimeoutStartSec=30min" not in source
 
 
