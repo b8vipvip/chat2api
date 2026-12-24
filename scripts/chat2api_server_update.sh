@@ -473,7 +473,7 @@ ensure_previous_image_available() {
     --image-id "$image_id" --service "$service" \
     --release-version "$PREVIOUS_RUNTIME_VERSION" --from-commit "$FROM_COMMIT" \
     --container-id "$container_id" --backup-ref "$backup_ref" \
-    --data-dir "$DATA_DIR" --pull-timeout 240 --export-timeout 180)"; then
+    --repo-dir "$APP_DIR" --data-dir "$DATA_DIR" --export-timeout 180)"; then
     log "previous $service image could not be pinned or reconstructed; refusing build and container mutation"
     return 1
   fi
