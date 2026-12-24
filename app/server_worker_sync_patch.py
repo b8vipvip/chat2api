@@ -233,6 +233,21 @@ class ServerWorkerSyncCoordinator:
         return dict(worker.get("metadata") or {}) if isinstance(worker.get("metadata"), dict) else {}
 
     @classmethod
+    def _controller_worker_id(cls, worker_id: str, worker: dict[str, Any]) -> str:
+        # A logical Worker slot can share a Linux device controlled by a
+        # different, physical controller Worker. Commands are routed through
+        # that controller by send_linux_worker_command; availability checks
+        # must use the same authoritative route or child slots stay offline
+        # forever even while their Bridge heartbeat is fresh.
+        metadata = cls._metadata(worker)
+        controller_id = str(metadata.get("controller_worker_id") or "").strip()
+        return controller_id or worker_id
+
+    def _worker_online(self, worker_id: str, worker: dict[str, Any]) -> bool:
+        controller_id = self._controller_worker_id(worker_id, worker)
+        return controller_id in self.app.state.worker_sockets
+
+    @classmethod
     def _worker_bundle_version(cls, worker: dict[str, Any]) -> str:
         direct = str(worker.get("chrome_bridge_version") or "").strip()
         if direct:
@@ -535,7 +550,7 @@ class ServerWorkerSyncCoordinator:
             sync = self._sync_meta(worker)
             needs, reason = self._needs_sync(worker, target_commit, force)
             state = str(sync.get("state") or "")
-            online = worker_id in self.app.state.worker_sockets
+            online = self._worker_online(worker_id, worker)
             if not needs:
                 bucket = "up_to_date"
             elif state == "manual-repair-required":
@@ -606,7 +621,7 @@ class ServerWorkerSyncCoordinator:
                 if not needs:
                     continue
 
-                if worker_id not in self.app.state.worker_sockets:
+                if not self._worker_online(worker_id, worker):
                     self._update_worker_meta(
                         worker_id,
                         target_commit=target_commit,
