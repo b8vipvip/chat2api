@@ -42,6 +42,16 @@ class UpdaterImageRollbackTests(unittest.TestCase):
         self.assertIn('if [[ -n "$running" ]]', discovery)
         self.assertIn("docker ps -aq", discovery)
 
+
+    def test_runtime_identity_can_fall_back_to_preserved_oci_revision_label(self):
+        script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
+        start = script.index("runtime_sha_for_container() {")
+        end = script.index("\nverify_running_revision()", start)
+        identity = script[start:end]
+        self.assertIn('org.opencontainers.image.revision', identity)
+        self.assertIn('docker inspect', identity)
+        self.assertIn('[[ "$sha" =~ ^[a-f0-9]{40}$ ]]', identity)
+
     def test_missing_previous_image_is_reconstructed_from_old_container_before_snapshot(self):
         script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
         snapshot = script.split("snapshot_previous_images() {", 1)[1].split("\nrestore_previous_image_tags()", 1)[0]
