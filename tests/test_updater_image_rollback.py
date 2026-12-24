@@ -32,6 +32,22 @@ class UpdaterImageRollbackTests(unittest.TestCase):
         self.assertNotIn("docker compose build", restore)
         self.assertNotIn("docker compose pull", restore)
 
+    def test_missing_previous_image_is_recovered_from_exact_old_release_before_snapshot(self):
+        script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
+        snapshot = script.split("snapshot_previous_images() {", 1)[1].split("\\nrestore_previous_image_tags()", 1)[0]
+        recovery = script.split("ensure_previous_image_available() {", 1)[1].split("\\nsnapshot_previous_images()", 1)[0]
+        self.assertIn('PREVIOUS_RUNTIME_VERSION="$(python3', script)
+        self.assertIn('git -C "$APP_DIR" rev-parse HEAD', script)
+        self.assertIn('service_container_ids video-renderer', snapshot)
+        self.assertIn('ensure_previous_image_available "$PREVIOUS_API_IMAGE_ID" chat2api', snapshot)
+        self.assertIn('ensure_previous_image_available "$PREVIOUS_RENDERER_IMAGE_ID" video-renderer', snapshot)
+        self.assertIn('chat2api_previous_image.py', recovery)
+        self.assertIn('--release-version "$PREVIOUS_RUNTIME_VERSION"', recovery)
+        self.assertIn('--from-commit "$FROM_COMMIT"', recovery)
+        self.assertIn('--pull-timeout 240', recovery)
+        self.assertIn('docker image inspect "$image_id"', recovery)
+        self.assertIn('docker image inspect "$image_id" >/dev/null 2>&1 ||', recovery)
+
     def test_snapshot_is_only_taken_for_forward_deployment(self):
         script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
         self.assertIn('if [[ "$phase" == "deploy" ]]; then', script)
