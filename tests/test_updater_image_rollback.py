@@ -20,7 +20,7 @@ class UpdaterImageRollbackTests(unittest.TestCase):
         self.assertIn("replace_chat2api_container \"rollback\"", rollback)
         self.assertNotIn("docker compose build", rollback)
         self.assertNotIn("docker compose pull", rollback)
-        restore = script.split("\\nrestore_previous_image_tags() {", 1)[1].split("\\nwait_renderer_healthy()", 1)[0]
+        restore = script.split("\nrestore_previous_image_tags() {", 1)[1].split("\nwait_renderer_healthy()", 1)[0]
         self.assertIn('api_backup_ref="chat2api-rollback-api:previous"', restore)
         self.assertIn('renderer_backup_ref="chat2api-rollback-renderer:previous"', restore)
         self.assertIn('docker image inspect "$api_backup_ref"', restore)
