@@ -203,6 +203,8 @@ def recover_from_container_export(
         prefix=f".chat2api-rollback-{service}-", suffix=".tar", dir=data_path
     )
     os.close(fd)
+    temporary_ref = backup_ref.split(":", 1)[0] + ":reconstructed-" + container_id[:12]
+    temporary_created = False
     try:
         _run(
             ["docker", "export", "--output", tar_path, container_id],
@@ -212,16 +214,17 @@ def recover_from_container_export(
         command = ["docker", "import"]
         for change in docker_import_changes(config):
             command.extend(["--change", change])
-        command.extend([tar_path, backup_ref])
+        command.extend([tar_path, temporary_ref])
         _run(command, run=run, timeout=240)
-        backup_id = _inspect_image(backup_ref, run=run)
+        temporary_created = True
+        backup_id = _inspect_image(temporary_ref, run=run)
         if not SHA256.fullmatch(backup_id):
             raise ImageRecoveryError("reconstructed rollback image ID is invalid")
         if service == "chat2api":
             _run(
                 [
                     "docker", "run", "--rm", "--network", "none",
-                    "--entrypoint", "python", backup_ref,
+                    "--entrypoint", "python", temporary_ref,
                     "-c", "import app.entry",
                 ],
                 run=run,
@@ -231,26 +234,41 @@ def recover_from_container_export(
             _run(
                 [
                     "docker", "run", "--rm", "--network", "none",
-                    "--entrypoint", "sh", backup_ref,
+                    "--entrypoint", "sh", temporary_ref,
                     "-c", "test -x /opt/chat2api-video-renderer/worker.py",
                 ],
                 run=run,
                 timeout=60,
             )
+        _run(["docker", "tag", temporary_ref, backup_ref], run=run)
+        if _inspect_image(backup_ref, run=run) != backup_id:
+            raise ImageRecoveryError("final rollback tag does not preserve the reconstructed image ID")
         return backup_id
     except Exception:
-        try:
-            run(
-                ["docker", "image", "rm", backup_ref],
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-            )
-        except Exception:
-            pass
+        if temporary_created:
+            try:
+                run(
+                    ["docker", "image", "rm", temporary_ref],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+            except Exception:
+                pass
         raise
     finally:
+        if temporary_created:
+            try:
+                run(
+                    ["docker", "image", "rm", temporary_ref],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+            except Exception:
+                pass
         try:
             os.unlink(tar_path)
         except OSError:
