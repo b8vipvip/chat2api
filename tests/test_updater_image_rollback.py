@@ -77,7 +77,7 @@ class UpdaterImageRollbackTests(unittest.TestCase):
         self.assertIn('--from-commit "$FROM_COMMIT"', recovery)
         self.assertIn('["git", "-C", str(repo_dir), "show", f"{from_commit}:{dockerfile}"]', (ROOT / "scripts/chat2api_previous_image.py").read_text())
         self.assertIn('["docker", "export", "--output", tar_path, container_id]', (ROOT / "scripts/chat2api_previous_image.py").read_text())
-        self.assertIn('docker import', (ROOT / "scripts/chat2api_previous_image.py").read_text())
+        self.assertIn('["docker", "import"]', (ROOT / "scripts/chat2api_previous_image.py").read_text())
         self.assertIn('--container-id "$container_id"', recovery)
         self.assertIn('--backup-ref "$backup_ref"', recovery)
         self.assertIn('--repo-dir "$APP_DIR"', recovery)
