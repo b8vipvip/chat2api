@@ -52,6 +52,17 @@ class UpdaterImageRollbackTests(unittest.TestCase):
         self.assertIn('docker inspect', identity)
         self.assertIn('[[ "$sha" =~ ^[a-f0-9]{40}$ ]]', identity)
 
+
+    def test_image_snapshot_command_substitution_does_not_capture_log_lines(self):
+        script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
+        start = script.index("ensure_previous_image_available() {")
+        end = script.index("\nsnapshot_previous_images()", start)
+        helper = script[start:end]
+        self.assertIn('log "pinning previous $service image;', helper)
+        for line in helper.splitlines():
+            if line.lstrip().startswith("log "):
+                self.assertTrue(line.rstrip().endswith(">&2"), line)
+
     def test_missing_previous_image_is_reconstructed_from_old_container_before_snapshot(self):
         script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
         snapshot = script.split("snapshot_previous_images() {", 1)[1].split("\nrestore_previous_image_tags()", 1)[0]
