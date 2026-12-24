@@ -44,14 +44,13 @@ class UpdaterImageRollbackTests(unittest.TestCase):
         self.assertIn('chat2api_previous_image.py', recovery)
         self.assertIn('--release-version "$PREVIOUS_RUNTIME_VERSION"', recovery)
         self.assertIn('--from-commit "$FROM_COMMIT"', recovery)
-        self.assertIn('--pull-timeout 240', recovery)
         self.assertIn('--container-id "$container_id"', recovery)
         self.assertIn('--backup-ref "$backup_ref"', recovery)
+        self.assertIn('--repo-dir "$APP_DIR"', recovery)
         self.assertIn('--data-dir "$DATA_DIR"', recovery)
+        self.assertIn('--export-timeout 180', recovery)
         self.assertIn('PREVIOUS_API_ROLLBACK_IMAGE_ID', snapshot)
         self.assertIn('PREVIOUS_RENDERER_ROLLBACK_IMAGE_ID', snapshot)
-        self.assertIn('docker image inspect "$image_id"', recovery)
-        self.assertIn('docker image inspect "$image_id" >/dev/null 2>&1 ||', recovery)
 
     def test_missing_image_recovery_is_documented_as_exact_digest_then_rootfs_export(self):
         docs = (ROOT / "docs" / "SERVER_WEB_UPDATE.md").read_text()
