@@ -27,7 +27,7 @@ IMAGE_REPOSITORIES = {
     "video-renderer": "ghcr.io/b8vipvip/chat2api-video-renderer",
 }
 SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
-VERSION = re.compile(r"^[0-9]+\\.[0-9]+\\.[0-9]+$")
+VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 
 
 class ImageRecoveryError(RuntimeError):
