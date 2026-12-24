@@ -224,8 +224,8 @@ def recover_from_container_export(
             _run(
                 [
                     "docker", "run", "--rm", "--network", "none",
-                    "--entrypoint", "python", temporary_ref,
-                    "-c", "import app.entry",
+                    "--entrypoint", "sh", temporary_ref,
+                    "-c", "command -v uvicorn >/dev/null && python -c 'import app.entry'",
                 ],
                 run=run,
                 timeout=60,
@@ -235,7 +235,7 @@ def recover_from_container_export(
                 [
                     "docker", "run", "--rm", "--network", "none",
                     "--entrypoint", "sh", temporary_ref,
-                    "-c", "test -x /opt/chat2api-video-renderer/worker.py",
+                    "-c", "command -v python3 >/dev/null && test -x /opt/chat2api-video-renderer/worker.py",
                 ],
                 run=run,
                 timeout=60,
