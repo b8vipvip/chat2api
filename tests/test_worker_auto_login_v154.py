@@ -161,7 +161,8 @@ def test_manual_required_handoff_survives_server_restart_and_blocks_auto_retry(t
     }))
     assert new_registry.sent == []
     state = restarted.get("/api/admin/worker-login/windows-1").json()
-    assert state["runtime"] == "idle"
+    assert state["runtime"] == "manual_required"
+    assert state["progress"].startswith("上次自动登录已安全交由人工验证")
     assert state["recent_failures"] == 0
 
     # Explicit administrator retry clears the durable hand-off and dispatches.
