@@ -27,14 +27,17 @@ USE_BUILD_CACHE="true"
 SMART_UPDATE_MODE="verified-image"
 SMART_HOTFIX_ATTEMPTED="false"
 FROM_COMMIT=""
+PREVIOUS_RUNTIME_VERSION=""
 TARGET_COMMIT=""
 ROLLBACK_COMMIT=""
 ROLLBACK_SUCCEEDED="false"
 ROLLBACK_RESULT="not_required"
 PREVIOUS_API_IMAGE_ID=""
 PREVIOUS_API_IMAGE_REF=""
+PREVIOUS_API_ROLLBACK_IMAGE_ID=""
 PREVIOUS_RENDERER_IMAGE_ID=""
 PREVIOUS_RENDERER_IMAGE_REF=""
+PREVIOUS_RENDERER_ROLLBACK_IMAGE_ID=""
 PREVIOUS_IMAGES_SNAPSHOTTED="false"
 UPDATE_ERROR_DETAIL=""
 FAILED_CHECK=""
@@ -225,6 +228,13 @@ except FileNotFoundError:
     value = "" if stamp.is_symlink() else os.environ.get("CHAT2API_BUILD_COMMIT", "")
 print(value)
 ' 2>/dev/null)" || sha=""
+  if [[ ! "$sha" =~ ^[a-f0-9]{40}$ ]]; then
+    # Imported rollback images preserve the exact pre-update Dockerfile labels.
+    # A container export/import may not retain an environment-only build stamp,
+    # so use the immutable OCI revision label as the final identity source.
+    sha="$(timeout --signal=TERM --kill-after=3s 8s docker inspect \
+      --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$cid" 2>/dev/null)" || sha=""
+  fi
   [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || sha=""
   printf '%s' "$sha"
 }
@@ -448,18 +458,57 @@ build_new_image() {
 }
 
 service_container_ids() {
-  # Query Docker directly instead of asking Compose to inspect/reconcile the
-  # project. This remains usable even when a Compose recreate operation itself
-  # is the component that is wedged.
+  local service="${1:-$COMPOSE_SERVICE}" running=""
+  # Prefer the active container. If none is running, return a stopped container
+  # too so the snapshot path fails closed instead of mistaking a stopped
+  # production service for a fresh installation.
+  running="$(timeout --signal=TERM --kill-after=5s 15s \
+    docker ps -q \
+      --filter "label=com.docker.compose.project.working_dir=${APP_DIR}" \
+      --filter "label=com.docker.compose.service=${service}" 2>/dev/null || true)"
+  if [[ -n "$running" ]]; then
+    printf '%s\n' "$running"
+    return 0
+  fi
   timeout --signal=TERM --kill-after=5s 15s \
     docker ps -aq \
       --filter "label=com.docker.compose.project.working_dir=${APP_DIR}" \
-      --filter "label=com.docker.compose.service=${COMPOSE_SERVICE}" 2>/dev/null || true
+      --filter "label=com.docker.compose.service=${service}" 2>/dev/null || true
+}
+
+ensure_previous_image_available() {
+  local image_id="$1" service="$2" container_id="$3" backup_ref="$4"
+  local result="" backup_id="" tagged_id=""
+  if [[ -z "$PREVIOUS_RUNTIME_VERSION" ]]; then
+    log "previous $service image is missing and the old runtime release version cannot be determined" >&2
+    return 1
+  fi
+  log "pinning previous $service image; if its image object is missing, reconstruct from the live container rootfs" >&2
+  if ! result="$(python3 "$APP_DIR/scripts/chat2api_previous_image.py" \
+    --image-id "$image_id" --service "$service" \
+    --release-version "$PREVIOUS_RUNTIME_VERSION" --from-commit "$FROM_COMMIT" \
+    --container-id "$container_id" --backup-ref "$backup_ref" \
+    --repo-dir "$APP_DIR" --data-dir "$DATA_DIR" --export-timeout 180)"; then
+    log "previous $service image could not be pinned or reconstructed; refusing build and container mutation" >&2
+    return 1
+  fi
+  backup_id="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("backup_image_id", ""))' <<< "$result")" || return 1
+  [[ "$backup_id" == sha256:* ]] || {
+    log "previous $service rollback image ID is invalid" >&2
+    return 1
+  }
+  tagged_id="$(docker image inspect --format '{{.Id}}' "$backup_ref")" || return 1
+  [[ "$tagged_id" == "$backup_id" ]] || {
+    log "previous $service rollback tag does not match the verified backup image ID" >&2
+    return 1
+  }
+  log "pinned previous $service rollback image source=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("source", "unknown"))' <<< "$result")" >&2
+  printf '%s' "$backup_id"
 }
 
 snapshot_previous_images() {
   local api_id="" renderer_id=""
-  api_id="$(service_container_ids | head -n 1)"
+  api_id="$(service_container_ids "$COMPOSE_SERVICE" | head -n 1)"
   if [[ -z "$api_id" ]]; then
     PREVIOUS_IMAGES_SNAPSHOTTED="true"
     log "no previous API container exists (fresh installation); no rollback image is available"
@@ -472,7 +521,7 @@ snapshot_previous_images() {
     return 1
   }
 
-  renderer_id="$(docker compose ps -q video-renderer 2>/dev/null | head -n 1 || true)"
+  renderer_id="$(service_container_ids video-renderer | head -n 1)"
   if [[ -n "$renderer_id" ]]; then
     PREVIOUS_RENDERER_IMAGE_ID="$(docker inspect --format '{{.Image}}' "$renderer_id")"
     PREVIOUS_RENDERER_IMAGE_REF="$(docker inspect --format '{{.Config.Image}}' "$renderer_id")"
@@ -481,12 +530,12 @@ snapshot_previous_images() {
       return 1
     }
   fi
-  docker tag "$PREVIOUS_API_IMAGE_ID" chat2api-rollback-api:previous || return 1
+  PREVIOUS_API_ROLLBACK_IMAGE_ID="$(ensure_previous_image_available "$PREVIOUS_API_IMAGE_ID" chat2api "$api_id" chat2api-rollback-api:previous)" || return 1
   if [[ -n "$PREVIOUS_RENDERER_IMAGE_ID" ]]; then
-    docker tag "$PREVIOUS_RENDERER_IMAGE_ID" chat2api-rollback-renderer:previous || return 1
+    PREVIOUS_RENDERER_ROLLBACK_IMAGE_ID="$(ensure_previous_image_available "$PREVIOUS_RENDERER_IMAGE_ID" video-renderer "$renderer_id" chat2api-rollback-renderer:previous)" || return 1
   fi
   PREVIOUS_IMAGES_SNAPSHOTTED="true"
-  log "captured rollback image IDs before image build/replacement: api=$PREVIOUS_API_IMAGE_ID renderer=${PREVIOUS_RENDERER_IMAGE_ID:-none}"
+  log "captured rollback images before image build/replacement: api=$PREVIOUS_API_IMAGE_ID backup=$PREVIOUS_API_ROLLBACK_IMAGE_ID renderer=${PREVIOUS_RENDERER_IMAGE_ID:-none} renderer_backup=${PREVIOUS_RENDERER_ROLLBACK_IMAGE_ID:-none}"
 }
 
 restore_previous_image_tags() {
@@ -494,8 +543,8 @@ restore_previous_image_tags() {
   local renderer_backup_ref="chat2api-rollback-renderer:previous"
   local retained_id=""
 
-  [[ "$PREVIOUS_API_IMAGE_ID" == sha256:* && -n "$PREVIOUS_API_IMAGE_REF" ]] || {
-    log "previous API image snapshot is incomplete; refusing registry/build rollback"
+  [[ "$PREVIOUS_API_ROLLBACK_IMAGE_ID" == sha256:* && -n "$PREVIOUS_API_IMAGE_REF" ]] || {
+    log "previous API rollback image snapshot is incomplete; refusing unsafe rollback"
     return 1
   }
 
@@ -507,13 +556,13 @@ restore_previous_image_tags() {
     return 1
   fi
   retained_id="$(docker image inspect --format '{{.Id}}' "$api_backup_ref")" || return 1
-  if [[ "$retained_id" != "$PREVIOUS_API_IMAGE_ID" ]]; then
-    log "retained API rollback tag ID mismatch: expected=$PREVIOUS_API_IMAGE_ID actual=$retained_id"
+  if [[ "$retained_id" != "$PREVIOUS_API_ROLLBACK_IMAGE_ID" ]]; then
+    log "retained API rollback tag ID mismatch: expected=$PREVIOUS_API_ROLLBACK_IMAGE_ID actual=$retained_id"
     return 1
   fi
   docker tag "$api_backup_ref" "$PREVIOUS_API_IMAGE_REF" || return 1
   retained_id="$(docker image inspect --format '{{.Id}}' "$PREVIOUS_API_IMAGE_REF")" || return 1
-  [[ "$retained_id" == "$PREVIOUS_API_IMAGE_ID" ]] || {
+  [[ "$retained_id" == "$PREVIOUS_API_ROLLBACK_IMAGE_ID" ]] || {
     log "restored API image reference does not match the captured image ID"
     return 1
   }
@@ -524,13 +573,13 @@ restore_previous_image_tags() {
       return 1
     fi
     retained_id="$(docker image inspect --format '{{.Id}}' "$renderer_backup_ref")" || return 1
-    if [[ "$retained_id" != "$PREVIOUS_RENDERER_IMAGE_ID" ]]; then
-      log "retained video-renderer rollback tag ID mismatch: expected=$PREVIOUS_RENDERER_IMAGE_ID actual=$retained_id"
+    if [[ "$retained_id" != "$PREVIOUS_RENDERER_ROLLBACK_IMAGE_ID" ]]; then
+      log "retained video-renderer rollback tag ID mismatch: expected=$PREVIOUS_RENDERER_ROLLBACK_IMAGE_ID actual=$retained_id"
       return 1
     fi
     docker tag "$renderer_backup_ref" "$PREVIOUS_RENDERER_IMAGE_REF" || return 1
     retained_id="$(docker image inspect --format '{{.Id}}' "$PREVIOUS_RENDERER_IMAGE_REF")" || return 1
-    [[ "$retained_id" == "$PREVIOUS_RENDERER_IMAGE_ID" ]] || {
+    [[ "$retained_id" == "$PREVIOUS_RENDERER_ROLLBACK_IMAGE_ID" ]] || {
       log "restored video-renderer image reference does not match the captured image ID"
       return 1
     }
@@ -913,6 +962,16 @@ case "$remote_url" in
 esac
 
 FROM_COMMIT="$(git -C "$APP_DIR" rev-parse HEAD)"
+PREVIOUS_RUNTIME_VERSION="$(python3 - "$APP_DIR/app/runtime_contract.py" <<'PY'
+import re, sys
+try:
+    source = open(sys.argv[1], encoding="utf-8").read()
+except OSError:
+    source = ""
+match = re.search(r'^SERVER_RUNTIME_VERSION\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"', source, re.M)
+print(match.group(1) if match else "")
+PY
+)"
 normalize_legacy_updater_mode
 tracked_dirty="$(git -C "$APP_DIR" status --porcelain --untracked-files=no)"
 if [[ "$REQUEST_ACTION" == "pin" ]]; then

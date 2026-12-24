@@ -1,5 +1,14 @@
 # chat2api 版本契约
 
+## v0.22.412
+
+- 修复旧容器引用的 Docker image ID 已从本机镜像存储丢失时，更新器无法创建回滚快照的问题：核对运行容器身份后，从更新前源码提交读取对应 Dockerfile，导出容器 rootfs 并重建本地回滚镜像。
+- 重建镜像先写入临时标签，通过 API 导入检查或 Renderer 文件检查后，才替换持久回滚标签；失败时不构建、不停止或替换生产容器。导出不包含挂载卷，业务数据保留在原持久化卷。
+- 回滚使用独立保存的回滚镜像 ID，不再假设重建镜像 ID 必须等于已丢失的原 image ID；回滚不访问 Registry、不重新构建。
+- systemd 更新入口统一经稳定 bootstrap 在新 Bash 进程中执行目标提交更新脚本；GHCR 新镜像拉取仍有界等待，单镜像最多 240 秒。
+- Server runtime、Chrome Bridge、Worker Bundle 与 manifest 同步升级至 `0.22.412`；Python package 保持 `0.7.4`，Linux Worker Agent 保持 `0.3.16`，Realtime Voice 协议不变。
+- 真实生产主机更新、容器健康检查与自动回滚仍需实机验收。
+
 ## v0.22.411
 
 - 修复生产更新器在 BuildKit 构建覆盖 Compose 镜像标签后才保存旧镜像 ID 的时序问题。现在在构建前固定 API 与 video-renderer 回滚镜像；快照失败时不构建、不停止生产容器。
@@ -129,9 +138,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.411`
-- Chrome Bridge：`0.22.411`
-- Chrome Bundle / manifest：`0.22.411`
+- Server runtime / console：`0.22.412`
+- Chrome Bridge：`0.22.412`
+- Chrome Bundle / manifest：`0.22.412`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
@@ -163,14 +172,14 @@ GET /version
   "contract_version": 1,
   "server": {
     "package_version": "0.7.4",
-    "runtime_version": "0.22.383",
-    "expected_runtime_version": "0.22.383",
+    "runtime_version": "0.22.412",
+    "expected_runtime_version": "0.22.412",
     "entrypoint": "app.entry:app",
     "runtime_aligned": true
   },
   "chrome_bridge": {
-    "version": "0.22.383",
-    "bundle_version": "0.22.383",
+    "version": "0.22.412",
+    "bundle_version": "0.22.412",
     "multimodal_revision": 85
   },
   "protocols": {

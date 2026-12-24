@@ -57,6 +57,7 @@ def test_verified_image_handoff(tmp_path, manual, scenario, expected):
         if scenario == "low-disk":
             source = source.replace("shutil.disk_usage(path).free", "0")
         (scripts / name).write_text(source.replace("/run/chat2api-", str(tmp_path) + "/chat2api-"))
+    shutil.copy(ROOT / "scripts" / "chat2api_previous_image.py", scripts)
     shutil.copy(ROOT / "scripts" / "chat2api_update_storage.py", scripts)
     shutil.copy(ROOT / "scripts" / "chat2api_server_pins.py", scripts)
     (tools / "runtime_hotfix.py").write_text(CHECKS)
@@ -120,16 +121,19 @@ case "$*" in
        if [[ "$SCENARIO" != wrong-sha ]]; then cp "$LIVE.build" "$LIVE"; fi
      fi ;;
   "compose "*"ps -q chat2api") echo testcid ;;
-  "ps -aq "*) echo oldcid ;;
-  "inspect --format {{.Image}} oldcid") echo sha256:oldimage ;;
-  "inspect --format {{.Config.Image}} oldcid") echo chat2api:old ;;
-  "image inspect sha256:oldimage"|"image inspect chat2api-rollback-api:previous"|"tag sha256:oldimage chat2api-rollback-api:previous") ;;
-  "image inspect --format {{.Id}} chat2api-rollback-api:previous"|"image inspect --format {{.Id}} chat2api:old") echo sha256:oldimage ;;
+  *"service=video-renderer"*) ;;
+  *"service=chat2api"*) echo 0123456789ab ;;
+  "inspect --format {{.Image}} 0123456789ab") echo sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+  "inspect --format {{.Image}} {{.State.Running}} 0123456789ab") echo "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa true" ;;
+  "inspect --format {{.Config.Image}} 0123456789ab") echo chat2api:old ;;
+  "image inspect --format {{.Id}} sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") echo sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+  "image inspect sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"|"image inspect chat2api-rollback-api:previous"|"tag sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa chat2api-rollback-api:previous") ;;
+  "image inspect --format {{.Id}} chat2api-rollback-api:previous"|"image inspect --format {{.Id}} chat2api:old") echo sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
   "tag chat2api-rollback-api:previous chat2api:old")
      echo restore-image >> "$TRACE"
      touch "$LIVE.rollback" ;;
   "stop --timeout "*|"rm -f "*|"kill "*) ;;
-  "tag sha256:oldimage chat2api:old")
+  "tag sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa chat2api:old")
      echo restore-image >> "$TRACE"
      touch "$LIVE.rollback" ;;
   "exec testcid python -c "*) cat "$LIVE" ;;
@@ -176,7 +180,7 @@ printf 200
         assert git("rev-parse", "HEAD") == old
         assert live.read_text().strip() == old
         if scenario == "wrong-sha":
-            assert events[4:] == ["image-check", "build", "deploy", "restore-image", "rollback-deploy"]
+            assert events[4:] == ["image-check", "build", "deploy", "restore-image", "rollback-deploy"], result.stdout + result.stderr + repr(status)
             assert status["rollback_succeeded"] is True
         else:
             assert "build" not in events

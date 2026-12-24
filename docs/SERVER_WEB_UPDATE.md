@@ -24,20 +24,13 @@ sudo bash scripts/install_chat2api_server_updater.sh
 
 更新入口由稳定的 `scripts/chat2api_server_update_bootstrap.sh` 接管：它先把目标提交的更新脚本提取到 `data/` 临时文件，再用全新的 Bash 进程执行，避免当前旧版 Bash 在 `git reset --hard` 后继续运行旧脚本。systemd 安装单元必须指向该 bootstrap，而不是直接指向 `chat2api_server_update.sh`。
 
-**从 v0.22.408 等尚未安装 bootstrap 的旧主机首次接管：** 旧版主机上仓库内该文件尚不存在，不能直接执行它。下载到仓库目录之外可避免把未跟踪文件留在 `scripts/` 中，触发更新器的工作区保护。先把稳定入口下载到仓库目录之外的 `/usr/local/sbin/`，再执行一次手工 bootstrap（命令会停止并在结束时恢复 path watcher；若已有更新请求或更新服务正在运行则会拒绝执行）：
+**从 v0.22.408 首次接管：** 该版本仓库已经包含稳定 bootstrap 脚本，但原 systemd unit 仍直接执行旧更新脚本。无需重新下载文件；在确认没有正在运行的更新服务、且不存在待处理更新请求后，在宿主机执行一次：
 
 ```bash
-sudo bash -c 'set -euo pipefail
-tmp="$(mktemp)"
-trap "rm -f \"$tmp\"" EXIT
-curl --fail --location --retry 2 --connect-timeout 10 --max-time 60 \
-  https://raw.githubusercontent.com/b8vipvip/chat2api/main/scripts/chat2api_server_update_bootstrap.sh \
-  --output "$tmp"
-install -m 0755 "$tmp" /usr/local/sbin/chat2api-server-update-bootstrap
-APP_DIR=/opt/chat2api bash /usr/local/sbin/chat2api-server-update-bootstrap --bootstrap'
+sudo bash /opt/chat2api/scripts/chat2api_server_update_bootstrap.sh --bootstrap
 ```
 
-此命令只安装并启动稳定入口，不直接改写生产容器。bootstrap 会先通过有界 SSH-443、SSH-22、HTTPS 顺序获取 main，再从目标提交提取更新脚本；只有目标更新器完成镜像快照、镜像校验、容器切换和健康检查后才报告成功。
+bootstrap 会暂停 path watcher，使用有界 SSH-443、SSH-22、HTTPS 顺序获取 main，从目标提交提取更新脚本并在全新的 Bash 进程中执行。目标更新器会先固定旧 API / video-renderer 镜像，再构建、切换并进行健康检查；完成后自动重装 systemd unit，使后续网页更新都经过稳定 bootstrap。若主机报告已有更新请求或更新服务正在运行，先检查 `data/admin-update-status.json` 和 systemd 状态，不要删除请求文件强行重试。
 
 ## GitHub 拉取链路
 
@@ -95,9 +88,11 @@ CHAT2API_PIP_SECONDARY_INDEX=https://mirrors.aliyun.com/pypi/simple
 8. 有界停止并删除旧 service container（不使用 `-v`），再从已验证镜像执行 `docker compose up -d --no-deps --no-build --pull never chat2api`；
 9. 轮询本机 `/version` 健康检查；
 10. 成功后写入 `data/deployment.json`；
-11. 如果切换后健康检查失败，自动 reset 回更新前提交、重新构建并恢复旧容器。
+11. 如果切换后健康检查失败，先从 `chat2api-rollback-api:previous` 与 `chat2api-rollback-renderer:previous` 校验并恢复更新前镜像标签，再以 `--no-build --pull never` 恢复旧容器并执行健康检查；回滚不访问 Registry，也不重新构建。
 
 正向部署前，更新器会将当前运行容器对应的镜像 ID 分别固定到 `chat2api-rollback-api:previous` 与 `chat2api-rollback-renderer:previous` 本地标签。回滚时必须先检查这些标签存在，并确认它们解析出的镜像 ID 与部署前记录完全一致，再将标签恢复到 Compose 原镜像引用。不得仅凭已捕获的 `sha256` ID 执行恢复，因为 BuildKit/Compose 构建可能替换服务标签；回滚路径禁止访问 Registry 或执行构建。
+
+如果运行中容器引用的旧镜像对象已经不在本机，更新器不再依赖 Docker Hub 或 GHCR 拉回旧镜像，而是先核对运行容器的 image ID 与容器仍处于运行状态，再从部署前源码提交读取对应的 `Dockerfile` / `Dockerfile.video-renderer`，提取原镜像的工作目录、环境变量、标签、入口和命令等运行配置。随后导出仍在运行的容器 rootfs，并用原 Dockerfile 配置重建一个本地回滚镜像；导出不包含挂载卷，业务数据仍留在原持久化卷。重建镜像通过导入检查（API 镜像还执行 `import app.entry`）后，才固定到独立回滚标签。旧源码、容器身份、rootfs 导出或重建检查任一步失败时立即中止，不构建、不停止或替换生产容器。
 
 更新状态保存到 `data/admin-update-status.json`，日志保存到 `data/admin-update.log`，所以服务重启期间页面重新连接后仍能恢复进度。
 

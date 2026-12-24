@@ -263,6 +263,8 @@ jobs:
             org.opencontainers.image.revision=${{ steps.candidate.outputs.sha }}
           build-args: |
             CHAT2API_BUILD_COMMIT=${{ steps.candidate.outputs.sha }}
+            CHAT2API_NODE_BASE_IMAGE=mirror.gcr.io/library/node:22-alpine
+            CHAT2API_PYTHON_BASE_IMAGE=mirror.gcr.io/library/python:3.12-slim
             CHAT2API_PIP_PRIMARY_INDEX=https://pypi.org/simple
             CHAT2API_PIP_SECONDARY_INDEX=https://pypi.org/simple
           tags: |
@@ -286,7 +288,7 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ steps.candidate.outputs.sha }}
           build-args: |
-            VIDEO_RENDERER_BASE_IMAGE=public.ecr.aws/docker/library/ubuntu:24.04
+            VIDEO_RENDERER_BASE_IMAGE=mirror.gcr.io/library/ubuntu:24.04
           tags: |
             ghcr.io/${{ github.repository }}-video-renderer:sha-${{ steps.candidate.outputs.sha }}
             ghcr.io/${{ github.repository }}-video-renderer:${{ steps.version.outputs.tag }}

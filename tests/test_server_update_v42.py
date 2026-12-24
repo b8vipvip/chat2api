@@ -375,7 +375,7 @@ def test_host_updater_retries_only_the_known_ubuntu_docker_hub_404():
     assert 'run_compose_build "" "public.ecr.aws/docker/library/ubuntu:24.04"' in updater
     assert "full Compose build" in updater
     smoke = (ROOT / ".github" / "workflows" / "production-image-smoke.yml").read_text(encoding="utf-8")
-    assert "--build-arg VIDEO_RENDERER_BASE_IMAGE=public.ecr.aws/docker/library/ubuntu:24.04" in smoke
+    assert "--build-arg VIDEO_RENDERER_BASE_IMAGE=mirror.gcr.io/library/ubuntu:24.04" in smoke
     assert "docker compose config -q" in updater
     bootstrap = (ROOT / "scripts" / "chat2api_server_update_bootstrap.sh").read_text(encoding="utf-8")
     assert 'grep -Fq "public.ecr.aws/docker/library/ubuntu:24.04" "$TEMP_SCRIPT"' in bootstrap
