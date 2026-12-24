@@ -57,6 +57,7 @@ def test_verified_image_handoff(tmp_path, manual, scenario, expected):
         if scenario == "low-disk":
             source = source.replace("shutil.disk_usage(path).free", "0")
         (scripts / name).write_text(source.replace("/run/chat2api-", str(tmp_path) + "/chat2api-"))
+    shutil.copy(ROOT / "scripts" / "chat2api_previous_image.py", scripts)
     shutil.copy(ROOT / "scripts" / "chat2api_update_storage.py", scripts)
     shutil.copy(ROOT / "scripts" / "chat2api_server_pins.py", scripts)
     (tools / "runtime_hotfix.py").write_text(CHECKS)
@@ -120,10 +121,11 @@ case "$*" in
        if [[ "$SCENARIO" != wrong-sha ]]; then cp "$LIVE.build" "$LIVE"; fi
      fi ;;
   "compose "*"ps -q chat2api") echo testcid ;;
-  "ps -aq "*) echo oldcid ;;
+  *"service=video-renderer"*) ;;
+  *"service=chat2api"*) echo oldcid ;;
   "inspect --format {{.Image}} oldcid") echo sha256:oldimage ;;
   "inspect --format {{.Config.Image}} oldcid") echo chat2api:old ;;
-  "image inspect sha256:oldimage"|"image inspect chat2api-rollback-api:previous"|"tag sha256:oldimage chat2api-rollback-api:previous") ;;
+  "image inspect sha256:oldimage"|"image inspect --format {{.Id}} sha256:oldimage"|"image inspect chat2api-rollback-api:previous"|"tag sha256:oldimage chat2api-rollback-api:previous") ;;
   "image inspect --format {{.Id}} chat2api-rollback-api:previous"|"image inspect --format {{.Id}} chat2api:old") echo sha256:oldimage ;;
   "tag chat2api-rollback-api:previous chat2api:old")
      echo restore-image >> "$TRACE"
