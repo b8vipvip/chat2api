@@ -22,7 +22,22 @@ sudo bash scripts/install_chat2api_server_updater.sh
 
 完成后，进入 chat2api 控制台 → **版本更新** 即可检查 GitHub main 并执行更新。
 
-更新入口由稳定的 `scripts/chat2api_server_update_bootstrap.sh` 接管：它先把目标提交的更新脚本提取到 `data/` 临时文件，再用全新的 Bash 进程执行，避免当前旧版 Bash 在 `git reset --hard` 后继续运行旧脚本。systemd 安装单元必须指向该 bootstrap，而不是直接指向 `chat2api_server_update.sh`。对于仍使用旧版直连入口的主机，可在没有正在运行的更新服务时执行一次 `sudo bash /opt/chat2api/scripts/chat2api_server_update_bootstrap.sh --bootstrap` 完成安全接管。
+更新入口由稳定的 `scripts/chat2api_server_update_bootstrap.sh` 接管：它先把目标提交的更新脚本提取到 `data/` 临时文件，再用全新的 Bash 进程执行，避免当前旧版 Bash 在 `git reset --hard` 后继续运行旧脚本。systemd 安装单元必须指向该 bootstrap，而不是直接指向 `chat2api_server_update.sh`。
+
+**从 v0.22.408 等尚未安装 bootstrap 的旧主机首次接管：** 旧版主机上该文件尚不存在，不能直接执行它。先从 GitHub 下载稳定入口，再执行一次手工 bootstrap（命令会停止并在结束时恢复 path watcher；若已有更新请求或更新服务正在运行则会拒绝执行）：
+
+```bash
+sudo bash -c 'set -euo pipefail
+tmp="$(mktemp)"
+trap "rm -f \"$tmp\"" EXIT
+curl --fail --location --retry 2 --connect-timeout 10 --max-time 60 \
+  https://raw.githubusercontent.com/b8vipvip/chat2api/main/scripts/chat2api_server_update_bootstrap.sh \
+  --output "$tmp"
+install -m 0755 "$tmp" /opt/chat2api/scripts/chat2api_server_update_bootstrap.sh
+APP_DIR=/opt/chat2api bash /opt/chat2api/scripts/chat2api_server_update_bootstrap.sh --bootstrap'
+```
+
+此命令只安装并启动稳定入口，不直接改写生产容器。bootstrap 会先通过有界 SSH-443、SSH-22、HTTPS 顺序获取 main，再从目标提交提取更新脚本；只有目标更新器完成镜像快照、镜像校验、容器切换和健康检查后才报告成功。
 
 ## GitHub 拉取链路
 
@@ -65,7 +80,7 @@ CHAT2API_PIP_SECONDARY_INDEX=https://mirrors.aliyun.com/pypi/simple
 
 ## 更新流程
 
-网页只会写入 `data/admin-update-request.json`。宿主机 `systemd.path` 检测到文件后启动固定脚本 `scripts/chat2api_server_update.sh`。
+网页只会写入 `data/admin-update-request.json`。宿主机 `systemd.path` 检测到文件后启动固定入口 `scripts/chat2api_server_update_bootstrap.sh`，由它提取并启动目标提交中的 `chat2api_server_update.sh`。
 
 脚本固定执行以下步骤：
 
