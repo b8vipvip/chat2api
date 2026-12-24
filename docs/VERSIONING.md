@@ -139,9 +139,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.411`
-- Chrome Bridge：`0.22.411`
-- Chrome Bundle / manifest：`0.22.411`
+- Server runtime / console：`0.22.412`
+- Chrome Bridge：`0.22.412`
+- Chrome Bundle / manifest：`0.22.412`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
