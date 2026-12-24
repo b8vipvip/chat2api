@@ -151,7 +151,8 @@ def test_reconcile_refuses_symlinked_compose_destination(tmp_path):
 
 
 
-def test_legacy_bootstrap_is_installed_outside_git_worktree():
+def test_v022408_legacy_bootstrap_uses_existing_tracked_entrypoint():
     docs = (ROOT / "docs" / "SERVER_WEB_UPDATE.md").read_text(encoding="utf-8")
-    assert "/usr/local/sbin/chat2api-server-update-bootstrap" in docs
-    assert "install -m 0755 \"$tmp\" /opt/chat2api/scripts/chat2api_server_update_bootstrap.sh" not in docs
+    assert "sudo bash /opt/chat2api/scripts/chat2api_server_update_bootstrap.sh --bootstrap" in docs
+    assert "无需重新下载文件" in docs
+    assert "raw.githubusercontent.com/b8vipvip/chat2api/main/scripts/chat2api_server_update_bootstrap.sh" not in docs
