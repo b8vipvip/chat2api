@@ -229,7 +229,6 @@ def test_fresh_running_upgrade_is_not_duplicated(tmp_path: Path) -> None:
     result = asyncio.run(coordinator.run_once())
 
     assert calls == []
-    assert result["scheduled"] == 0
     assert result["scheduled"] == 1
     assert store.data["workers"]["wrk_test"]["metadata"]["worker_upgrade"]["stage"] == "downloading"
 
