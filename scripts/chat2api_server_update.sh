@@ -27,6 +27,7 @@ USE_BUILD_CACHE="true"
 SMART_UPDATE_MODE="verified-image"
 SMART_HOTFIX_ATTEMPTED="false"
 FROM_COMMIT=""
+PREVIOUS_RUNTIME_VERSION=""
 TARGET_COMMIT=""
 ROLLBACK_COMMIT=""
 ROLLBACK_SUCCEEDED="false"
@@ -448,18 +449,43 @@ build_new_image() {
 }
 
 service_container_ids() {
+  local service="${1:-$COMPOSE_SERVICE}"
   # Query Docker directly instead of asking Compose to inspect/reconcile the
   # project. This remains usable even when a Compose recreate operation itself
   # is the component that is wedged.
   timeout --signal=TERM --kill-after=5s 15s \
     docker ps -aq \
       --filter "label=com.docker.compose.project.working_dir=${APP_DIR}" \
-      --filter "label=com.docker.compose.service=${COMPOSE_SERVICE}" 2>/dev/null || true
+      --filter "label=com.docker.compose.service=${service}" 2>/dev/null || true
+}
+
+ensure_previous_image_available() {
+  local image_id="$1" service="$2"
+  if docker image inspect "$image_id" >/dev/null 2>&1; then
+    return 0
+  fi
+  [[ -n "$PREVIOUS_RUNTIME_VERSION" ]] || {
+    log "previous $service image is missing and the old runtime release version cannot be determined"
+    return 1
+  }
+  log "previous $service image ID is missing locally; attempting exact-digest recovery from v$PREVIOUS_RUNTIME_VERSION"
+  if ! python3 "$APP_DIR/scripts/chat2api_previous_image.py" \
+    --image-id "$image_id" --service "$service" \
+    --release-version "$PREVIOUS_RUNTIME_VERSION" --from-commit "$FROM_COMMIT" \
+    --pull-timeout 240; then
+    log "exact previous-release image recovery failed for $service; refusing build and container mutation"
+    return 1
+  fi
+  docker image inspect "$image_id" >/dev/null 2>&1 || {
+    log "previous $service image is still unavailable after exact-digest recovery"
+    return 1
+  }
+  log "restored exact previous $service image ID from its immutable release digest"
 }
 
 snapshot_previous_images() {
   local api_id="" renderer_id=""
-  api_id="$(service_container_ids | head -n 1)"
+  api_id="$(service_container_ids "$COMPOSE_SERVICE" | head -n 1)"
   if [[ -z "$api_id" ]]; then
     PREVIOUS_IMAGES_SNAPSHOTTED="true"
     log "no previous API container exists (fresh installation); no rollback image is available"
@@ -472,7 +498,7 @@ snapshot_previous_images() {
     return 1
   }
 
-  renderer_id="$(docker compose ps -q video-renderer 2>/dev/null | head -n 1 || true)"
+  renderer_id="$(service_container_ids video-renderer | head -n 1)"
   if [[ -n "$renderer_id" ]]; then
     PREVIOUS_RENDERER_IMAGE_ID="$(docker inspect --format '{{.Image}}' "$renderer_id")"
     PREVIOUS_RENDERER_IMAGE_REF="$(docker inspect --format '{{.Config.Image}}' "$renderer_id")"
@@ -481,8 +507,10 @@ snapshot_previous_images() {
       return 1
     }
   fi
+  ensure_previous_image_available "$PREVIOUS_API_IMAGE_ID" chat2api || return 1
   docker tag "$PREVIOUS_API_IMAGE_ID" chat2api-rollback-api:previous || return 1
   if [[ -n "$PREVIOUS_RENDERER_IMAGE_ID" ]]; then
+    ensure_previous_image_available "$PREVIOUS_RENDERER_IMAGE_ID" video-renderer || return 1
     docker tag "$PREVIOUS_RENDERER_IMAGE_ID" chat2api-rollback-renderer:previous || return 1
   fi
   PREVIOUS_IMAGES_SNAPSHOTTED="true"
@@ -913,6 +941,16 @@ case "$remote_url" in
 esac
 
 FROM_COMMIT="$(git -C "$APP_DIR" rev-parse HEAD)"
+PREVIOUS_RUNTIME_VERSION="$(python3 - "$APP_DIR/app/runtime_contract.py" <<'PY'
+import re, sys
+try:
+    source = open(sys.argv[1], encoding="utf-8").read()
+except OSError:
+    source = ""
+match = re.search(r'^SERVER_RUNTIME_VERSION\\s*=\\s*"([0-9]+\\.[0-9]+\\.[0-9]+)"', source, re.M)
+print(match.group(1) if match else "")
+PY
+)"
 normalize_legacy_updater_mode
 tracked_dirty="$(git -C "$APP_DIR" status --porcelain --untracked-files=no)"
 if [[ "$REQUEST_ACTION" == "pin" ]]; then
