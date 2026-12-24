@@ -63,6 +63,9 @@ def test_installer_has_longer_bound_and_failure_hook():
     assert "TimeoutStartSec=75min" in source
     assert "ExecStopPost=/usr/bin/python3" in source
     assert "scripts/chat2api_update_reconcile.py" in source
+    assert "scripts/chat2api_server_update_bootstrap.sh" in source
+    assert "ExecStart=/bin/bash ${BOOTSTRAP_SCRIPT}" in source
+    assert "ExecStart=/bin/bash ${UPDATER_SCRIPT}" not in source
     assert "TimeoutStartSec=30min" not in source
 
 
@@ -145,3 +148,10 @@ def test_reconcile_refuses_symlinked_compose_destination(tmp_path):
     result = run_reconcile(tmp_path, "timeout")
     assert result.returncode == 1
     assert outside.read_text(encoding="utf-8") == "keep"
+
+
+
+def test_legacy_bootstrap_is_installed_outside_git_worktree():
+    docs = (ROOT / "docs" / "SERVER_WEB_UPDATE.md").read_text(encoding="utf-8")
+    assert "/usr/local/sbin/chat2api-server-update-bootstrap" in docs
+    assert "install -m 0755 \"$tmp\" /opt/chat2api/scripts/chat2api_server_update_bootstrap.sh" not in docs

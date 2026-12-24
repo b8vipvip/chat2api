@@ -20,7 +20,17 @@ class UpdaterImageRollbackTests(unittest.TestCase):
         self.assertIn("replace_chat2api_container \"rollback\"", rollback)
         self.assertNotIn("docker compose build", rollback)
         self.assertNotIn("docker compose pull", rollback)
-        self.assertIn('docker tag "$PREVIOUS_API_IMAGE_ID" "$PREVIOUS_API_IMAGE_REF"', script)
+        restore = script.split("\nrestore_previous_image_tags() {", 1)[1].split("\nwait_renderer_healthy()", 1)[0]
+        self.assertIn('api_backup_ref="chat2api-rollback-api:previous"', restore)
+        self.assertIn('renderer_backup_ref="chat2api-rollback-renderer:previous"', restore)
+        self.assertIn('docker image inspect "$api_backup_ref"', restore)
+        self.assertIn('docker tag "$api_backup_ref" "$PREVIOUS_API_IMAGE_REF"', restore)
+        self.assertIn('docker tag "$renderer_backup_ref" "$PREVIOUS_RENDERER_IMAGE_REF"', restore)
+        self.assertIn('if [[ "$retained_id" != "$PREVIOUS_API_IMAGE_ID" ]]; then', restore)
+        self.assertIn('if [[ "$retained_id" != "$PREVIOUS_RENDERER_IMAGE_ID" ]]; then', restore)
+        self.assertNotIn('docker tag "$PREVIOUS_API_IMAGE_ID" "$PREVIOUS_API_IMAGE_REF"', restore)
+        self.assertNotIn("docker compose build", restore)
+        self.assertNotIn("docker compose pull", restore)
 
     def test_snapshot_is_only_taken_for_forward_deployment(self):
         script = (ROOT / "scripts/chat2api_server_update.sh").read_text()

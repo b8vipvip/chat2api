@@ -22,6 +22,23 @@ sudo bash scripts/install_chat2api_server_updater.sh
 
 完成后，进入 chat2api 控制台 → **版本更新** 即可检查 GitHub main 并执行更新。
 
+更新入口由稳定的 `scripts/chat2api_server_update_bootstrap.sh` 接管：它先把目标提交的更新脚本提取到 `data/` 临时文件，再用全新的 Bash 进程执行，避免当前旧版 Bash 在 `git reset --hard` 后继续运行旧脚本。systemd 安装单元必须指向该 bootstrap，而不是直接指向 `chat2api_server_update.sh`。
+
+**从 v0.22.408 等尚未安装 bootstrap 的旧主机首次接管：** 旧版主机上仓库内该文件尚不存在，不能直接执行它。下载到仓库目录之外可避免把未跟踪文件留在 `scripts/` 中，触发更新器的工作区保护。先把稳定入口下载到仓库目录之外的 `/usr/local/sbin/`，再执行一次手工 bootstrap（命令会停止并在结束时恢复 path watcher；若已有更新请求或更新服务正在运行则会拒绝执行）：
+
+```bash
+sudo bash -c 'set -euo pipefail
+tmp="$(mktemp)"
+trap "rm -f \"$tmp\"" EXIT
+curl --fail --location --retry 2 --connect-timeout 10 --max-time 60 \
+  https://raw.githubusercontent.com/b8vipvip/chat2api/main/scripts/chat2api_server_update_bootstrap.sh \
+  --output "$tmp"
+install -m 0755 "$tmp" /usr/local/sbin/chat2api-server-update-bootstrap
+APP_DIR=/opt/chat2api bash /usr/local/sbin/chat2api-server-update-bootstrap --bootstrap'
+```
+
+此命令只安装并启动稳定入口，不直接改写生产容器。bootstrap 会先通过有界 SSH-443、SSH-22、HTTPS 顺序获取 main，再从目标提交提取更新脚本；只有目标更新器完成镜像快照、镜像校验、容器切换和健康检查后才报告成功。
+
 ## GitHub 拉取链路
 
 从 Server Runtime `v0.22.30` 起，宿主机更新助手不再把一次 HTTPS 连接长时间阻塞当作唯一拉取路径，而是按下面顺序自动容灾：
@@ -63,7 +80,7 @@ CHAT2API_PIP_SECONDARY_INDEX=https://mirrors.aliyun.com/pypi/simple
 
 ## 更新流程
 
-网页只会写入 `data/admin-update-request.json`。宿主机 `systemd.path` 检测到文件后启动固定脚本 `scripts/chat2api_server_update.sh`。
+网页只会写入 `data/admin-update-request.json`。宿主机 `systemd.path` 检测到文件后启动固定入口 `scripts/chat2api_server_update_bootstrap.sh`，由它提取并启动目标提交中的 `chat2api_server_update.sh`。
 
 脚本固定执行以下步骤：
 
@@ -74,10 +91,13 @@ CHAT2API_PIP_SECONDARY_INDEX=https://mirrors.aliyun.com/pypi/simple
 5. 使用 `SSH-443 → SSH-22 → HTTPS` 有界自动容灾拉取 GitHub main；
 6. 切换到远端 main；
 7. 优先读取目标版本 GitHub Release 的 `images.json`，按不可变 digest 拉取并校验 GHCR 镜像的仓库、平台、源码 SHA 与 OCI 标签；即使本机 `docker-compose.yml` 有端口、卷、环境变量或资源限制等本地覆盖，也保留这些配置并复用云端镜像。只有目标版本没有可验证的 Release 镜像，或 Dockerfile 与目标提交不一致时，才回退到宿主机 `docker compose build`；
+   - 每个 GHCR 镜像拉取最多等待 240 秒；单个镜像超时或验证失败即停止云端镜像路径，转入已验证提交的本地 BuildKit 构建，避免单个 Registry 请求阻塞 15 分钟。
 8. 有界停止并删除旧 service container（不使用 `-v`），再从已验证镜像执行 `docker compose up -d --no-deps --no-build --pull never chat2api`；
 9. 轮询本机 `/version` 健康检查；
 10. 成功后写入 `data/deployment.json`；
 11. 如果切换后健康检查失败，自动 reset 回更新前提交、重新构建并恢复旧容器。
+
+正向部署前，更新器会将当前运行容器对应的镜像 ID 分别固定到 `chat2api-rollback-api:previous` 与 `chat2api-rollback-renderer:previous` 本地标签。回滚时必须先检查这些标签存在，并确认它们解析出的镜像 ID 与部署前记录完全一致，再将标签恢复到 Compose 原镜像引用。不得仅凭已捕获的 `sha256` ID 执行恢复，因为 BuildKit/Compose 构建可能替换服务标签；回滚路径禁止访问 Registry 或执行构建。
 
 更新状态保存到 `data/admin-update-status.json`，日志保存到 `data/admin-update.log`，所以服务重启期间页面重新连接后仍能恢复进度。
 
