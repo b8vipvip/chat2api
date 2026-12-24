@@ -169,7 +169,9 @@ def test_manual_required_handoff_survives_server_restart_and_blocks_auto_retry(t
     assert retry.status_code == 200
     assert retry.json()["queued"] is True
     assert new_registry.sent[-1][1]["type"] == "worker.login.start.v154"
-    assert "manual_required_at" not in new_app.state.worker_login_vault.get("windows-1")
+    profile_after_retry = new_app.state.worker_login_vault.get("windows-1")
+    assert profile_after_retry is not None
+    assert "manual_required_at" not in profile_after_retry
 
 
 def test_worker_login_secure_dispatch_and_secret_isolation(tmp_path: Path) -> None:
