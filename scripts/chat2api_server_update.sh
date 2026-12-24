@@ -490,17 +490,52 @@ snapshot_previous_images() {
 }
 
 restore_previous_image_tags() {
+  local api_backup_ref="chat2api-rollback-api:previous"
+  local renderer_backup_ref="chat2api-rollback-renderer:previous"
+  local retained_id=""
+
   [[ "$PREVIOUS_API_IMAGE_ID" == sha256:* && -n "$PREVIOUS_API_IMAGE_REF" ]] || {
-    log "previous API image ID was not captured; refusing to rebuild rollback image from registries"
+    log "previous API image snapshot is incomplete; refusing registry/build rollback"
     return 1
   }
-  docker image inspect "$PREVIOUS_API_IMAGE_ID" >/dev/null
-  docker tag "$PREVIOUS_API_IMAGE_ID" "$PREVIOUS_API_IMAGE_REF"
-  if [[ -n "$PREVIOUS_RENDERER_IMAGE_ID" ]]; then
-    docker image inspect "$PREVIOUS_RENDERER_IMAGE_ID" >/dev/null
-    docker tag "$PREVIOUS_RENDERER_IMAGE_ID" "$PREVIOUS_RENDERER_IMAGE_REF"
+
+  # BuildKit/Compose may replace the original service tag during the forward
+  # build. The dedicated rollback tag is the durable local reference captured
+  # before that build; never address the old image by its now-stale ID alone.
+  if ! docker image inspect "$api_backup_ref" >/dev/null 2>&1; then
+    log "retained API rollback tag is missing: $api_backup_ref"
+    return 1
   fi
-  log "restored previous image tags directly from retained local image IDs"
+  retained_id="$(docker image inspect --format '{{.Id}}' "$api_backup_ref")" || return 1
+  if [[ "$retained_id" != "$PREVIOUS_API_IMAGE_ID" ]]; then
+    log "retained API rollback tag ID mismatch: expected=$PREVIOUS_API_IMAGE_ID actual=$retained_id"
+    return 1
+  fi
+  docker tag "$api_backup_ref" "$PREVIOUS_API_IMAGE_REF" || return 1
+  retained_id="$(docker image inspect --format '{{.Id}}' "$PREVIOUS_API_IMAGE_REF")" || return 1
+  [[ "$retained_id" == "$PREVIOUS_API_IMAGE_ID" ]] || {
+    log "restored API image reference does not match the captured image ID"
+    return 1
+  }
+
+  if [[ -n "$PREVIOUS_RENDERER_IMAGE_ID" ]]; then
+    if ! docker image inspect "$renderer_backup_ref" >/dev/null 2>&1; then
+      log "retained video-renderer rollback tag is missing: $renderer_backup_ref"
+      return 1
+    fi
+    retained_id="$(docker image inspect --format '{{.Id}}' "$renderer_backup_ref")" || return 1
+    if [[ "$retained_id" != "$PREVIOUS_RENDERER_IMAGE_ID" ]]; then
+      log "retained video-renderer rollback tag ID mismatch: expected=$PREVIOUS_RENDERER_IMAGE_ID actual=$retained_id"
+      return 1
+    fi
+    docker tag "$renderer_backup_ref" "$PREVIOUS_RENDERER_IMAGE_REF" || return 1
+    retained_id="$(docker image inspect --format '{{.Id}}' "$PREVIOUS_RENDERER_IMAGE_REF")" || return 1
+    [[ "$retained_id" == "$PREVIOUS_RENDERER_IMAGE_ID" ]] || {
+      log "restored video-renderer image reference does not match the captured image ID"
+      return 1
+    }
+  fi
+  log "restored previous API and video-renderer tags from verified retained rollback references"
 }
 
 wait_renderer_healthy() {
