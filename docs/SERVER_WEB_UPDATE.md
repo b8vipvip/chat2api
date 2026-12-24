@@ -87,7 +87,7 @@ CHAT2API_PIP_SECONDARY_INDEX=https://mirrors.aliyun.com/pypi/simple
 8. 有界停止并删除旧 service container（不使用 `-v`），再从已验证镜像执行 `docker compose up -d --no-deps --no-build --pull never chat2api`；
 9. 轮询本机 `/version` 健康检查；
 10. 成功后写入 `data/deployment.json`；
-11. 如果切换后健康检查失败，自动 reset 回更新前提交、重新构建并恢复旧容器。
+11. 如果切换后健康检查失败，先从 `chat2api-rollback-api:previous` 与 `chat2api-rollback-renderer:previous` 校验并恢复更新前镜像标签，再以 `--no-build --pull never` 恢复旧容器并执行健康检查；回滚不访问 Registry，也不重新构建。
 
 正向部署前，更新器会将当前运行容器对应的镜像 ID 分别固定到 `chat2api-rollback-api:previous` 与 `chat2api-rollback-renderer:previous` 本地标签。回滚时必须先检查这些标签存在，并确认它们解析出的镜像 ID 与部署前记录完全一致，再将标签恢复到 Compose 原镜像引用。不得仅凭已捕获的 `sha256` ID 执行恢复，因为 BuildKit/Compose 构建可能替换服务标签；回滚路径禁止访问 Registry 或执行构建。
 
