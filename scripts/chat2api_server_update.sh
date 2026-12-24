@@ -460,7 +460,7 @@ service_container_ids() {
       --filter "label=com.docker.compose.project.working_dir=${APP_DIR}" \
       --filter "label=com.docker.compose.service=${service}" 2>/dev/null || true)"
   if [[ -n "$running" ]]; then
-    printf '%s\\n' "$running"
+    printf '%s\n' "$running"
     return 0
   fi
   timeout --signal=TERM --kill-after=5s 15s \
