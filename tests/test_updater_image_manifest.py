@@ -96,3 +96,23 @@ def test_reject_renderer_digest_mismatch():
     data["images"]["video-renderer"]["reference"] = data["images"]["chat2api"]["reference"]
     with pytest.raises(ValueError):
         validate_manifest(data, COMMIT, TAG)
+
+
+def test_pull_timeout_is_bounded_before_local_build_fallback():
+    import subprocess
+    from chat2api_image_manifest import pull_verified_images
+
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs))
+        if args[1] == "pull":
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        raise AssertionError("image inspection must not run after a pull timeout")
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        pull_verified_images(manifest(), COMMIT, TAG, run=run)
+
+    assert len(calls) == 1
+    assert calls[0][0][1] == "pull"
+    assert calls[0][1]["timeout"] == 240
