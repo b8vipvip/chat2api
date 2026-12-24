@@ -35,7 +35,7 @@
 
 ## 连接安全与部署
 
-必须使用正确配置的 TLS / `wss` 连接，或仅用于可信本机回环环境的明文连接。通过 TLS 反向代理部署时，确保 ASGI 能识别 HTTPS/WSS；如果 ASGI 实际看到的是远端明文 `ws`，恢复自动降级为人工登录，**不会下发密码**。不要通过不可信的中间代理发送账号密码。
+必须使用正确配置的 TLS / `wss` 连接，或仅用于可信本机回环环境的明文连接。通过 TLS 反向代理部署时，确保 ASGI 能识别 HTTPS/WSS；如果 ASGI 实际看到的是远端明文 `ws`，恢复自动降级为人工登录，**不会下发密码**。不要通过不可信的中间代理发送账号密码。 Docker 默认网络的 Nginx 网关需加入 Uvicorn `--forwarded-allow-ips` 可信列表；当前 Compose 网关为 `172.19.0.1`，Dockerfile 默认只信任 `127.0.0.1,::1,172.19.0.1`，并可通过 `.env` 中的 `CHAT2API_FORWARDED_ALLOW_IPS` 按实际网关地址覆盖。不要设置为 `*`。
 
 扩展只在恢复期间的临时内存持有账号密码与六位 OTP；不写入 `chrome.storage.local` 或 `chrome.storage.session`，不包含在 Worker 元数据或常规日志中。网络上仍需依靠 TLS 和管理员授权来保护凭据。
 
