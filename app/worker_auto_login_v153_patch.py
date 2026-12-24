@@ -236,7 +236,11 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
 
     def runtime(worker_id: str) -> dict[str, Any]:
         attempt = attempts.get(worker_id)
-        if attempt and attempt.get("status") in {"starting", "opening", "automating", "waiting_otp", "manual_required", "logging_out"}:
+        # manual_required is a terminal hand-off state, not a live automation
+        # task. The Worker has stopped autofill and is waiting for a human to
+        # complete CAPTCHA/extra verification; timing it out later incorrectly
+        # converts a safe hand-off into a failed login and consumes retry budget.
+        if attempt and attempt.get("status") in {"starting", "opening", "automating", "waiting_otp", "logging_out"}:
             if time.monotonic() - float(attempt.get("monotonic") or 0) > RECOVERY_TIMEOUT_SECONDS:
                 attempt["status"] = "timeout"
                 attempt["progress"] = "Worker 登录任务超过 180 秒没有完成，服务端已终止本次任务；请检查 Worker 扩展状态后重新触发"
@@ -285,8 +289,13 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
             now = time.monotonic()
             latest = runtime(worker_id)
             age = now - float(latest.get("monotonic") or 0)
-            if latest.get("status") in {"starting", "opening", "automating", "waiting_otp", "manual_required"}:
+            if latest.get("status") in {"starting", "opening", "automating", "waiting_otp"}:
                 return {"queued": False, "reason": "in_progress", "status": latest["status"]}
+            # A challenge requires a person, not another automatic credential
+            # submission. Keep the hand-off stable until an administrator
+            # explicitly retries or saves a new profile.
+            if latest.get("status") == "manual_required" and not forced:
+                return {"queued": False, "reason": "manual_required", "status": "manual_required"}
             if not forced and failure_count(worker_id) >= MAX_RECOVERY_FAILURES:
                 latest["status"] = "paused"
                 return {"queued": False, "reason": "max_failures", "status": "paused"}
@@ -477,6 +486,8 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
                 attempts[worker_id]["status"] = "offline"
                 raise HTTPException(503, "人工登录窗口无法打开") from None
             attempts[worker_id]["status"] = "manual_required"
+            attempts[worker_id]["finished_at"] = int(time.time())
+            attempts[worker_id]["progress"] = "已停止自动填写，等待人工完成登录验证"
             return {"queued": True, "status": "manual_required", "attempt_id": attempt_id}
 
     previous_touch = registry.touch
@@ -509,7 +520,9 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
                 if ack_state in {"failed", "logout_failed"}:
                     attempt["finished_at"] = int(time.time())
                     record_failure(worker_id)
-                elif ack_state in {"logged_in", "logged_out"}:
+                elif ack_state in {"manual_required", "logged_in", "logged_out"}:
+                    # CAPTCHA/extra verification is a completed automation
+                    # attempt with an explicit human hand-off, not a failure.
                     attempt["finished_at"] = int(time.time())
                 if ack_state == "logged_out":
                     failures.pop(worker_id, None)
