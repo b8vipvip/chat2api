@@ -947,7 +947,7 @@ try:
     source = open(sys.argv[1], encoding="utf-8").read()
 except OSError:
     source = ""
-match = re.search(r'^SERVER_RUNTIME_VERSION\\s*=\\s*"([0-9]+\\.[0-9]+\\.[0-9]+)"', source, re.M)
+match = re.search(r'^SERVER_RUNTIME_VERSION\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"', source, re.M)
 print(match.group(1) if match else "")
 PY
 )"
