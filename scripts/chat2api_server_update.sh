@@ -228,6 +228,13 @@ except FileNotFoundError:
     value = "" if stamp.is_symlink() else os.environ.get("CHAT2API_BUILD_COMMIT", "")
 print(value)
 ' 2>/dev/null)" || sha=""
+  if [[ ! "$sha" =~ ^[a-f0-9]{40}$ ]]; then
+    # Imported rollback images preserve the exact pre-update Dockerfile labels.
+    # A container export/import may not retain an environment-only build stamp,
+    # so use the immutable OCI revision label as the final identity source.
+    sha="$(timeout --signal=TERM --kill-after=3s 8s docker inspect \
+      --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$cid" 2>/dev/null)" || sha=""
+  fi
   [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || sha=""
   printf '%s' "$sha"
 }
