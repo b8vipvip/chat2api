@@ -18,8 +18,9 @@ def _write(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
-def _worker(*, agent: str = TARGET_AGENT_VERSION, bundle: str = CHROME_BRIDGE_BUNDLE_VERSION) -> dict:
-    return {"worker_id":"wrk_test","name":"ubuntu03","token_hash":"test","revoked_at":None,"created_at":"2026-08-29T00:00:00Z","last_seen_at":"2026-08-29T00:00:00Z","status":"ready","network_status":"ok","proxy_status":"connected","chatgpt_status":"ready","extension_client_id":"ext_test","extension_device_id":"device_test","hostname":"ubuntu03","platform":"linux","arch":"x86_64","os_version":"Ubuntu","agent_version":agent,"chrome_bridge_version":bundle,"metadata":{}}
+def _worker(*, agent: str = TARGET_AGENT_VERSION, bundle: str = CHROME_BRIDGE_BUNDLE_VERSION, controller: str = "") -> dict:
+    metadata = {"controller_worker_id": controller} if controller else {}
+    return {"worker_id":"wrk_test","name":"ubuntu03","token_hash":"test","revoked_at":None,"created_at":"2026-08-29T00:00:00Z","last_seen_at":"2026-08-29T00:00:00Z","status":"ready","network_status":"ok","proxy_status":"connected","chatgpt_status":"ready","extension_client_id":"ext_test","extension_device_id":"device_test","hostname":"ubuntu03","platform":"linux","arch":"x86_64","os_version":"Ubuntu","agent_version":agent,"chrome_bridge_version":bundle,"metadata":metadata}
 
 
 def _coordinator(tmp_path: Path, *, worker: dict, online: bool = True):
@@ -30,7 +31,8 @@ def _coordinator(tmp_path: Path, *, worker: dict, online: bool = True):
     async def send(worker_id: str, command: str, arguments: dict, *, wait: bool, timeout: float):
         calls.append((worker_id, command))
         return {"accepted": True, "result": {"ok": True, "scheduled": True, "unit": "chat2api-upgrade"}}
-    state = SimpleNamespace(settings=SimpleNamespace(data_dir=tmp_path), linux_workers=store, worker_sockets={worker["worker_id"]: object()} if online else {}, send_linux_worker_command=send)
+    controller_id = str((worker.get("metadata") or {}).get("controller_worker_id") or worker["worker_id"])
+    state = SimpleNamespace(settings=SimpleNamespace(data_dir=tmp_path), linux_workers=store, worker_sockets={controller_id: object()} if online else {}, send_linux_worker_command=send)
     app = SimpleNamespace(state=state)
     _write(tmp_path / "deployment.json", {"commit": TARGET, "previous_commit": PREVIOUS})
     _write(tmp_path / "admin-update-status.json", {"status": "succeeded"})
@@ -133,6 +135,39 @@ def test_force_refresh_is_completed_only_after_upgrade_terminal_success(tmp_path
     assert sync["state"] == "synced"
     assert sync["last_synced_commit"] == TARGET
     assert len(calls) == 1
+
+
+
+def test_child_worker_update_uses_online_device_controller_socket(tmp_path: Path) -> None:
+    controller_id = "wrk_controller"
+    worker = _worker(bundle="0.8.7", controller=controller_id)
+    coordinator, store, calls = _coordinator(tmp_path, worker=worker, online=True)
+    coordinator._compare_decision = _decision(False)
+
+    result = asyncio.run(coordinator.run_once())
+
+    # The physical controller owns the websocket, but the command remains
+    # scoped to the requested child Worker ID and its Chrome Profile.
+    assert calls == [("wrk_test", "upgrade_worker")]
+    assert result["scheduled"] == 1
+    assert result["pending_offline"] == 0
+    assert result["workers"][0]["online"] is True
+    sync = store.data["workers"]["wrk_test"]["metadata"]["server_update_sync"]
+    assert sync["state"] == "scheduled"
+
+
+def test_child_worker_is_offline_when_its_controller_socket_is_missing(tmp_path: Path) -> None:
+    controller_id = "wrk_controller"
+    worker = _worker(bundle="0.8.7", controller=controller_id)
+    coordinator, store, calls = _coordinator(tmp_path, worker=worker, online=False)
+    coordinator._compare_decision = _decision(False)
+
+    result = asyncio.run(coordinator.run_once())
+
+    assert calls == []
+    assert result["pending_offline"] == 1
+    assert result["workers"][0]["online"] is False
+    assert store.data["workers"]["wrk_test"]["metadata"]["server_update_sync"]["state"] == "pending-offline"
 
 
 def test_runtime_and_entry_expose_auto_sync_contract() -> None:
