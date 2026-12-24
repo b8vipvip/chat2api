@@ -144,6 +144,35 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
     failures: dict[str, list[float]] = {}
     lock = asyncio.Lock()
 
+    # Migrate a human-verification hand-off reported before durable markers
+    # existed. Registry metadata is persisted independently of this process's
+    # in-memory attempts map, so it is the recovery source after a restart.
+    for client_id, client in list(registry.clients.items()):
+        metadata = client.metadata if isinstance(client.metadata, dict) else {}
+        if str(metadata.get("worker_login_recovery_state") or "") != "manual_required":
+            continue
+        worker = linux.worker_for_extension(client_id)
+        worker_id = str(worker.get("worker_id") or "") if worker else client_id
+        profile = vault.get(worker_id)
+        if not profile or not profile.get("enabled"):
+            continue
+        checked_at = int(metadata.get("chatgpt_login_checked_at_ms") or 0)
+        fresh_ready = (
+            str(metadata.get("chatgpt_login_state") or "").lower() == "ready"
+            and metadata.get("chatgpt_login_composer_ready") is True
+            and 0 <= int(time.time() * 1000) - checked_at <= OBSERVATION_MAX_AGE_MS
+        )
+        if fresh_ready:
+            profile.pop("manual_required_at", None)
+            profile.pop("manual_required_attempt_id", None)
+        else:
+            profile.setdefault("manual_required_at", int(time.time()))
+            profile.setdefault(
+                "manual_required_attempt_id",
+                str(metadata.get("worker_login_attempt_id") or ""),
+            )
+        vault.put(worker_id, profile)
+
     def failure_count(worker_id: str) -> int:
         now = time.monotonic()
         rows = [stamp for stamp in failures.get(worker_id, []) if now - stamp < FAILURE_WINDOW_SECONDS]
@@ -296,6 +325,15 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
             # explicitly retries or saves a new profile.
             if latest.get("status") == "manual_required" and not forced:
                 return {"queued": False, "reason": "manual_required", "status": "manual_required"}
+            # The in-memory attempt map is intentionally ephemeral. Persist the
+            # human hand-off marker inside the encrypted Worker profile so a
+            # service restart cannot silently re-trigger credential submission.
+            if profile.get("manual_required_at"):
+                if not forced:
+                    return {"queued": False, "reason": "manual_required", "status": "manual_required"}
+                profile.pop("manual_required_at", None)
+                profile.pop("manual_required_attempt_id", None)
+                vault.put(worker_id, profile)
             if not forced and failure_count(worker_id) >= MAX_RECOVERY_FAILURES:
                 latest["status"] = "paused"
                 return {"queued": False, "reason": "max_failures", "status": "paused"}
@@ -488,6 +526,11 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
             attempts[worker_id]["status"] = "manual_required"
             attempts[worker_id]["finished_at"] = int(time.time())
             attempts[worker_id]["progress"] = "已停止自动填写，等待人工完成登录验证"
+            profile = vault.get(worker_id)
+            if profile:
+                profile["manual_required_at"] = int(time.time())
+                profile["manual_required_attempt_id"] = attempt_id
+                vault.put(worker_id, profile)
             return {"queued": True, "status": "manual_required", "attempt_id": attempt_id}
 
     previous_touch = registry.touch
@@ -524,6 +567,12 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
                     # CAPTCHA/extra verification is a completed automation
                     # attempt with an explicit human hand-off, not a failure.
                     attempt["finished_at"] = int(time.time())
+                    if ack_state == "manual_required":
+                        profile = vault.get(worker_id)
+                        if profile:
+                            profile["manual_required_at"] = int(time.time())
+                            profile["manual_required_attempt_id"] = ack_id
+                            vault.put(worker_id, profile)
                 if ack_state == "logged_out":
                     failures.pop(worker_id, None)
         progress = str(metadata.get("worker_login_progress") or "").strip()
@@ -565,6 +614,12 @@ def install_worker_auto_login_v153_patch(app: FastAPI) -> FastAPI:
 
         if fresh and state == "ready" and metadata.get("chatgpt_login_composer_ready") is True:
             observations.pop(worker_id, None)
+            # A real, fresh authenticated session completes any persisted
+            # human hand-off and re-enables future automatic recovery.
+            profile = vault.get(worker_id)
+            if profile and profile.pop("manual_required_at", None) is not None:
+                profile.pop("manual_required_attempt_id", None)
+                vault.put(worker_id, profile)
             # A stale cached ready must never mark a new login attempt complete.
             if attempt and checked_at >= int(attempt.get("started_at_ms") or 0):
                 attempt["status"] = "logged_in"
