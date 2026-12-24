@@ -528,7 +528,7 @@ restore_previous_image_tags() {
   local renderer_backup_ref="chat2api-rollback-renderer:previous"
   local retained_id=""
 
-  [[ "$PREVIOUS_API_IMAGE_ID" == sha256:* && -n "$PREVIOUS_API_IMAGE_REF" ]] || {
+  [[ "$PREVIOUS_API_ROLLBACK_IMAGE_ID" == sha256:* && -n "$PREVIOUS_API_IMAGE_REF" ]] || {
     log "previous API image snapshot is incomplete; refusing registry/build rollback"
     return 1
   }
