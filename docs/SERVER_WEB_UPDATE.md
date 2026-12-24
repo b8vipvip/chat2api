@@ -74,6 +74,7 @@ CHAT2API_PIP_SECONDARY_INDEX=https://mirrors.aliyun.com/pypi/simple
 5. 使用 `SSH-443 → SSH-22 → HTTPS` 有界自动容灾拉取 GitHub main；
 6. 切换到远端 main；
 7. 优先读取目标版本 GitHub Release 的 `images.json`，按不可变 digest 拉取并校验 GHCR 镜像的仓库、平台、源码 SHA 与 OCI 标签；即使本机 `docker-compose.yml` 有端口、卷、环境变量或资源限制等本地覆盖，也保留这些配置并复用云端镜像。只有目标版本没有可验证的 Release 镜像，或 Dockerfile 与目标提交不一致时，才回退到宿主机 `docker compose build`；
+   - 每个 GHCR 镜像拉取最多等待 240 秒；单个镜像超时或验证失败即停止云端镜像路径，转入已验证提交的本地 BuildKit 构建，避免单个 Registry 请求阻塞 15 分钟。
 8. 有界停止并删除旧 service container（不使用 `-v`），再从已验证镜像执行 `docker compose up -d --no-deps --no-build --pull never chat2api`；
 9. 轮询本机 `/version` 健康检查；
 10. 成功后写入 `data/deployment.json`；
