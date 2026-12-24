@@ -1,5 +1,15 @@
 # chat2api 版本契约
 
+## v0.22.412
+
+- 修复旧版宿主机更新进程在 Git checkout 后继续执行旧 Bash 代码的问题：systemd 统一经稳定 bootstrap 启动，从目标提交提取更新脚本并在全新 Bash 进程执行。
+- 旧 API 与 video-renderer 镜像在 BuildKit 构建前固定到独立回滚标签；回滚时校验保留标签解析出的镜像 ID 后恢复，不再使用可能失效的旧 SHA ID。
+- GHCR 不可变镜像拉取每个镜像最多等待 240 秒，超时后安全回退到已通过精确 SHA 验证的本地构建。
+- Server runtime、Chrome Bridge 与 Worker Bundle 同步升级至 `0.22.412`；Python package 保持 `0.7.4`，Linux Worker Agent 保持 `0.3.16`。
+- 生产主机仍需执行 bootstrap 实机更新，验收容器切换、健康检查与失败回滚。
+
+## v0.22.411
+
 ## v0.22.411
 
 - 修复生产更新器在 BuildKit 构建覆盖 Compose 镜像标签后才保存旧镜像 ID 的时序问题。现在在构建前固定 API 与 video-renderer 回滚镜像；快照失败时不构建、不停止生产容器。
