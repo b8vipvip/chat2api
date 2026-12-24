@@ -224,10 +224,6 @@ class AdminSessionStore:
             with lock_path.open("a+b") as lock_file:
                 if os.name == "nt":
                     import msvcrt
-                    lock_file.seek(0, os.SEEK_END)
-                    if lock_file.tell() == 0:
-                        lock_file.write(b"\\0")
-                        lock_file.flush()
                     lock_file.seek(0)
                     msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
                     def unlock():
@@ -239,6 +235,11 @@ class AdminSessionStore:
                     def unlock():
                         fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
                 try:
+                    if os.name == "nt":
+                        lock_file.seek(0, os.SEEK_END)
+                        if lock_file.tell() == 0:
+                            lock_file.write(b"\0")
+                            lock_file.flush()
                     self._load()
                     yield
                 finally:
