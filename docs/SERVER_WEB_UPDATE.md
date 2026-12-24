@@ -22,6 +22,8 @@ sudo bash scripts/install_chat2api_server_updater.sh
 
 完成后，进入 chat2api 控制台 → **版本更新** 即可检查 GitHub main 并执行更新。
 
+更新入口由稳定的 `scripts/chat2api_server_update_bootstrap.sh` 接管：它先把目标提交的更新脚本提取到 `data/` 临时文件，再用全新的 Bash 进程执行，避免当前旧版 Bash 在 `git reset --hard` 后继续运行旧脚本。systemd 安装单元必须指向该 bootstrap，而不是直接指向 `chat2api_server_update.sh`。对于仍使用旧版直连入口的主机，可在没有正在运行的更新服务时执行一次 `sudo bash /opt/chat2api/scripts/chat2api_server_update_bootstrap.sh --bootstrap` 完成安全接管。
+
 ## GitHub 拉取链路
 
 从 Server Runtime `v0.22.30` 起，宿主机更新助手不再把一次 HTTPS 连接长时间阻塞当作唯一拉取路径，而是按下面顺序自动容灾：
