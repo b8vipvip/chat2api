@@ -122,16 +122,17 @@ case "$*" in
      fi ;;
   "compose "*"ps -q chat2api") echo testcid ;;
   *"service=video-renderer"*) ;;
-  *"service=chat2api"*) echo oldcid ;;
-  "inspect --format {{.Image}} oldcid") echo sha256:oldimage ;;
-  "inspect --format {{.Config.Image}} oldcid") echo chat2api:old ;;
-  "image inspect sha256:oldimage"|"image inspect --format {{.Id}} sha256:oldimage"|"image inspect chat2api-rollback-api:previous"|"tag sha256:oldimage chat2api-rollback-api:previous") ;;
-  "image inspect --format {{.Id}} chat2api-rollback-api:previous"|"image inspect --format {{.Id}} chat2api:old") echo sha256:oldimage ;;
+  *"service=chat2api"*) echo 0123456789ab ;;
+  "inspect --format {{.Image}} 0123456789ab") echo sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+  "inspect --format {{.Image}} {{.State.Running}} 0123456789ab") echo "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa true" ;;
+  "inspect --format {{.Config.Image}} 0123456789ab") echo chat2api:old ;;
+  "image inspect sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"|"image inspect --format {{.Id}} sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"|"image inspect chat2api-rollback-api:previous"|"tag sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa chat2api-rollback-api:previous") ;;
+  "image inspect --format {{.Id}} chat2api-rollback-api:previous"|"image inspect --format {{.Id}} chat2api:old") echo sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
   "tag chat2api-rollback-api:previous chat2api:old")
      echo restore-image >> "$TRACE"
      touch "$LIVE.rollback" ;;
   "stop --timeout "*|"rm -f "*|"kill "*) ;;
-  "tag sha256:oldimage chat2api:old")
+  "tag sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa chat2api:old")
      echo restore-image >> "$TRACE"
      touch "$LIVE.rollback" ;;
   "exec testcid python -c "*) cat "$LIVE" ;;
