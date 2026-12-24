@@ -194,14 +194,14 @@ def test_missing_renderer_image_is_reconstructed_with_renderer_dockerfile_and_vo
             assert any(item.startswith("ENTRYPOINT [") for item in args)
             return subprocess.CompletedProcess(args, 0, NEW_BACKUP_ID, "")
         if args[0:3] == ["docker", "image", "inspect"] and args[-1].startswith("chat2api-rollback-renderer:reconstructed-"):
-            return subprocess.CompletedProcess(args, 0, NEW_BACKUP_ID + "\\n", "")
+            return subprocess.CompletedProcess(args, 0, NEW_BACKUP_ID + "\n", "")
         if args[0:2] == ["docker", "run"]:
             assert "--network" in args and "none" in args
             return subprocess.CompletedProcess(args, 0, "", "")
         if args[0:2] == ["docker", "tag"]:
             return subprocess.CompletedProcess(args, 0, "", "")
         if args[0:3] == ["docker", "image", "inspect"] and args[-1] == backup_ref:
-            return subprocess.CompletedProcess(args, 0, NEW_BACKUP_ID + "\\n", "")
+            return subprocess.CompletedProcess(args, 0, NEW_BACKUP_ID + "\n", "")
         if args[0:3] == ["docker", "image", "rm"]:
             return subprocess.CompletedProcess(args, 0, "", "")
         raise AssertionError(args)
