@@ -153,6 +153,88 @@ def _slot_runtime_ready(slot: int) -> dict[str, Any]:
     }
 
 
+def _removed_slot_artifacts(slot: int) -> list[str]:
+    """Prove absence independently of the helper receipt, without starting a service.
+
+    A failed/unknown probe is not evidence of cleanup.  Keep diagnostics as
+    bounded reason labels rather than returning command output (process args
+    or service details could contain credentials).
+    """
+    layout = _slot_layout(slot)
+    problems: list[str] = []
+    profile = str(layout["profile"])
+    units = (str(layout["chrome_unit"]), str(layout["xvfb_unit"]))
+    for name, path in (
+        ("profile", Path(profile)),
+        ("chrome_unit", Path("/etc/systemd/system") / units[0]),
+        ("xvfb_unit", Path("/etc/systemd/system") / units[1]),
+    ):
+        try:
+            path.lstat()  # unlike exists(), this also detects dangling symlinks
+        except FileNotFoundError:
+            pass
+        except OSError:
+            problems.append(name + "_unverified")
+        else:
+            problems.append(name + "_present")
+
+    for unit in units:
+        try:
+            result = subprocess.run(
+                ["systemctl", "show", "--property=LoadState", "--property=ActiveState", unit],
+                capture_output=True, text=True, timeout=5, check=False,
+            )
+            states = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+        except (OSError, subprocess.TimeoutExpired, UnicodeError):
+            problems.append("unit_state_unverified")
+            continue
+        # A still-loaded unit can be rediscovered outside /etc/systemd/system.
+        # Only a not-found unit that is inactive/failed is safe to acknowledge.
+        if (result.returncode != 0 or result.stderr.strip()
+                or not states.get("LoadState") or not states.get("ActiveState")):
+            problems.append("unit_state_unverified")
+        elif states["LoadState"] != "not-found" or states["ActiveState"] not in {"inactive", "failed"}:
+            problems.append("unit_still_present_or_active")
+
+    try:
+        process = subprocess.run(
+            ["ps", "-ww", "-u", "chat2api", "-o", "args="],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        if process.returncode != 0 or process.stderr.strip():
+            problems.append("process_state_unverified")
+        else:
+            profile_arg = "--user-data-dir=" + profile
+            display = str(layout["display"])
+            for line in process.stdout.splitlines():
+                args = line.split()
+                if not args:
+                    continue
+                owns_profile = profile_arg in args or any(
+                    left == "--user-data-dir" and right == profile
+                    for left, right in zip(args, args[1:])
+                )
+                owns_display = Path(args[0]).name == "Xvfb" and display in args[1:]
+                if owns_profile or owns_display:
+                    problems.append("worker_process_present")
+                    break
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        problems.append("process_state_unverified")
+
+    try:
+        port = subprocess.run(
+            ["ss", "-ltnH", f"sport = :{int(layout['cdp'])}"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        if port.returncode != 0 or port.stderr.strip():
+            problems.append("cdp_port_unverified")
+        elif port.stdout.strip():
+            problems.append("cdp_listener_present")
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        problems.append("cdp_port_unverified")
+    return sorted(set(problems))
+
+
 def _registry_rows() -> list[dict[str, Any]]:
     try:
         raw = REGISTRY.read_text(encoding="utf-8")
@@ -497,7 +579,7 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
                 # authorization naming the exact previous identity. The helper
                 # still stops and verifies this Slot's own services/profile.
                 try:
-                    result = _run_helper("remove-worker", child_slot, timeout=150)
+                    result = _run_helper("remove-worker", child_slot, timeout=120)
                 except subprocess.TimeoutExpired:
                     return {"ok": False, "error": "orphan_worker_host_removal_timeout",
                             "previous_worker_id": expected_previous, "worker_slot": child_slot}
@@ -510,15 +592,14 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
                 except (ValueError, IndexError):
                     return {"ok": False, "error": "orphan_worker_host_removal_invalid_result",
                             "previous_worker_id": expected_previous}
-                runtime = _slot_runtime_ready(child_slot)
-                profile_exists = Path(str(_slot_layout(child_slot)["profile"])).exists()
                 if (not isinstance(payload, dict) or payload.get("ok") is not True
-                        or payload.get("slot") != child_slot
-                        or any(bool(runtime.get(key)) for key in ("xvfb_active", "chrome_active", "profile_process", "cdp_ready"))
-                        or profile_exists):
+                        or type(payload.get("slot")) is not int or payload["slot"] != child_slot):
                     return {"ok": False, "error": "orphan_worker_host_removal_unconfirmed",
-                            "previous_worker_id": expected_previous, "runtime": runtime,
-                            "profile_exists": profile_exists}
+                            "previous_worker_id": expected_previous}
+                artifacts = _removed_slot_artifacts(child_slot)
+                if artifacts:
+                    return {"ok": False, "error": "orphan_worker_host_removal_unconfirmed",
+                            "previous_worker_id": expected_previous, "artifacts": artifacts}
                 rows = [row for row in _registry_rows()
                         if not (row["worker_id"] == expected_previous
                                 and int(row["worker_slot"]) == child_slot)]
@@ -526,26 +607,18 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
                 REMOTE_MODULES.pop(child_slot, None)
                 return {**payload, "ok": True, "worker_id": worker_id,
                         "worker_slot": child_slot, "orphan_owner_removed": True,
-                        "previous_worker_id": expected_previous, "runtime": runtime}
-            layout = _slot_layout(child_slot)
-            chrome_unit = Path("/etc/systemd/system") / str(layout["chrome_unit"])
-            xvfb_unit = Path("/etc/systemd/system") / str(layout["xvfb_unit"])
-            port = subprocess.run(
-                ["ss", "-ltnH", f"sport = :{int(layout['cdp'])}"],
-                capture_output=True, text=True, check=False,
-            )
-            if (port.returncode != 0 or Path(str(layout["profile"])).exists()
-                    or chrome_unit.exists() or xvfb_unit.exists()
-                    or _service_active(str(layout["chrome_unit"]))
-                    or _service_active(str(layout["xvfb_unit"])) or (port.stdout or "").strip()):
+                        "previous_worker_id": expected_previous, "host_cleanup_verified": True}
+            artifacts = _removed_slot_artifacts(child_slot)
+            if artifacts:
                 return {"ok": False, "error": "worker_registry_missing_host_artifacts_present",
-                        "worker_slot": child_slot}
-            return {"ok": True, "worker_id": worker_id, "worker_slot": child_slot, "already_removed": True}
+                        "worker_slot": child_slot, "artifacts": artifacts}
+            return {"ok": True, "worker_id": worker_id, "worker_slot": child_slot,
+                    "already_removed": True, "host_cleanup_verified": True}
         if int(registered["worker_slot"]) != child_slot:
             return {"ok": False, "error": "worker_identity_slot_conflict",
                     "registered_slot": int(registered["worker_slot"])}
         try:
-            result = _run_helper("remove-worker", child_slot, timeout=150)
+            result = _run_helper("remove-worker", child_slot, timeout=120)
         except subprocess.TimeoutExpired:
             return {"ok": False, "error": "worker_host_removal_timeout"}
         if result.returncode != 0:
@@ -556,13 +629,17 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
         except (ValueError, IndexError):
             return {"ok": False, "error": "worker_host_removal_invalid_result",
                     "detail": (result.stdout or "")[-400:]}
-        if not isinstance(payload, dict) or payload.get("ok") is not True or payload.get("slot") != child_slot:
+        if (not isinstance(payload, dict) or payload.get("ok") is not True
+                or type(payload.get("slot")) is not int or payload["slot"] != child_slot):
             return {"ok": False, "error": "worker_host_removal_unconfirmed"}
+        artifacts = _removed_slot_artifacts(child_slot)
+        if artifacts:
+            return {"ok": False, "error": "worker_host_removal_unconfirmed", "artifacts": artifacts}
         rows = [row for row in _registry_rows()
                 if not (row["worker_id"] == worker_id and int(row["worker_slot"]) == child_slot)]
         _save_registry(rows)
         REMOTE_MODULES.pop(child_slot, None)
-        return {**payload, "worker_id": worker_id, "worker_slot": child_slot}
+        return {**payload, "worker_id": worker_id, "worker_slot": child_slot, "host_cleanup_verified": True}
     if command == "uninstall_device":
         if not primary:
             return {"ok": False, "error": "device_uninstall_via_primary_only"}
