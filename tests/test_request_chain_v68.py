@@ -454,7 +454,9 @@ def test_v291_native_identity_aborted_sse_recovery_has_explicit_terminal_and_fin
     assert "active.nativeFinalCaptureCommitted!==true" in request
     assert "active.nativeChunkComplete!==true" in request
     assert "verified-aborted-sse-native-message-id-v291" in request
-    assert "response_integrity_evidence:\"explicit-sse-terminal+unique-native-message-id+4.5s-stable+committed-final-snapshot-ack\"" in request
+    assert "response_integrity_evidence:structure" in request
+    assert '"explicit-sse-terminal+unique-native-message-id+4.5s-stable+committed-final-snapshot-ack"' in request
+    assert '"explicit-sse-terminal+unique-native-message-id+ordered-structured-markdown+external-reply-action+stable+committed-final-snapshot-ack"' in request
     assert request.index("verified-aborted-sse-native-message-id-v291") < request.index(
         "unverifiedNetworkFailureReady(active, Date.now()"
     )
@@ -519,3 +521,35 @@ assert.equal(reads, 1);
 def test_roleless_terminal_owns_exact_literal_capture_and_rejects_partial_text():
     subprocess.run(["node", "tests/roleless_rich_terminal_v246.mjs"],
                    cwd=ROOT, check=True, timeout=30)
+
+
+def test_structured_native_abort_remains_inside_existing_v291_terminal_owner():
+    request = read("chrome_extension/content_request_v6.js")
+    proof = request[request.index("  function nativeCompactStructuredMarkdown("):
+                    request.index("  function verifiedNativeIdentityAbortedShortCandidate(")]
+    assert 'type:"chat.completed"' not in proof
+    assert 'type: "chat.completed"' not in proof
+    assert "scope.contains(button)" in proof
+    assert "current.latest.contains(button)" in proof
+    assert "canonical(source)===desired" in proof
+
+    owner = request[request.index("const nativeIdentityAbort ="):
+                    request.index("} else if(!nativeIdentityAbort)")]
+    assert owner.count('type:"chat.completed"') == 1
+    assert request.count('response_terminal_source:"verified-aborted-sse-native-message-id-v291"') == 1
+    terminal = owner.index('type:"chat.completed"')
+    final_recheck = owner.index("const finalCapture=await finalNodeText(")
+    assert owner.index("native.capture(active,true)") < final_recheck < terminal
+    assert owner.index("Number(active.nativeRevision||0)>previousRevision") < final_recheck
+    recheck = owner[final_recheck:terminal]
+    for guard in (
+        "structuredNativeCaptureMatches(structure,finalCaptureText)",
+        "structuredNativeAckMatches(active,structure,nativeIdentityAbortStructuredAck)",
+        "freshStructure?.scope!==scope",
+        "freshStructure?.action!==structure.action",
+        "finalIdentity.candidate_count!==1",
+        "active.networkTerminalStreamId",
+        "active.networkUnverifiedStreamId",
+    ):
+        assert guard in recheck
+    assert "continue;" in recheck
