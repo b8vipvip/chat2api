@@ -3,24 +3,95 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import defaultdict
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import FastAPI
 
 from .linux_workers import iso, utcnow
+from .linux_worker_upgrade_patch import TARGET_AGENT_VERSION
+from .runtime_contract import CHROME_BRIDGE_BUNDLE_VERSION, SERVER_RUNTIME_VERSION
 
 
 PATCH_ID = "same-host-worker-shared-runtime-sync-v1"
 WAIT_STATE = "shared-host-waiting"
 
 
-def _host_key(worker_id: str, worker: dict[str, Any]) -> str:
-    """Stable physical-host key for Workers that share one installed runtime."""
-    device_id = str(worker.get("device_id") or "").strip()
-    hostname = str(worker.get("hostname") or "").strip()
-    platform = str(worker.get("platform") or "linux").strip().lower() or "linux"
-    identity = device_id or hostname
-    return f"{platform}:{identity}" if identity else f"worker:{worker_id}"
+def _host_key(worker_id: str, worker: dict[str, Any]) -> tuple[str, ...]:
+    """Coalesce only an exact server-owned v124 device/controller relationship.
+
+    Hostnames and enrolled device labels are not globally unique authorities.
+    Unknown or legacy records retain independent update handling.
+    """
+    metadata = worker.get("metadata") if isinstance(worker.get("metadata"), dict) else {}
+    device_id = str(metadata.get("device_id_v124") or "").strip()
+    parent_id = str(metadata.get("controller_worker_id") or "").strip()
+    slot = metadata.get("worker_slot")
+    if (str(worker.get("platform") or "").strip().lower() == "linux"
+            and device_id and type(slot) is int):
+        if slot == 1 and not parent_id:
+            return ("v124", device_id, worker_id)
+        if 2 <= slot <= 32 and parent_id and parent_id != worker_id:
+            return ("v124", device_id, parent_id)
+    return ("worker", worker_id)
+
+
+def is_shared_host_waiter(sync: dict[str, Any], upgrade: dict[str, Any], target_commit: str) -> bool:
+    """Include the persisted legacy running state, but not a real installer."""
+    return bool(
+        target_commit and sync.get("target_commit") == target_commit
+        and sync.get("state") in {WAIT_STATE, "running", "pending-offline"}
+        and sync.get("shared_runtime_host") is True
+        and str(sync.get("shared_runtime_leader") or "")
+        and upgrade.get("state") == "running" and upgrade.get("stage") == WAIT_STATE
+    )
+
+
+def _timestamp(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+        return parsed.astimezone(timezone.utc) if parsed.tzinfo is not None else None
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def _heartbeat_after(worker: dict[str, Any], completed: datetime) -> bool:
+    seen = _timestamp(worker.get("last_seen_at"))
+    now = utcnow()
+    return bool(seen and completed <= seen <= now and (now - seen).total_seconds() <= 90)
+
+
+def _bridge_after(worker: dict[str, Any], completed: datetime) -> bool:
+    metadata = worker.get("metadata") if isinstance(worker.get("metadata"), dict) else {}
+    bridge = metadata.get("bridge") if isinstance(metadata.get("bridge"), dict) else {}
+    seen = _timestamp(bridge.get("heartbeat_at"))
+    now = utcnow()
+    # The Agent heartbeat does not own chrome_bridge_version. The bound
+    # extension heartbeat is separately authenticated and stored by the server.
+    client_id = str(worker.get("extension_client_id") or "")
+    return bool(client_id and bridge.get("client_id") == client_id and bridge.get("online") is True
+                and bridge.get("extension_version") == worker.get("chrome_bridge_version")
+                and seen and completed <= seen <= now and (now - seen).total_seconds() <= 90)
+
+
+def _leader_completion(coordinator: Any, leader: dict[str, Any], target_commit: str) -> datetime | None:
+    sync = coordinator._sync_meta(leader)
+    upgrade = coordinator._upgrade_meta(leader)
+    attempt = _timestamp(sync.get("attempt_started_at"))
+    started = _timestamp(upgrade.get("started_at"))
+    completed = _timestamp(upgrade.get("completed_at"))
+    if (sync.get("target_commit") != target_commit or sync.get("last_synced_commit") != target_commit
+            or sync.get("scheduled_commit") != target_commit
+            or sync.get("state") != "synced" or upgrade.get("state") != "succeeded"
+            or upgrade.get("stage") not in {"complete", "completed"} or upgrade.get("percent") != 100
+            or upgrade.get("target_server_runtime") != SERVER_RUNTIME_VERSION
+            or upgrade.get("target_agent_version") != TARGET_AGENT_VERSION
+            or upgrade.get("target_chrome_bridge_version") != CHROME_BRIDGE_BUNDLE_VERSION
+            or not attempt or not started or not completed or not attempt <= started <= completed
+            or not coordinator._versions_current(leader)
+            or not _heartbeat_after(leader, completed)):
+        return None
+    return completed
 
 
 def _created_key(item: tuple[str, dict[str, Any]]) -> tuple[str, str]:
@@ -46,9 +117,8 @@ def install_same_host_worker_sync_patch(app: FastAPI) -> FastAPI:
         raise RuntimeError("server worker sync must be installed before same-host coalescing")
 
     app.state.same_host_worker_sync_patch_installed = True
-    locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+    locks: defaultdict[tuple[str, ...], asyncio.Lock] = defaultdict(asyncio.Lock)
     base_schedule_worker = coordinator._schedule_worker
-    base_run_once = coordinator.run_once
 
     def peers_for(worker_id: str, worker: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
         key = _host_key(worker_id, worker)
@@ -61,9 +131,24 @@ def install_same_host_worker_sync_patch(app: FastAPI) -> FastAPI:
             ]
         return sorted(items, key=_created_key)
 
-    def online_leader(peers: list[tuple[str, dict[str, Any]]]) -> tuple[str, dict[str, Any]] | None:
-        online = [item for item in peers if item[0] in app.state.worker_sockets]
-        return min(online, key=_created_key) if online else None
+    def online_leader(key: tuple[str, ...], peers: list[tuple[str, dict[str, Any]]]) -> tuple[str, dict[str, Any]] | None:
+        if key[0] != "v124":
+            return None
+        controller_id = key[2]
+        return next((item for item in peers if item[0] == controller_id
+                     and controller_id in app.state.worker_sockets), None)
+
+    def verified_completion(worker_id: str, worker: dict[str, Any], leader_id: str,
+                            leader_worker: dict[str, Any], target_commit: str) -> bool:
+        key = _host_key(worker_id, worker)
+        if (key[0] != "v124" or key[2] != leader_id or worker_id == leader_id
+                or _host_key(leader_id, leader_worker) != key
+                or leader_id not in app.state.worker_sockets
+                or not coordinator._versions_current(worker)
+                or not coordinator._worker_online(worker_id, worker)):
+            return False
+        completed = _leader_completion(coordinator, leader_worker, target_commit)
+        return bool(completed and _heartbeat_after(worker, completed) and _bridge_after(worker, completed))
 
     def mark_waiting(
         worker_id: str,
@@ -72,46 +157,74 @@ def install_same_host_worker_sync_patch(app: FastAPI) -> FastAPI:
         leader_id: str,
     ) -> None:
         now = iso(utcnow())
-        coordinator._update_worker_meta(
-            worker_id,
-            target_commit=target_commit,
-            state=WAIT_STATE,
-            reason=reason,
-            shared_runtime_leader=leader_id,
-            shared_runtime_host=True,
-            last_attempt_at=now,
-            last_attempt_epoch=time.time(),
-            last_error="",
-        )
-        coordinator._write_upgrade_state(
-            worker_id,
-            state="running",
-            stage=WAIT_STATE,
-            message=f"同机 Worker 共用运行时，等待 {leader_id} 完成一次主机级更新",
-            percent=2,
-            reset=False,
-        )
+        with coordinator.store._lock:
+            worker = coordinator.store.data["workers"].get(worker_id)
+            if not worker or worker.get("revoked_at"):
+                return
+            key = _host_key(worker_id, worker)
+            upgrade = coordinator._upgrade_meta(worker)
+            if (key[0] != "v124" or key[2] != leader_id or worker_id == leader_id
+                    or (upgrade.get("state") in {"queued", "running"} and upgrade.get("stage") != WAIT_STATE)):
+                return
+            previous = coordinator._sync_meta(worker)
+            coordinator._update_worker_meta(
+                worker_id,
+                target_commit=target_commit,
+                state=WAIT_STATE,
+                reason=reason,
+                shared_runtime_leader=leader_id,
+                shared_runtime_host=True,
+                last_attempt_at=now,
+                last_attempt_epoch=time.time(),
+                last_error="",
+            )
+            coordinator._write_upgrade_state(
+                worker_id,
+                state="running",
+                stage=WAIT_STATE,
+                message=f"同机 Worker 共用运行时，等待 {leader_id} 完成一次主机级更新",
+                percent=2,
+                reset=previous.get("target_commit") != target_commit,
+            )
 
-    def mark_shared_synced(worker_id: str, target_commit: str, leader_id: str) -> None:
-        now = iso(utcnow())
-        coordinator._update_worker_meta(
-            worker_id,
-            target_commit=target_commit,
-            state="synced",
-            last_synced_commit=target_commit,
-            shared_runtime_leader=leader_id,
-            shared_runtime_host=True,
-            shared_runtime_synced_at=now,
-            last_error="",
-        )
-        coordinator._write_upgrade_state(
-            worker_id,
-            state="succeeded",
-            stage="shared-host-complete",
-            message=f"同机共享运行时已由 {leader_id} 更新，本 Worker 已用目标版本重新上线",
-            percent=100,
-            reset=False,
-        )
+    def mark_shared_synced(worker_id: str, target_commit: str, leader_id: str,
+                           *, require_waiter: bool = False) -> bool:
+        # Revalidate live server-owned identities and both observations under
+        # the durable store lock, rather than committing a stale scan snapshot.
+        with coordinator.store._lock:
+            worker = coordinator.store.data["workers"].get(worker_id)
+            leader = coordinator.store.data["workers"].get(leader_id)
+            if not worker or not leader or worker.get("revoked_at") or leader.get("revoked_at"):
+                return False
+            sync = coordinator._sync_meta(worker)
+            upgrade = coordinator._upgrade_meta(worker)
+            waiter = is_shared_host_waiter(sync, upgrade, target_commit)
+            if (require_waiter and not waiter) or (
+                upgrade.get("state") in {"queued", "running"} and not waiter
+            ):
+                return False
+            if not verified_completion(worker_id, worker, leader_id, leader, target_commit):
+                return False
+            now = iso(utcnow())
+            coordinator._update_worker_meta(
+                worker_id,
+                target_commit=target_commit,
+                state="synced",
+                last_synced_commit=target_commit,
+                shared_runtime_leader=leader_id,
+                shared_runtime_host=True,
+                shared_runtime_synced_at=now,
+                last_error="",
+            )
+            coordinator._write_upgrade_state(
+                worker_id,
+                state="succeeded",
+                stage="shared-host-complete",
+                message=f"同机共享运行时已由 {leader_id} 更新，本 Worker 已用目标版本重新上线",
+                percent=100,
+                reset=False,
+            )
+            return True
 
     async def schedule_worker(worker_id: str, target_commit: str, reason: str) -> None:
         with coordinator.store._lock:
@@ -127,38 +240,64 @@ def install_same_host_worker_sync_patch(app: FastAPI) -> FastAPI:
             with coordinator.store._lock:
                 raw = coordinator.store.data["workers"].get(worker_id)
                 worker = dict(raw) if raw else None
-            if not worker or worker.get("revoked_at"):
+            if not worker or worker.get("revoked_at") or _host_key(worker_id, worker) != host_key:
                 return
             peers = peers_for(worker_id, worker)
-            if len(peers) <= 1:
+            if host_key[0] != "v124" or host_key[2] == worker_id:
                 await base_schedule_worker(worker_id, target_commit, reason)
                 return
 
-            leader = online_leader(peers)
-            if leader is None or leader[0] == worker_id:
-                await base_schedule_worker(worker_id, target_commit, reason)
+            leader = online_leader(host_key, peers)
+            if leader is not None and mark_shared_synced(worker_id, target_commit, leader[0]):
                 return
 
-            leader_id, leader_worker = leader
-            leader_sync = coordinator._sync_meta(leader_worker)
-            if (
-                str(leader_sync.get("last_synced_commit") or "") == target_commit
-                and coordinator._versions_current(worker)
-            ):
-                mark_shared_synced(worker_id, target_commit, leader_id)
+            # Only the authority-selected primary can start the shared host
+            # installer. A missing/uncertain primary cannot delegate it to a child.
+            mark_waiting(worker_id, target_commit, reason, host_key[2])
+
+    def retire_previous_wait(worker_id: str, current_target: str) -> None:
+        # A persisted logical wait for another deployment is not a current
+        # installer or proof of success. Retire only an exact undispatched
+        # child wait, leaving last_synced_commit and its original target intact.
+        with coordinator.store._lock:
+            worker = coordinator.store.data["workers"].get(worker_id)
+            if not worker or worker.get("revoked_at"):
                 return
+            sync = coordinator._sync_meta(worker)
+            upgrade = coordinator._upgrade_meta(worker)
+            previous_target = str(sync.get("target_commit") or "")
+            key = _host_key(worker_id, worker)
+            if (not previous_target or previous_target == current_target
+                    or not is_shared_host_waiter(sync, upgrade, previous_target)
+                    or key[0] != "v124" or key[2] != sync.get("shared_runtime_leader")
+                    or key[2] == worker_id or sync.get("scheduled_commit") == previous_target):
+                return
+            coordinator._update_worker_meta(
+                worker_id,
+                state="superseded",
+                reason="shared-host-wait-superseded",
+                shared_runtime_superseded_by=current_target,
+                last_error="",
+            )
+            coordinator._write_upgrade_state(
+                worker_id,
+                state="superseded",
+                stage="shared-host-superseded",
+                message="旧部署的同机逻辑等待已被当前部署取代；未确认旧更新完成，将按当前部署重新核对",
+                percent=0,
+                reset=False,
+            )
 
-            mark_waiting(worker_id, target_commit, reason, leader_id)
-
-    def reconcile_waiters() -> None:
+    def reconcile_waiters(current_target: str) -> None:
         with coordinator.store._lock:
             items = [
                 (worker_id, dict(worker))
                 for worker_id, worker in coordinator.store.data["workers"].items()
                 if not worker.get("revoked_at")
             ]
-        by_host: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
+        by_host: dict[tuple[str, ...], list[tuple[str, dict[str, Any]]]] = defaultdict(list)
         for worker_id, worker in items:
+            retire_previous_wait(worker_id, current_target)
             by_host[_host_key(worker_id, worker)].append((worker_id, worker))
 
         for group in by_host.values():
@@ -167,26 +306,17 @@ def install_same_host_worker_sync_patch(app: FastAPI) -> FastAPI:
             group.sort(key=_created_key)
             for worker_id, worker in group:
                 sync = coordinator._sync_meta(worker)
-                if str(sync.get("state") or "") != WAIT_STATE:
-                    continue
-                target_commit = str(sync.get("target_commit") or "")
-                if not target_commit or not coordinator._versions_current(worker):
+                if not is_shared_host_waiter(sync, coordinator._upgrade_meta(worker), current_target):
                     continue
                 leader_id = str(sync.get("shared_runtime_leader") or "")
                 leader = next((candidate for candidate in group if candidate[0] == leader_id), None)
-                if leader is None:
+                if leader is None or not verified_completion(
+                    worker_id, worker, leader_id, leader[1], current_target
+                ):
                     continue
-                leader_sync = coordinator._sync_meta(leader[1])
-                if str(leader_sync.get("last_synced_commit") or "") != target_commit:
-                    continue
-                mark_shared_synced(worker_id, target_commit, leader_id)
-
-    async def run_once() -> dict[str, Any]:
-        result = await base_run_once()
-        reconcile_waiters()
-        return result
+                mark_shared_synced(worker_id, current_target, leader_id, require_waiter=True)
 
     coordinator._schedule_worker = schedule_worker
-    coordinator.run_once = run_once
+    coordinator.reconcile_shared_host_waiters = reconcile_waiters
     coordinator.same_host_worker_sync_patch = PATCH_ID
     return app
