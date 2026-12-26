@@ -126,5 +126,8 @@ printf 'runsc release=%s sha256=%s\ncode=%s\nbrowser=%s\nsession=%s\ndesktop=%s\
   "$runtime_release" "$runtime_sha" "$DOT_CODE_IMAGE" "$DOT_BROWSER_IMAGE" \
   "$DOT_BROWSER_SESSION_IMAGE" "$DOT_DESKTOP_SESSION_IMAGE"
 bash scripts/dot_gvisor_acceptance.sh
+# Real encrypted rootfs lifecycle; the same checkout's implementation and candidate.
+python3 -c 'import cryptography; print("cryptography", cryptography.__version__)'
+python3 -m scripts.dot_gvisor_hosted_rootfs
 printf '%s\n' 'Hosted candidate isolation passed; NOT production compute-host acceptance.' \
   >> "$GITHUB_STEP_SUMMARY"

@@ -44,3 +44,18 @@ production acceptance. Preserve the exact run and logs when recording evidence;
 the same immutable image set must still pass the dedicated compute-host
 acceptance before calling production complete. No ordinary release or
 deployment workflow is invoked by this lane.
+
+## Encrypted rootfs lifecycle lane
+
+After the four isolation probes, the hosted lane exercises the real
+`dot_rootfs_lifecycle` and `dot_rootfs_checkpoint` functions against the same
+runsc desktop image. Synthetic owner/task IDs and a random in-memory key
+are created per run. Two committed generations contain only synthetic file
+content; the test removes each task-owned image before real Docker import,
+launches the verified image ID under runsc, and observes expected content
+and excluded tmpfs state. It corrupts the current generation to verify
+previous-generation recovery and then corrupts both generations to verify
+fail-closed import without a loaded image. It removes only confirmed owned
+container IDs and task-bound image tags. No existing account or user data
+is accessed. This tests lifecycle functions, not the full desktop controller,
+GUI, workspace API or production compute host.

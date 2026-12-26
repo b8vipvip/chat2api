@@ -7,6 +7,7 @@ on:
     paths:
       - '.github/workflows/dot-gvisor-hosted.yml'
       - 'scripts/dot_gvisor_hosted.sh'
+      - 'scripts/dot_gvisor_hosted_rootfs.py'
       - 'tests/test_dot_gvisor_hosted.py'
 permissions:
   contents: read
