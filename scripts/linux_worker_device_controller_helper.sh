@@ -300,28 +300,38 @@ remove_worker() {
 
   # Stop only this logical Worker's dedicated services. Shared Xray and the
   # primary Agent are deliberately outside this removal path.
-  if ! timeout 30 systemctl disable --now "$CHROME_UNIT" >/dev/null 2>&1; then
-    if systemctl is-active --quiet "$CHROME_UNIT"; then
-      echo "child Chrome unit did not stop" >&2
-      exit 4
-    fi
+  local chrome_disabled=0 xvfb_disabled=0
+  if timeout 30 systemctl disable --now "$CHROME_UNIT" >/dev/null 2>&1; then chrome_disabled=1; fi
+  if ! verify_worker_unit_stopped "$CHROME_UNIT" "$chrome_disabled"; then
+    echo "cannot positively verify stopped/disabled child Chrome unit; refusing deletion" >&2
+    exit 4
   fi
-  if ! timeout 30 systemctl disable --now "$XVFB_UNIT" >/dev/null 2>&1; then
-    if systemctl is-active --quiet "$XVFB_UNIT"; then
-      echo "child Xvfb unit did not stop" >&2
-      exit 4
-    fi
-  fi
-  if systemctl is-active --quiet "$CHROME_UNIT" || systemctl is-active --quiet "$XVFB_UNIT"; then
-    echo "child Worker unit remains active after stop request" >&2
+  if timeout 30 systemctl disable --now "$XVFB_UNIT" >/dev/null 2>&1; then xvfb_disabled=1; fi
+  if ! verify_worker_unit_stopped "$XVFB_UNIT" "$xvfb_disabled"; then
+    echo "cannot positively verify stopped/disabled child Xvfb unit; refusing deletion" >&2
     exit 4
   fi
 
-  # Do not delete profile data while a Chrome process or CDP listener remains.
-  pids="$(ps -u chat2api -o pid=,args= | awk -v marker="--user-data-dir=$PROFILE_DIR" 'index($0, marker) {print $1}')"
-  [[ -z "$pids" ]] || { echo "Chrome still owns child profile; refusing deletion" >&2; exit 5; }
+  # Check both exact profile ownership and Xvfb display, not just the
+  # potentially unresponsive CDP HTTP endpoint. Failure to inspect is unsafe.
+  local processes
+  processes="$(timeout 5 ps -ww -u chat2api -o args=)" || {
+    echo "cannot verify child Worker processes; refusing deletion" >&2; exit 5;
+  }
+  pids="$(awk -v profile="$PROFILE_DIR" -v display=":${DISPLAY_NUM}" '
+    {
+      for (i = 1; i <= NF; i++) {
+        if ($i == "--user-data-dir=" profile || ($i == "--user-data-dir" && $(i+1) == profile)) {
+          print "profile"; exit
+        }
+        if ($1 ~ /(^|\/)Xvfb$/ && i > 1 && $i == display) {
+          print "display"; exit
+        }
+      }
+    }' <<<"$processes")" || { echo "cannot parse child Worker processes" >&2; exit 5; }
+  [[ -z "$pids" ]] || { echo "child Worker process still owns profile/display; refusing deletion" >&2; exit 5; }
   local listeners
-  listeners="$(ss -ltnH "sport = :${CDP_PORT}")" || { echo "cannot verify child CDP port" >&2; exit 5; }
+  listeners="$(timeout 5 ss -ltnH "sport = :${CDP_PORT}")" || { echo "cannot verify child CDP port" >&2; exit 5; }
   if [[ -n "$listeners" ]]; then
     echo "child CDP port remains in use; refusing profile deletion" >&2
     exit 5
@@ -337,6 +347,47 @@ remove_worker() {
     echo "child Worker files remain after removal" >&2; exit 7;
   }
   printf '{"ok":true,"slot":%s,"removed":["chrome_unit","xvfb_unit","chrome_profile"],"protected":["primary_worker","agent_controller","shared_xray","other_worker_profiles","device_pairing_store"]}\n' "$SLOT"
+}
+
+# The is-active exit status alone is not a stopped receipt: an unreachable
+# systemd bus, missing properties or a failed query also returns nonzero.
+verify_worker_unit_stopped() {
+  local unit="$1" disable_ok="$2"
+  local state key value load_state="" active_state="" sub_state="" main_pid="" control_pid=""
+  state="$(timeout 5 systemctl show --property=LoadState --property=ActiveState \
+    --property=SubState --property=MainPID --property=ControlPID "$unit" 2>&1)" || return 1
+  while IFS='=' read -r key value; do
+    case "$key" in
+      LoadState) [[ -z "$load_state" ]] || return 1; load_state="$value" ;;
+      ActiveState) [[ -z "$active_state" ]] || return 1; active_state="$value" ;;
+      SubState) [[ -z "$sub_state" ]] || return 1; sub_state="$value" ;;
+      MainPID) [[ -z "$main_pid" ]] || return 1; main_pid="$value" ;;
+      ControlPID) [[ -z "$control_pid" ]] || return 1; control_pid="$value" ;;
+      *) return 1 ;;
+    esac
+  done <<<"$state"
+
+  # Only known fully stopped states qualify. A failed unit can still own
+  # processes, so its main/control PIDs must also be absent.
+  case "$active_state:$sub_state" in
+    inactive:dead|failed:failed) ;;
+    *) return 1 ;;
+  esac
+  case "$load_state" in
+    loaded)
+      # A failed disable on an existing unit is not safe: it may remain
+      # enabled and restart. Also require explicit zero PID properties.
+      [[ "$disable_ok" == 1 && "$main_pid" == 0 && "$control_pid" == 0 ]] || return 1
+      ;;
+    not-found)
+      # Idempotent retry after unit removal. Some versions of systemd omit
+      # service-only properties for a not-found unit; nonzero values fail.
+      [[ -z "$main_pid" || "$main_pid" == 0 ]] || return 1
+      [[ -z "$control_pid" || "$control_pid" == 0 ]] || return 1
+      ;;
+    *) return 1 ;;
+  esac
+  return 0
 }
 
 uninstall_device() {
