@@ -225,25 +225,49 @@ jobs:
               exit 1
             fi
           fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            # A version label alone is not proof that this source was released.
-            # Resolve the actual tag (including annotated tags) to its commit.
+          # Authenticated list includes drafts; do not mistake a lookup/API
+          # failure for an absent release and start publishing over it.
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$work/releases.json"
+          python scripts/chat2api_release_state.py inspect "$work/releases.json" "$TAG" > "$work/plan.json"
+          action="$(jq -r '.action' "$work/plan.json")"
+          echo "action=$action" >> "$GITHUB_OUTPUT"
+          if [[ "$action" == "create" ]]; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            # Tag commit is authoritative even for annotated tags and drafts.
             released_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq '.sha')"
             if [[ "$released_sha" != "$SOURCE_SHA" ]]; then
-              echo "Release $TAG points to $released_sha, not validated source $SOURCE_SHA; bump the release contract instead of reusing the tag." >&2
+              echo "Release $TAG points to $released_sha, not validated source $SOURCE_SHA; refusing mutation." >&2
               exit 1
             fi
+            release_id="$(jq -r '.release_id' "$work/plan.json")"
+            asset_id="$(jq -r '.asset_id' "$work/plan.json")"
+            gh api "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" -H 'Accept: application/octet-stream' > "$work/images.json"
+            manifest_sha="$(python scripts/chat2api_release_state.py asset "$work/images.json" "$work/plan.json" "$SOURCE_SHA" "$TAG")"
+            # Recheck by immutable release ID after the asset download; a
+            # concurrently replaced/deleted asset must not be reused.
+            gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" | jq -c '[[.]]' > "$work/recheck.json"
+            python scripts/chat2api_release_state.py inspect "$work/recheck.json" "$TAG" > "$work/recheck-plan.json"
+            cmp -s "$work/plan.json" "$work/recheck-plan.json" || {
+              echo "Release asset identity changed during verification; refusing reuse" >&2
+              exit 1
+            }
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq '.sha')" == "$SOURCE_SHA" ]] || exit 1
+            echo "release-id=$release_id" >> "$GITHUB_OUTPUT"
+            echo "asset-id=$asset_id" >> "$GITHUB_OUTPUT"
+            echo "manifest-sha=$manifest_sha" >> "$GITHUB_OUTPUT"
             echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Validated existing release asset for $TAG (action=$action); no rebuild or upload."
           fi
 
       - name: Set up Docker Buildx
-        if: steps.gate.outputs.ready == 'true' && steps.candidate.outputs.superseded != 'true'
+        if: steps.gate.outputs.ready == 'true' && steps.candidate.outputs.superseded != 'true' && steps.existing.outputs.action == 'create'
         uses: docker/setup-buildx-action@v3
 
       - name: Log in to GHCR
-        if: steps.gate.outputs.ready == 'true' && steps.candidate.outputs.superseded != 'true'
+        if: steps.gate.outputs.ready == 'true' && steps.candidate.outputs.superseded != 'true' && steps.existing.outputs.action == 'create'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -251,7 +275,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and publish validated chat2api image
-        if: steps.gate.outputs.ready == 'true' && steps.candidate.outputs.superseded != 'true'
+        if: steps.gate.outputs.ready == 'true' && steps.candidate.outputs.superseded != 'true' && steps.existing.outputs.action == 'create'
         id: api-image
         uses: docker/build-push-action@v6
         with:
@@ -276,7 +300,7 @@ jobs:
           sbom: true
 
       - name: Build and publish validated video-renderer image
-        if: steps.gate.outputs.ready == 'true' && steps.candidate.outputs.superseded != 'true'
+        if: steps.gate.outputs.ready == 'true' && steps.candidate.outputs.superseded != 'true' && steps.existing.outputs.action == 'create'
         id: renderer-image
         uses: docker/build-push-action@v6
         with:
@@ -297,8 +321,41 @@ jobs:
           provenance: true
           sbom: true
 
-      - name: Create GitHub Release
-        if: steps.gate.outputs.ready == 'true' && steps.existing.outputs.exists != 'true' && steps.candidate.outputs.superseded != 'true'
+      - name: Prepare immutable image digest manifest
+        if: steps.gate.outputs.ready == 'true' && steps.candidate.outputs.superseded != 'true' && steps.existing.outputs.action == 'create'
+        id: manifest
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          SOURCE_SHA: ${{ steps.candidate.outputs.sha }}
+          API_DIGEST: ${{ steps.api-image.outputs.digest }}
+          RENDERER_DIGEST: ${{ steps.renderer-image.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/chat2api-image-manifest"
+          cat > "$RUNNER_TEMP/chat2api-image-manifest/images.json" <<EOF
+          {
+            "repository": "${GITHUB_REPOSITORY}",
+            "source_commit": "${SOURCE_SHA}",
+            "release": "${TAG}",
+            "platform": "linux/amd64",
+            "images": {
+              "chat2api": {
+                "reference": "ghcr.io/${GITHUB_REPOSITORY}@${API_DIGEST}",
+                "digest": "${API_DIGEST}"
+              },
+              "video-renderer": {
+                "reference": "ghcr.io/${GITHUB_REPOSITORY}-video-renderer@${RENDERER_DIGEST}",
+                "digest": "${RENDERER_DIGEST}"
+              }
+            }
+          }
+          EOF
+          manifest_sha="$(python scripts/chat2api_release_state.py manifest "$RUNNER_TEMP/chat2api-image-manifest/images.json" "$SOURCE_SHA" "$TAG")"
+          echo "manifest-sha=$manifest_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release draft with immutable asset
+        if: steps.gate.outputs.ready == 'true' && steps.existing.outputs.action == 'create' && steps.candidate.outputs.superseded != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
@@ -319,52 +376,69 @@ jobs:
 
           This release is created automatically from the validated main runtime contract. GitHub-generated notes below contain the merged changes since the previous release.
           EOF
-          # Create the exact tag without force; an incompatible concurrent
-          # tag creation must fail rather than silently publishing other bytes.
+          # Never force an existing tag. Keep the release private until its
+          # exact uploaded manifest has been verified in the next step.
           git push origin "$SOURCE_SHA:refs/tags/$TAG"
-          gh release create "$TAG" \
+          gh release create "$TAG" "$RUNNER_TEMP/chat2api-image-manifest/images.json" \
+            --draft \
             --verify-tag \
             --target "$SOURCE_SHA" \
             --title "chat2api v${SERVER}" \
             --notes-file /tmp/release-notes.md \
             --generate-notes
 
-      - name: Release already exists
-        if: steps.gate.outputs.ready == 'true' && steps.existing.outputs.exists == 'true' && steps.candidate.outputs.superseded != 'true'
-        run: echo "${{ steps.version.outputs.tag }} already exists; no duplicate release created."
-
-      - name: Record immutable image digests in the GitHub Release
-        if: steps.gate.outputs.ready == 'true' && steps.candidate.outputs.superseded != 'true'
+      - name: Verify and publish complete immutable draft
+        if: steps.gate.outputs.ready == 'true' && steps.candidate.outputs.superseded != 'true' && (steps.existing.outputs.action == 'create' || steps.existing.outputs.action == 'resume')
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
           SOURCE_SHA: ${{ steps.candidate.outputs.sha }}
-          API_DIGEST: ${{ steps.api-image.outputs.digest }}
-          RENDERER_DIGEST: ${{ steps.renderer-image.outputs.digest }}
+          ACTION: ${{ steps.existing.outputs.action }}
+          EXPECTED_RELEASE_ID: ${{ steps.existing.outputs.release-id }}
+          EXPECTED_ASSET_ID: ${{ steps.existing.outputs.asset-id }}
+          EXISTING_MANIFEST_SHA: ${{ steps.existing.outputs.manifest-sha }}
+          CREATED_MANIFEST_SHA: ${{ steps.manifest.outputs.manifest-sha }}
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p /tmp/chat2api-image-manifest
-          cat > /tmp/chat2api-image-manifest/images.json <<EOF
-          {
-            "repository": "${GITHUB_REPOSITORY}",
-            "source_commit": "${SOURCE_SHA}",
-            "release": "${TAG}",
-            "platform": "linux/amd64",
-            "images": {
-              "chat2api": {
-                "reference": "ghcr.io/${GITHUB_REPOSITORY}@${API_DIGEST}",
-                "digest": "${API_DIGEST}"
-              },
-              "video-renderer": {
-                "reference": "ghcr.io/${GITHUB_REPOSITORY}-video-renderer@${RENDERER_DIGEST}",
-                "digest": "${RENDERER_DIGEST}"
-              }
-            }
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$work/releases.json"
+          python scripts/chat2api_release_state.py inspect "$work/releases.json" "$TAG" > "$work/plan.json"
+          [[ "$(jq -r '.action' "$work/plan.json")" == "resume" ]] || {
+            echo "Expected complete unpublished draft; refusing to mutate release" >&2
+            exit 1
           }
-          EOF
-          gh release upload "$TAG" /tmp/chat2api-image-manifest/images.json --clobber
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq '.sha')" == "$SOURCE_SHA" ]] || {
+            echo "Release tag changed before publication; refusing mutation" >&2
+            exit 1
+          }
+          release_id="$(jq -r '.release_id' "$work/plan.json")"
+          asset_id="$(jq -r '.asset_id' "$work/plan.json")"
+          gh api "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" -H 'Accept: application/octet-stream' > "$work/images.json"
+          manifest_sha="$(python scripts/chat2api_release_state.py asset "$work/images.json" "$work/plan.json" "$SOURCE_SHA" "$TAG")"
+          if [[ "$ACTION" == "create" ]]; then
+            [[ -n "$CREATED_MANIFEST_SHA" && "$manifest_sha" == "$CREATED_MANIFEST_SHA" ]] || exit 1
+          else
+            [[ "$release_id" == "$EXPECTED_RELEASE_ID" && "$asset_id" == "$EXPECTED_ASSET_ID" && "$manifest_sha" == "$EXISTING_MANIFEST_SHA" ]] || {
+              echo "Draft asset identity changed; refusing publication" >&2
+              exit 1
+            }
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" | jq -c '[[.]]' > "$work/recheck.json"
+          python scripts/chat2api_release_state.py inspect "$work/recheck.json" "$TAG" > "$work/recheck-plan.json"
+          cmp -s "$work/plan.json" "$work/recheck-plan.json" || {
+            echo "Draft asset identity changed during verification; refusing publication" >&2
+            exit 1
+          }
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq '.sha')" == "$SOURCE_SHA" ]] || exit 1
+          result="$(gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" -F draft=false)"
+          jq -e --arg tag "$TAG" --argjson id "$release_id" '.id == $id and .tag_name == $tag and .draft == false and .prerelease == false and (.published_at | type) == "string" and (.published_at | length) > 0' <<<"$result" >/dev/null
           echo "Published immutable image references for exact source commit $SOURCE_SHA"
+
+      - name: Release already exists
+        if: steps.gate.outputs.ready == 'true' && steps.existing.outputs.action == 'reuse' && steps.candidate.outputs.superseded != 'true'
+        run: echo "${{ steps.version.outputs.tag }} already has a verified immutable manifest; reused without build, push, tag or upload."
 
       - name: Peer validation still pending
         if: steps.gate.outputs.ready != 'true' && steps.candidate.outputs.superseded != 'true'
