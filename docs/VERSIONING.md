@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.429
+
+- #1210 .428 真实混合富内容请求确证已识别原生代码头部中，仅有一个直接归属 widget 的零尺寸、不渲染、空 DIV（唯一属性 hidden=""，自身隐藏、父祖可见）。完整已知 widget/header 检查之后，只将该独立节点作为非渲染装饰排除：精确直接归属、已连接、零 childNodes/正文、仅该属性、双零矩形、display:none、父祖在 scope 内可见、唯一直接 hidden child。所有其他隐藏节点、属性、内容或归属形态仍拒绝。完整 widget/源码、代码内容与 Copy marker、网络同流、原生消息身份、回复范围、稳定、终态和 ACK 门禁不变；必须经全量独立与联合 CI 后正式发布并用新实机请求验收。
+- .428 独立实机表格与未读 DONE 后同请求恢复成功；短代码裸围栏不是 typed-source 证明，继续保持拒绝；真实长正文、生成中途断网、设备物理删除及用户 Windows GUI 分别待验收。
+- Server runtime、Chrome Bridge、Worker Bundle / manifest 同步升级至0.22.429；Linux Worker Agent 0.3.20、Python package 0.7.4、Realtime Voice 协议不变。
+
 ## v0.22.428
 
 - #1210 对真实组合 ASGI 断开、长正文检查点与并发缓存淘汰后错误发送 stalled 的问题，恢复流仅使用原 owner/Key 精确归档索引（缓存 miss 时异步读取），在终态竞争处再次核对并以持久化写入结果为准；不改变原生富内容判定。

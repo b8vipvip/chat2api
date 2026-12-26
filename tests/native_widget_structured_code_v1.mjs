@@ -206,6 +206,21 @@ function makeFixture(variant="good"){
       if(variant==="native-header-hidden-detail-identity")extra.attrs.id="private id";
       if(variant==="native-header-hidden-detail-interactive")extra.attrs.tabindex="-1";
       if(variant==="native-header-hidden-detail-unknown")extra.attrs["data-private-unknown"]="private attr";
+      if(variant==="native-header-hidden-detail-whitespace")extra.append(new Text(" "));
+      if(variant==="native-header-hidden-detail-comment")extra.append({nodeType:8,nodeValue:"",textContent:"",parentElement:null});
+      if(variant==="native-header-hidden-detail-empty-class")extra.attrs.class="";
+      if(variant==="native-header-hidden-detail-positive-width")extra.rect.width=1;
+      if(variant==="native-header-hidden-detail-positive-height")extra.rect.height=1;
+      if(variant==="native-header-hidden-detail-display-contents")extra.style.display="contents";
+      if(variant==="native-header-hidden-detail-display-block")extra.style.display="block";
+      if(variant==="native-header-hidden-detail-wrong-tag")extra.tagName="SPAN";
+      if(variant==="native-header-hidden-detail-disconnected")extra.isConnected=false;
+      if(variant==="native-header-hidden-detail-multiple" || variant==="native-header-hidden-detail-multiple-unknown") {
+        const second=new El("div",{hidden:""});
+        second.zeroBox=true;second.rect={width:0,height:0};second.style.display="none";
+        if(variant==="native-header-hidden-detail-multiple-unknown")second.attrs.id="private identity";
+        widget.append(second);
+      }
       if(variant==="native-header-hidden-detail-text")extra.append(new Text("private text"));
       if(variant==="native-header-hidden-detail-element")extra.append(new El("span",{},["private child"]));
       if(variant==="native-header-hidden-detail-forbidden")extra.attrs.role="group";
@@ -238,6 +253,10 @@ function makeFixture(variant="good"){
     if(variant==="native-header-toolbar-missing") {toolbarWrapper.childNodes=[];outer.append(chrome);}
     if(variant==="native-header-duplicate")inner.append(new El("div",{"data-markdown-copy":"exclude"}));
     if(variant==="native-header-foreign-editable")inner.append(new El("div",{contenteditable:"false"}));
+  }
+  if(variant==="headerless-hidden-decoration") {
+    const leaf=new El("div",{hidden:""});leaf.zeroBox=true;
+    leaf.rect={width:0,height:0};leaf.style.display="none";widget.append(leaf);
   }
   if(variant==="old-run-label")run.append(new Text("Run code"));
   if(variant==="other-compact-label")copy.append(new Text("Copy"));
@@ -465,8 +484,14 @@ const unrelated=makeFixture("native-header-foreign-editable"),otherObservations=
 assert.equal(ctx.proof(unrelated,unrelated,(reason,shape)=>otherObservations.push([reason,shape])),"");
 assert.deepEqual(JSON.parse(JSON.stringify(otherObservations)),[["structured-coverage-widget-wrapper-identity",null]]);
 const observedHiddenBase={tag:"div",box:"zero-both",display:"none",ancestry:"hidden-or-aria",children:"empty",attrs:"unknown",class_kind:"absent",owner:"widget"};
+const exactHidden=makeFixture("native-header-hidden-detail-empty"),exactHiddenReasons=[];
+const exactHiddenProof=ctx.proof(exactHidden,exactHidden,(reason,shape)=>exactHiddenReasons.push([reason,shape]));
+assert.equal(exactHiddenProof?.markdown,expected,"exact observed unique hidden empty decoration is non-rendering");
+assert.deepEqual(exactHiddenReasons,[]);
+assert.equal(ctx.covers(exactHiddenProof,expected),true);
+assert.equal(ctx.covers(exactHiddenProof,expected.replace("print(1)","print(2)")),false);
+assert.equal(ctx.covers(exactHiddenProof,expected.replace("END-TEST-17","")),false);
 const knownHiddenDetails={
-  "empty":["self-hidden","hidden-only-empty"],
   "keyword":["self-hidden","hidden-only-keyword"],
   "other":["self-hidden","hidden-only-other"],
   "aria":["self-aria","aria-only-true"],
@@ -488,11 +513,21 @@ for(const [suffix,[origin,attrs]] of Object.entries(knownHiddenDetails)) {
   }]],suffix);
   assert.equal(JSON.stringify(observed).includes("private"),false,suffix);
 }
-for(const suffix of ["text","element","forbidden","class","not-direct","parent-hidden"]) {
+for(const suffix of ["text","element","forbidden","class","not-direct","parent-hidden","whitespace","comment",
+  "empty-class","positive-width","positive-height","display-contents","display-block","wrong-tag","disconnected"]) {
   const bad=makeFixture("native-header-hidden-detail-"+suffix),observed=[];
   assert.equal(ctx.proof(bad,bad,(reason,shape)=>observed.push([reason,shape])),"",suffix);
   assert.equal(observed.length,1,suffix);
   assert.equal(Boolean(observed[0][1]?.hidden_detail),false,suffix);
   assert.equal(JSON.stringify(observed).includes("private"),false,suffix);
 }
+for(const suffix of ["multiple","multiple-unknown"]) {
+  const bad=makeFixture("native-header-hidden-detail-"+suffix),observed=[];
+  assert.equal(ctx.proof(bad,bad,(reason,shape)=>observed.push([reason,shape])),"",suffix);
+  assert.equal(observed.length,1,suffix);
+  assert.equal(observed[0][0],"structured-coverage-widget-wrapper-node-not-visible");
+}
+const missingHeader=makeFixture("headerless-hidden-decoration"),missingHeaderReasons=[];
+assert.equal(ctx.proof(missingHeader,missingHeader,(reason,shape)=>missingHeaderReasons.push([reason,shape])),"");
+assert.equal(missingHeaderReasons[0][0],"structured-coverage-header-absent-wrapper-node-not-visible");
 console.log("native exact CodeMirror widget proof: full same-source Markdown and fail-closed boundaries passed");
