@@ -166,6 +166,7 @@ class TelemetryStore:
         self.items: deque[dict[str, Any]] = deque(maxlen=max_items)
         self.archive_index = RequestArchiveIndex(self.path, self._open_history_file, _archive_filter_summary)
         self.lock = asyncio.Lock()
+        self._restart_expiry_after = -1
         self._recovery_warning_next_mono = 0.0
         self._recovery_warning_suppressed = 0
         self.usage_accounting = None  # Installed by create_app; one owner of quota deduction.
@@ -301,6 +302,23 @@ class TelemetryStore:
                 continue
         return recovered
 
+    def _read_durable_restart_row(self, request_id: str) -> dict[str, Any] | None:
+        row = self.archive_index.get_many({request_id}).get(request_id)
+        return _normalize_record_time(row) if row is not None else None
+
+    async def _durable_running_recovery_rows(self):
+        after = -1
+        while True:
+            try:
+                rows = await asyncio.to_thread(self.archive_index.recovery_page, "running", after)
+            except Exception as error:
+                self._warn_restart_recovery_failure("archive-index", error)
+                return
+            if not rows:
+                return
+            for after, row in rows:
+                yield _normalize_record_time(row)
+
     async def recover_running_after_restart(
         self,
         active_request_ids: set[str] | None = None,
@@ -315,7 +333,7 @@ class TelemetryStore:
         """
         active = {str(value) for value in (active_request_ids or set()) if value}
         recovered = 0
-        for row in self.recent(self.items.maxlen or 500):
+        async for row in self._durable_running_recovery_rows():
             request_id = str(row.get("request_id") or "")
             if (
                 not request_id
@@ -342,7 +360,7 @@ class TelemetryStore:
                 "web_chat_recovery_deadline_at": time.time() + 120.0,
             })
             try:
-                await self.upsert({
+                saved = await self.upsert({
                     **row,
                     "status": "recovering",
                     "response_text": "",
@@ -352,8 +370,9 @@ class TelemetryStore:
                     "response_text_provisional_unverified": bool(partial),
                     "error": "Server restarted; waiting briefly for the Worker's durable terminal outbox",
                     "diagnostics": diagnostics,
-                })
-                recovered += 1
+                }, expected_restart_row=row)
+                if saved.get("status") == "recovering":
+                    recovered += 1
             except Exception:
                 # Keep startup available; an unreconciled row remains visible
                 # for later inspection and must never be treated as active.
@@ -386,7 +405,11 @@ class TelemetryStore:
         """Fail closed after grace, excluding in-flight verified replay finalizers."""
         current = float(now if now is not None else time.time())
         expired = 0
-        for row in self.recent(self.items.maxlen or 500):
+        batch = await asyncio.to_thread(
+            self.archive_index.recovery_page, "recovering", self._restart_expiry_after, now=current,
+        )
+        self._restart_expiry_after = batch[-1][0] if len(batch) == 64 else -1
+        for _, row in batch:
             request_id = str(row.get("request_id") or "")
             diagnostics = row.get("diagnostics")
             diagnostics = diagnostics if isinstance(diagnostics, dict) else {}
@@ -412,7 +435,7 @@ class TelemetryStore:
                 # committed in the meantime. Never publish a stale terminal.
                 if protected_request_ids is not None and request_id in protected_request_ids:
                     continue
-                latest=self.get(request_id)
+                latest=await asyncio.to_thread(self._read_durable_restart_row, request_id)
                 if not latest or latest.get("status")!="recovering":
                     continue
                 # Re-read the persisted prefix and deadline after the journal
@@ -441,7 +464,7 @@ class TelemetryStore:
                     "error": "Worker did not replay a terminal event before the Broker restart recovery deadline",
                     "diagnostics": next_diagnostics,
                 }, protected_request_ids=protected_request_ids,
-                    expected_recovering=(key_id, latest_deadline))
+                    expected_restart_row=latest, expected_recovering=(key_id, latest_deadline))
                 if saved.get("status")!="stalled":
                     continue
                 if event_journal is not None and key_id:
@@ -468,6 +491,7 @@ class TelemetryStore:
         create_only: bool = False,
         protected_request_ids: set[str] | None = None,
         expected_recovering: tuple[str, int | float] | None = None,
+        expected_restart_row: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         record = dict(item)
         trace_id = current_trace_id.get()
@@ -482,7 +506,11 @@ class TelemetryStore:
             # back into the live cache. Identity checks for authoritative writes
             # still consult the archive. Broker failure reconciliation is an
             # authoritative write, but it must never create or reopen a row.
-            if request_id and existing is None and (not merge_diagnostics or reconcile_running):
+            if expected_restart_row is not None:
+                existing = await asyncio.to_thread(self._read_durable_restart_row, request_id)
+                if existing != expected_restart_row:
+                    return {}
+            elif request_id and existing is None and (not merge_diagnostics or reconcile_running):
                 existing = await asyncio.to_thread(self.get_archived, request_id)
             if reconcile_running and str((existing or {}).get("status") or "").lower() != "running":
                 return {}
