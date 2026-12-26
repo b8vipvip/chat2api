@@ -56,7 +56,9 @@ function makeFixture(variant="good"){
   announced.style={display:"none"};
   const scrollport=new El("div",{class:"cm-scroller chatgpt-code-scrollport",tabindex:"-1"},[content]);
   const editor=new El("div",{class:"cm-editor"},[announced,scrollport]);
-  const inner=new El("div",{"data-code-block":"true","data-language":lang,"data-markdown-copy":"code-block"},[editor]);
+  const bodyWrapper=new El("div",{class:"native-editor-body","data-editor-search-surface":"",dir:"ltr"},[
+    new El("div",{class:"editor-grid","aria-hidden":"false"},[editor])]);
+  const inner=new El("div",{"data-code-block":"true","data-language":lang,"data-markdown-copy":"code-block"},[bodyWrapper]);
   const icons={"Enable word wrap":"text-overflow-light-20","Copy code":"square-on-square-light-20",
     "Run code":"play-light-20","Scroll to bottom":"arrow-down-lg-light-20"};
   const button=(label,extra={})=>new El("button",{"aria-label":label,...extra},
@@ -83,6 +85,15 @@ function makeFixture(variant="good"){
   if(variant==="foreign-widget-attr")widget.attrs.role="group";
   if(variant==="foreign-outer-attr")outer.attrs["data-dil-message-id"]="other";
   if(variant==="foreign-inner-attr")inner.attrs["data-dil-message-id"]="other";
+  if(variant==="content-handler")content.attrs.oninput="untrusted";
+  if(variant==="content-unknown")content.attrs["data-unexpected"]="unknown";
+  if(variant==="line-handler")line.attrs.onclick="untrusted";
+  if(variant==="syntax-handler")line.children[0].attrs.onmouseover="untrusted";
+  if(variant==="syntax-unknown")line.children[0].attrs["data-unexpected"]="unknown";
+  if(variant==="wrapper-handler")bodyWrapper.attrs.onclick="untrusted";
+  if(variant==="wrapper-unknown")bodyWrapper.attrs["data-unexpected"]="unknown";
+  if(variant==="wrapper-dir")bodyWrapper.attrs.dir="auto";
+  if(variant==="wrapper-aria-hidden")bodyWrapper.attrs["aria-hidden"]="maybe";
   if(variant==="foreign-content-attr")content.attrs["data-dil-message-id"]="other";
   if(variant==="foreign-use-child")run.children[0].children[0].append(new El("span"));
   if(variant==="copy-mismatch")outer.attrs["data-chatgpt-copy-code"]="print(2)";
@@ -148,7 +159,7 @@ assert.equal(ctx.covers(multilineProof,multilineProof.markdown.replace("  second
 assert.equal(ctx.proof(makeFixture("valid-badge"),makeFixture("good")),"");
 const badge=makeFixture("valid-badge");
 assert.equal(ctx.proof(badge,badge)?.markdown,expected);
-for (const variant of ["foreign-widget-attr","foreign-outer-attr","foreign-inner-attr","foreign-content-attr","foreign-use-child","copy-mismatch","lang-mismatch","announce-text","announce-attr","announce-child","extra-editor-child","extra-scroll-child","wrong-scroll-class","extra-editor","foreign-editable",
+for (const variant of ["foreign-widget-attr","foreign-outer-attr","foreign-inner-attr","foreign-content-attr","content-handler","content-unknown","line-handler","syntax-handler","syntax-unknown","wrapper-handler","wrapper-unknown","wrapper-dir","wrapper-aria-hidden","foreign-use-child","copy-mismatch","lang-mismatch","announce-text","announce-attr","announce-child","extra-editor-child","extra-scroll-child","wrong-scroll-class","extra-editor","foreign-editable",
   "nested-line","hidden-line","unknown-control","unlabelled-control","extra-body","extra-text",
   "outside-widget","foreign-icon","wrong-marker","wrong-icon","icon-query","svg-handler","wrong-svg-hidden","foreign-svg","foreign-link","unknown-media","misnested",
   "bad-hidden","duplicate-control","wrong-toolbar-role","wrong-toolbar-marker","foreign-role","role-mismatch","foreign-span","line-mismatch","badge"]) {

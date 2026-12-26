@@ -1788,7 +1788,8 @@
           || outer.getAttributeNames().some(name=>!["class","data-chatgpt-copy-code","data-language"].includes(name))
           || inner.getAttributeNames().some(name=>!["class","data-code-block","data-language","data-markdown-copy","data-search-result-target","data-theme"].includes(name))
           || editor.getAttributeNames().some(name=>name!=="class")
-          || content.matches("[data-message-author-role],[data-conversation-role],[data-chatgpt-selection-message-id],[data-chatgpt-search-message-ids],[data-dil-message-id],[data-client-defined-widget],[data-code-block],[data-chatgpt-copy-code]")
+          || content.getAttributeNames().some(name=>!["class","role","aria-label","aria-multiline",
+            "autocapitalize","autocorrect","contenteditable","data-language","spellcheck","style","translate","writingsuggestions"].includes(name))
           || content.getAttribute("contenteditable")!=="true"
           || content.getAttribute("aria-label")!=="Edit code"
           || content.getAttribute("role")!=="textbox"
@@ -1829,7 +1830,7 @@
             return true;
           }
           if (node.nodeType!==Node.ELEMENT_NODE || (node!==line && tag(node)!=="SPAN")
-              || !widgetVisible(node) || node.matches("[contenteditable],[role],[data-message-author-role],[data-conversation-role],[data-chatgpt-selection-message-id],[data-dil-message-id],[data-client-defined-widget],[data-language],[data-code-block],[data-chatgpt-copy-code]")) return false;
+              || !widgetVisible(node) || node.getAttributeNames().some(name=>name!=="class")) return false;
           return [...node.childNodes].every(scan);
         };
         if (!scan(line)) return "";
@@ -1897,6 +1898,8 @@
           || toolbar.contains(controls.get("Scroll to bottom"))) return "";
       const controlNodes=new Set(controls.values());
       const badges=new Set();
+      const specializedNodes=new Set([outer,inner,editor,scrollport,toolbar]);
+      const genericWrapperAttrs=new Set(["class","style","data-editor-search-surface","dir","aria-hidden"]);
       const all=[...widget.querySelectorAll("*")];
       if (all.length>700) return "";
       for (const node of all) {
@@ -1910,6 +1913,10 @@
             || node.matches("[contenteditable],[data-message-author-role],[data-conversation-role],[data-chatgpt-selection-message-id],[data-dil-message-id],[data-client-defined-widget]")
             || (node!==editor && node.matches(".cm-editor,.monaco-editor"))
             || (node!==toolbar && node.getAttribute("role")!==null)) return "";
+        if (!specializedNodes.has(node) && (node.getAttributeNames().some(name=>!genericWrapperAttrs.has(name))
+            || (node.getAttribute("data-editor-search-surface")!==null && tag(node)!=="DIV")
+            || (node.getAttribute("dir")!==null && node.getAttribute("dir")!=="ltr")
+            || (node.getAttribute("aria-hidden")!==null && node.getAttribute("aria-hidden")!=="false"))) return "";
         // A plain language badge is safe only on a separate local header
         // branch with this widget's known controls and no editor/response.
         if (tag(node)==="SPAN" && normalize(node.textContent)) {
