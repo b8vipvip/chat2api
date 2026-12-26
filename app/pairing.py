@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
 import secrets
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -13,7 +14,12 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from .api_keys import load_or_create_data_secret
 from .timezone_utils import beijing_now_iso, to_beijing_iso
-from .private_storage import read_private_bytes, write_private_bytes_atomic
+from .private_storage import (open_private_regular_file, private_file_lock, read_private_bytes,
+                              write_private_bytes_atomic)
+
+# Refuse new closed-request writes at the budget rather than silently forget
+# old history. A compact request+pairing digest record is ~136 bytes.
+CLOSED_LINUX_REQUEST_HISTORY_MAX_BYTES = 16 * 1024 * 1024
 
 
 def _hash(value: str) -> str:
@@ -80,6 +86,9 @@ class PairingStore:
         # Permanent, fixed-length digests only. Expiring a digest would
         # turn a late retry of a deleted Worker into a fresh reservation.
         self.closed_linux_worker_requests: set[str] = set()
+        self._closed_request_markers: dict[str, str | None] = {}
+        self.closed_request_history_path = data_dir / "closed_linux_worker_requests.json"
+        self.closed_request_history_lock = data_dir / ".closed_linux_worker_requests.lock"
         self.registration_lock = asyncio.Lock()
         self.lock = asyncio.Lock()
         self.cipher = _cipher(load_or_create_data_secret(data_dir))
@@ -88,6 +97,7 @@ class PairingStore:
     async def load(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         stored = read_private_bytes(self.path)
+        self._closed_request_markers = self._read_closed_request_markers()
         if stored is None:
             self.loaded = True
             return
@@ -113,6 +123,10 @@ class PairingStore:
             self.windows_devices = dict(payload.get("windows_devices", {}))
             self.closed_linux_worker_requests = set(closed)
             self.items = loaded
+            if closed:
+                # Migrate the atomic one-file closed history, if present, to
+                # unconditional markers that survive an older writer's save.
+                self._persist_closed_request_markers({digest: None for digest in closed})
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             # A corrupt existing store is not an empty store. In particular
             # losing deletion history would permit a stale add request again.
@@ -147,9 +161,89 @@ class PairingStore:
         # request ID or pairing secret survives the deleted authorization.
         return _hash(json.dumps([device_key, request_id], ensure_ascii=False, separators=(",", ":")))
 
+    @staticmethod
+    def _valid_digest(value: Any) -> bool:
+        return (isinstance(value, str) and len(value) == 64
+                and all(char in "0123456789abcdef" for char in value))
+
+    @staticmethod
+    def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise RuntimeError("Duplicate key in closed Linux Worker request history")
+            result[key] = value
+        return result
+
+    def _read_closed_request_markers(self) -> dict[str, str | None]:
+        try:
+            fd = open_private_regular_file(self.closed_request_history_path, os.O_RDONLY)
+        except FileNotFoundError:
+            return {}
+        with os.fdopen(fd, "rb") as handle:
+            if os.fstat(handle.fileno()).st_size > CLOSED_LINUX_REQUEST_HISTORY_MAX_BYTES:
+                raise RuntimeError("Closed Linux Worker request history exceeds safe read budget")
+            raw = handle.read(CLOSED_LINUX_REQUEST_HISTORY_MAX_BYTES + 1)
+        if len(raw) > CLOSED_LINUX_REQUEST_HISTORY_MAX_BYTES:
+            raise RuntimeError("Closed Linux Worker request history exceeds safe read budget")
+        try:
+            payload = json.loads(raw.decode("utf-8"), object_pairs_hook=self._unique_json_object)
+        except (UnicodeError, ValueError) as exc:
+            raise RuntimeError("Closed Linux Worker request history unreadable") from exc
+        if (not isinstance(payload, dict) or set(payload) != {"version", "requests"}
+                or type(payload.get("version")) is not int or payload["version"] != 1
+                or not isinstance(payload.get("requests"), dict)
+                or any(not self._valid_digest(key) or (value is not None and not self._valid_digest(value))
+                       for key, value in payload["requests"].items())):
+            raise RuntimeError("Invalid closed Linux Worker request history")
+        return payload["requests"]
+
+    def _persist_closed_request_markers(self, additions: dict[str, str | None]) -> None:
+        # Semantic append-only ledger, atomically rewritten under a private
+        # independent lock; older PairingStore writers never touch this path.
+        with private_file_lock(self.closed_request_history_lock):
+            saved = self._read_closed_request_markers()
+            merged = dict(saved)
+            for digest, pairing_digest in additions.items():
+                if not self._valid_digest(digest) or (
+                    pairing_digest is not None and not self._valid_digest(pairing_digest)
+                ):
+                    raise RuntimeError("Invalid closed Linux Worker request marker")
+                if digest not in merged or pairing_digest is None:
+                    merged[digest] = pairing_digest
+            if merged != saved:
+                data = json.dumps({"version": 1, "requests": merged}, sort_keys=True,
+                                  separators=(",", ":")).encode("ascii")
+                if len(data) > CLOSED_LINUX_REQUEST_HISTORY_MAX_BYTES:
+                    raise RuntimeError("Closed Linux Worker request history exceeds safe write budget")
+                write_private_bytes_atomic(self.closed_request_history_path, data)
+            # Persist directory entry before deleting the original pairing.
+            # POSIX rename atomicity alone is not a durable write-ahead marker.
+            if os.name != "nt":
+                directory_fd = os.open(self.closed_request_history_path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            self._closed_request_markers = merged
+
     def linux_worker_request_closed(self, device_key: str, request_id: str) -> bool:
         digest = self._linux_request_digest(device_key, request_id)
-        return bool(digest and digest in self.closed_linux_worker_requests)
+        if not digest:
+            return False
+        if digest in self.closed_linux_worker_requests:
+            return True
+        if digest not in self._closed_request_markers:
+            return False
+        original = self._closed_request_markers[digest]
+        if original is None:
+            return True
+        # A write-ahead marker may have committed just before deletion failed.
+        # Only that exact surviving original row is still a legitimate replay;
+        # a recreated or ambiguous pairing cannot resurrect the request.
+        active = [item for item in self.items.values()
+                  if self._linux_request_digest(item.device_key, item.request_id) == digest]
+        return not (len(active) == 1 and _hash(active[0].pairing_id) == original)
 
     def _encrypt(self, raw: str) -> str:
         return self.cipher.encrypt(raw.encode("utf-8")).decode("ascii")
@@ -171,8 +265,13 @@ class PairingStore:
         async with self.lock:
             # Check again under the same lock as delete/save, so a racing
             # close cannot be followed by a fresh record with the old ID.
-            if self.linux_worker_request_closed(device_key, request_id):
-                raise ClosedWorkerReservation()
+            if self._linux_request_digest(device_key, request_id):
+                self._closed_request_markers = self._read_closed_request_markers()
+                if self.linux_worker_request_closed(device_key, request_id):
+                    raise ClosedWorkerReservation()
+                if any(existing.device_key == device_key and existing.request_id == request_id
+                       for existing in self.items.values()):
+                    raise ValueError("Linux Worker request already has an active reservation")
             self.items[item.pairing_id] = item
             try:
                 await self.save()
@@ -274,10 +373,17 @@ class PairingStore:
     async def delete(self, pairing_id: str) -> dict[str, Any]:
         await self.ensure_loaded()
         async with self.lock:
-            item = self.items.pop(pairing_id, None)
+            item = self.items.get(pairing_id)
             if not item:
                 raise KeyError("Unknown pairing code")
             digest = self._linux_request_digest(item.device_key, item.request_id)
+            if digest:
+                # Marker first: if the subsequent pairing save fails, the
+                # exact original row remains active and the marker does not
+                # close it. If deletion commits, even an older writer cannot
+                # erase this independent durable proof.
+                self._persist_closed_request_markers({digest: _hash(item.pairing_id)})
+            self.items.pop(pairing_id)
             new_digest = bool(digest and digest not in self.closed_linux_worker_requests)
             if new_digest:
                 self.closed_linux_worker_requests.add(digest)

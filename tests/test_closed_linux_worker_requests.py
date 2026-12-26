@@ -1,6 +1,9 @@
 """Durable idempotency for closed Linux Worker reservation requests."""
 import asyncio
 import json
+import os
+import stat
+from unittest.mock import patch
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -149,6 +152,123 @@ class ClosedLinuxWorkerRequestTests(unittest.IsolatedAsyncioTestCase):
         await reopened.load()
         self.assertIsNone(reopened.get(row["pairing_id"]))
         self.assertTrue(reopened.linux_worker_request_closed(KEY, OLD))
+
+    async def test_marker_first_failed_pairing_save_keeps_exact_active_replay(self):
+        f = ReservationFixture(self.data)
+        await f.reserve("primary")
+        original = await f.reserve(OLD)
+        save = f.codes.save
+        async def failed_save():
+            raise OSError("fixture pairing save failure after marker")
+        f.codes.save = failed_save
+        with self.assertRaises(OSError):
+            await f.close(original)
+        f.codes.save = save
+        marker_text = f.codes.closed_request_history_path.read_text()
+        self.assertNotIn(OLD, marker_text)
+        self.assertNotIn(original["worker"]["pairing_id"], marker_text)
+        restored = ReservationFixture(self.data)
+        active = await restored.reserve(OLD)
+        self.assertTrue(active["reused"])
+        self.assertEqual(active["worker_id"], original["worker_id"])
+        with self.assertRaises(ValueError):
+            await restored.codes.create(device_key=KEY, worker_slot=3, request_id=OLD)
+        await restored.close(original)
+        reopened = ReservationFixture(self.data)
+        with self.assertRaises(HTTPException) as exc:
+            await reopened.reserve(OLD)
+        self.assertEqual(exc.exception.status_code, 409)
+
+    async def test_downgrade_writer_loses_primary_field_but_not_sidecar(self):
+        f = ReservationFixture(self.data)
+        await f.reserve("primary")
+        old = await f.reserve(OLD)
+        await f.close(old)
+        before = f.codes.closed_request_history_path.read_bytes()
+        # Exact older-save top-level schema omits the new field. It never
+        # touches the independent private write-ahead file.
+        payload = json.loads(f.codes.path.read_text())
+        legacy = {key: payload[key] for key in ("pairing_codes", "windows_devices", "worker_assignments")}
+        f.codes.path.write_text(json.dumps(legacy), encoding="utf-8")
+        restored = ReservationFixture(self.data)
+        with self.assertRaises(HTTPException) as exc:
+            await restored.reserve(OLD)
+        self.assertEqual(exc.exception.status_code, 409)
+        self.assertEqual(restored.codes.closed_request_history_path.read_bytes(), before)
+
+    async def test_different_pairing_recreated_by_old_writer_is_not_legitimate_replay(self):
+        f = ReservationFixture(self.data)
+        await f.reserve("primary")
+        old = await f.reserve(OLD)
+        await f.close(old)
+        foreign = await f.reserve("different-fresh-request")
+        # Simulate a rollback binary allowing the historical request on a
+        # different pairing. Preserve its existing row for manual recovery,
+        # but a new-version replay must not adopt it as the original request.
+        payload = json.loads(f.codes.path.read_text())
+        payload.pop("closed_linux_worker_requests")
+        foreign_id = foreign["worker"]["pairing_id"]
+        payload["worker_assignments"][foreign_id]["request_id"] = OLD
+        f.codes.path.write_text(json.dumps(payload), encoding="utf-8")
+        restored = ReservationFixture(self.data)
+        before = restored.codes.path.read_bytes()
+        with self.assertRaises(HTTPException) as exc:
+            await restored.reserve(OLD)
+        self.assertEqual(exc.exception.status_code, 409)
+        self.assertIsNotNone(restored.codes.get(foreign_id))
+        self.assertEqual(restored.codes.path.read_bytes(), before)
+
+    async def test_marker_write_or_directory_fsync_failure_never_deletes_original(self):
+        codes = pairing.PairingStore(self.data)
+        row, _ = await codes.create(device_key=KEY, worker_slot=2, request_id=OLD)
+        real_write = pairing.write_private_bytes_atomic
+        def fail_marker(path, data):
+            if path == codes.closed_request_history_path:
+                raise OSError("fixture marker write failure")
+            return real_write(path, data)
+        before = codes.path.read_bytes()
+        with patch.object(pairing, "write_private_bytes_atomic", fail_marker):
+            with self.assertRaises(OSError):
+                await codes.delete(row["pairing_id"])
+        self.assertIsNotNone(codes.get(row["pairing_id"]))
+        self.assertEqual(codes.path.read_bytes(), before)
+        if os.name != "nt":
+            real_fsync = os.fsync
+            def fail_directory(fd):
+                if stat.S_ISDIR(os.fstat(fd).st_mode):
+                    raise OSError("fixture directory sync failure")
+                return real_fsync(fd)
+            with patch.object(pairing.os, "fsync", fail_directory):
+                with self.assertRaises(OSError):
+                    await codes.delete(row["pairing_id"])
+            self.assertEqual(codes.path.read_bytes(), before)
+            reopened = pairing.PairingStore(self.data)
+            await reopened.load()
+            self.assertIsNotNone(reopened.get(row["pairing_id"]))
+            self.assertFalse(reopened.linux_worker_request_closed(KEY, OLD))
+            await reopened.delete(row["pairing_id"])
+            self.assertTrue(reopened.linux_worker_request_closed(KEY, OLD))
+
+    async def test_sidecar_corruption_and_bounded_budget_cannot_forget_history(self):
+        codes = pairing.PairingStore(self.data)
+        old, _ = await codes.create(device_key=KEY, worker_slot=2, request_id=OLD)
+        await codes.delete(old["pairing_id"])
+        history = codes.closed_request_history_path
+        before = history.read_bytes()
+        current, _ = await codes.create(device_key=KEY, worker_slot=2, request_id="another")
+        with patch.object(pairing, "CLOSED_LINUX_REQUEST_HISTORY_MAX_BYTES", len(before)):
+            with self.assertRaises(RuntimeError):
+                await codes.delete(current["pairing_id"])
+        self.assertIsNotNone(codes.get(current["pairing_id"]))
+        self.assertEqual(history.read_bytes(), before)
+        with patch.object(pairing, "CLOSED_LINUX_REQUEST_HISTORY_MAX_BYTES", len(before) - 1):
+            with self.assertRaises(RuntimeError):
+                await pairing.PairingStore(self.data).load()
+        history.write_text('{"version":1,"requests":{"bad":null}}', encoding="utf-8")
+        corrupted = history.read_bytes()
+        with self.assertRaises(RuntimeError):
+            await pairing.PairingStore(self.data).load()
+        self.assertEqual(history.read_bytes(), corrupted)
 
     async def test_old_schema_loads_but_corrupted_closed_history_fails_closed(self):
         codes = pairing.PairingStore(self.data)
