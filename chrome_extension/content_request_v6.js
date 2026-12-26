@@ -1758,18 +1758,25 @@
     // direct line and the independently authored exact copy marker.
     const widgets = new Map();
     const editorExceptions = new Set();
-    const widgetVisible = node => {
-      if (!node?.isConnected || !visible(node)) return false;
+    const widgetVisible = (node, onRejected = null) => {
+      const rejectVisibility = reason => {
+        if (typeof onRejected==="function") onRejected(reason);
+        return false;
+      };
+      if (!node?.isConnected) return rejectVisibility("disconnected");
+      if (!visible(node)) return rejectVisibility("node-not-visible");
       try {
         for (let cursor=node; cursor && scope.contains(cursor); cursor=cursor.parentElement) {
           const style=getComputedStyle(cursor);
-          if (cursor.matches("[hidden],[aria-hidden='true']") || style.visibility!=="visible"
-              || style.display==="none" || style.contentVisibility==="hidden"
-              || !Number.isFinite(Number(style.opacity)) || Number(style.opacity)<=0) return false;
+          if (cursor.matches("[hidden],[aria-hidden='true']")) return rejectVisibility("hidden-or-aria");
+          if (style.visibility!=="visible") return rejectVisibility("visibility");
+          if (style.display==="none") return rejectVisibility("display");
+          if (style.contentVisibility==="hidden") return rejectVisibility("content-visibility");
+          if (!Number.isFinite(Number(style.opacity)) || Number(style.opacity)<=0) return rejectVisibility("opacity");
           if (cursor===scope) return true;
         }
-      } catch (_) {}
-      return false;
+      } catch (_) { return rejectVisibility("style-unavailable"); }
+      return rejectVisibility("scope");
     };
     const exactOne = (root, selector) => {
       const nodes=[...root.querySelectorAll(selector)];
@@ -1924,44 +1931,79 @@
       let codeHeader=null;
       const headerNodes=new Set();
       const headers=[...widget.querySelectorAll("[data-markdown-copy='exclude']")];
+      const rejectHeader = reason=>rejectCoverage("structured-coverage-header-"+reason);
+      // Exact class spelling is still required. The fixed reason only
+      // distinguishes changed ordering/spacing from changed tokens, never
+      // discloses the live class value or accepts a different spelling.
+      const classMismatch = (actual, expected)=>{
+        const tokens=value=>{
+          if (typeof value!=="string" || value.length>512) return null;
+          const parts=value.split(/\s+/).filter(Boolean);
+          return parts.length<=64 ? parts.sort().join(" ") : null;
+        };
+        const actualTokens=tokens(actual), expectedTokens=tokens(expected);
+        return actualTokens!==null && actualTokens===expectedTokens ? "class-order" : "class-tokens";
+      };
       if (headers.length) {
-        if (headers.length!==1) return rejectCoverage("structured-coverage-widget-wrapper-structure");
+        if (headers.length!==1) return rejectHeader("count");
         const header=headers[0];
         const headerClass="flex items-center font-sans text-sm select-none gap-2 KWWActt8 min-h-12 py-1.5 ps-4 pe-1.5 font-medium text-default md:ps-5 sticky z-10 RZfVQhuH";
-        if (tag(header)!=="DIV" || header.parentElement!==inner || !widgetVisible(header)
-            || header.getAttribute("contenteditable")!=="false"
-            || header.getAttribute("class")!==headerClass
-            || header.getAttributeNames().length!==3
-            || header.getAttributeNames().some(name=>!["data-markdown-copy","contenteditable","class"].includes(name))
-            || header.children.length!==3 || header.childNodes.length!==3)
-          return rejectCoverage("structured-coverage-widget-wrapper-structure");
+        if (tag(header)!=="DIV") return rejectHeader("tag");
+        if (header.parentElement!==inner) return rejectHeader("parent");
+        if (!widgetVisible(header)) return rejectHeader("visibility");
+        if (header.getAttribute("contenteditable")!=="false") return rejectHeader("editable");
+        if (header.getAttribute("class")!==headerClass)
+          return rejectHeader(classMismatch(header.getAttribute("class"),headerClass));
+        if (header.getAttributeNames().length!==3
+            || header.getAttributeNames().some(name=>!["data-markdown-copy","contenteditable","class"].includes(name)))
+          return rejectHeader("attributes");
+        if (header.children.length!==3) return rejectHeader("element-count");
+        if (header.childNodes.length!==3) return rejectHeader("node-count");
         const [icon,badge,toolbarWrapper]=[...header.children];
-        if (header.childNodes[0]!==icon || header.childNodes[1]!==badge || header.childNodes[2]!==toolbarWrapper
-            || tag(icon)!=="SVG" || icon.children.length!==1 || icon.childNodes.length!==1
-            || icon.getAttributeNames().length!==7
-            || icon.getAttributeNames().some(name=>!["aria-hidden","class","focusable","height","viewBox","width","xmlns"].includes(name))
-            || icon.getAttribute("aria-hidden")!=="true" || icon.getAttribute("class")!=="X4VkKCza"
-            || icon.getAttribute("focusable")!=="false" || icon.getAttribute("height")!=="20"
-            || icon.getAttribute("width")!=="20" || icon.getAttribute("viewBox")!=="0 0 20 20"
-            || icon.getAttribute("xmlns")!=="http://www.w3.org/2000/svg"
-            || tag(badge)!=="DIV" || !widgetVisible(badge)
-            || badge.getAttributeNames().length!==1 || badge.getAttribute("class")!=="min-w-0 truncate flex-1"
-            || badge.childNodes.length!==1 || badge.childNodes[0].nodeType!==Node.TEXT_NODE
-            || String(badge.childNodes[0].nodeValue||"").trim().toLowerCase()!==language.toLowerCase()
-            || tag(toolbarWrapper)!=="DIV" || !widgetVisible(toolbarWrapper)
-            || toolbarWrapper.getAttributeNames().length!==1
-            || toolbarWrapper.getAttribute("class")!=="ms-auto flex items-center min-w-0 max-w-full"
-            || toolbarWrapper.childNodes.length!==1 || toolbarWrapper.children.length!==1
-            || toolbarWrapper.childNodes[0]!==toolbar || toolbar.parentElement!==toolbarWrapper
-            || toolbar.getAttribute("data-code-block-controls")!=="true")
-          return rejectCoverage("structured-coverage-widget-wrapper-structure");
+        if (header.childNodes[0]!==icon || header.childNodes[1]!==badge || header.childNodes[2]!==toolbarWrapper)
+          return rejectHeader("child-order");
+        if (tag(icon)!=="SVG") return rejectHeader("icon-tag");
+        if (icon.children.length!==1 || icon.childNodes.length!==1) return rejectHeader("icon-shape");
+        if (icon.getAttributeNames().length!==7
+            || icon.getAttributeNames().some(name=>!["aria-hidden","class","focusable","height","viewBox","width","xmlns"].includes(name)))
+          return rejectHeader("icon-attributes");
+        if (icon.getAttribute("aria-hidden")!=="true") return rejectHeader("icon-aria");
+        if (icon.getAttribute("class")!=="X4VkKCza") return rejectHeader("icon-class");
+        if (icon.getAttribute("focusable")!=="false") return rejectHeader("icon-focus");
+        if (icon.getAttribute("height")!=="20" || icon.getAttribute("width")!=="20"
+            || icon.getAttribute("viewBox")!=="0 0 20 20") return rejectHeader("icon-dimensions");
+        if (icon.getAttribute("xmlns")!=="http://www.w3.org/2000/svg") return rejectHeader("icon-namespace");
+        if (tag(badge)!=="DIV") return rejectHeader("badge-tag");
+        if (!widgetVisible(badge)) return rejectHeader("badge-visibility");
+        if (badge.getAttributeNames().length!==1) return rejectHeader("badge-attributes");
+        const badgeClass="min-w-0 truncate flex-1";
+        if (badge.getAttribute("class")!==badgeClass)
+          return rejectHeader("badge-"+classMismatch(badge.getAttribute("class"),badgeClass));
+        if (badge.childNodes.length!==1 || badge.childNodes[0].nodeType!==Node.TEXT_NODE)
+          return rejectHeader("badge-text-shape");
+        if (String(badge.childNodes[0].nodeValue||"").trim().toLowerCase()!==language.toLowerCase())
+          return rejectHeader("badge-language");
+        if (tag(toolbarWrapper)!=="DIV") return rejectHeader("toolbar-tag");
+        if (!widgetVisible(toolbarWrapper)) return rejectHeader("toolbar-visibility");
+        if (toolbarWrapper.getAttributeNames().length!==1) return rejectHeader("toolbar-attributes");
+        const toolbarClass="ms-auto flex items-center min-w-0 max-w-full";
+        if (toolbarWrapper.getAttribute("class")!==toolbarClass)
+          return rejectHeader("toolbar-"+classMismatch(toolbarWrapper.getAttribute("class"),toolbarClass));
+        if (toolbarWrapper.childNodes.length!==1 || toolbarWrapper.children.length!==1)
+          return rejectHeader("toolbar-shape");
+        if (toolbarWrapper.childNodes[0]!==toolbar || toolbar.parentElement!==toolbarWrapper)
+          return rejectHeader("toolbar-placement");
+        if (toolbar.getAttribute("data-code-block-controls")!=="true")
+          return rejectHeader("toolbar-marker");
         const use=icon.children[0];
-        if (tag(use)!=="USE" || icon.childNodes[0]!==use || use.childNodes.length!==0
-            || use.getAttributeNames().length!==3
-            || use.getAttributeNames().some(name=>!["class","fill","href"].includes(name))
-            || use.getAttribute("class")!=="select-none" || use.getAttribute("fill")!=="currentColor"
-            || !/^\/cdn\/assets\/startup-v2\/optimized\/assets\/icons-[a-f0-9]{16,64}\.svg#codex-icon-code-light-20$/.test(use.getAttribute("href")||""))
-          return rejectCoverage("structured-coverage-widget-wrapper-structure");
+        if (tag(use)!=="USE" || icon.childNodes[0]!==use || use.childNodes.length!==0)
+          return rejectHeader("use-shape");
+        if (use.getAttributeNames().length!==3 || use.getAttributeNames().some(name=>!["class","fill","href"].includes(name)))
+          return rejectHeader("use-attributes");
+        if (use.getAttribute("class")!=="select-none" || use.getAttribute("fill")!=="currentColor")
+          return rejectHeader("use-presentation");
+        if (!/^\/cdn\/assets\/startup-v2\/optimized\/assets\/icons-[a-f0-9]{16,64}\.svg#codex-icon-code-light-20$/.test(use.getAttribute("href")||""))
+          return rejectHeader("use-reference");
         codeHeader=header;
         for (const node of [header,icon,use,badge,toolbarWrapper]) headerNodes.add(node);
         badges.add(badge);
@@ -1977,10 +2019,15 @@
           if (!controlNodes.has(control)) return rejectCoverage("structured-coverage-widget-control-owner");
           continue;
         }
-        if (!["DIV","SPAN"].includes(tag(node)) || !widgetVisible(node)
-            || node.matches("[contenteditable],[data-message-author-role],[data-conversation-role],[data-chatgpt-selection-message-id],[data-dil-message-id],[data-client-defined-widget]")
-            || (node!==editor && node.matches(".cm-editor,.monaco-editor"))
-            || (node!==toolbar && node.getAttribute("role")!==null)) return rejectCoverage("structured-coverage-widget-wrapper-structure");
+        const rejectWrapper=reason=>rejectCoverage((codeHeader
+          ? "structured-coverage-widget-wrapper-" : "structured-coverage-header-absent-wrapper-")+reason);
+        if (!["DIV","SPAN"].includes(tag(node))) return rejectWrapper("tag");
+        let wrapperVisibility="";
+        if (!widgetVisible(node,reason=>{wrapperVisibility=reason;})) return rejectWrapper(wrapperVisibility);
+        if (node.matches("[contenteditable],[data-message-author-role],[data-conversation-role],[data-chatgpt-selection-message-id],[data-dil-message-id],[data-client-defined-widget]"))
+          return rejectWrapper("identity");
+        if (node!==editor && node.matches(".cm-editor,.monaco-editor")) return rejectWrapper("editor");
+        if (node!==toolbar && node.getAttribute("role")!==null) return rejectWrapper("role");
         if (!specializedNodes.has(node) && (node.getAttributeNames().some(name=>!genericWrapperAttrs.has(name))
             || (node.getAttribute("data-editor-search-surface")!==null && tag(node)!=="DIV")
             || (node.getAttribute("dir")!==null && node.getAttribute("dir")!=="ltr")
@@ -2227,9 +2274,29 @@
   function rememberNativeStructuredAbortGate(active, streamId, reason, stage) {
     if (!active?.requestId || !streamId
         || streamId !== String(active.networkStreamResponseId || "")) return;
-    if (active.nativeStructuredAbortReasonRequestId === active.requestId
-        && active.nativeStructuredAbortReasonStreamId === streamId
-        && Number(active.nativeStructuredAbortReasonStage || 0) > stage) return;
+    const sameRequestStream=active.nativeStructuredAbortReasonRequestId===active.requestId
+      && active.nativeStructuredAbortReasonStreamId===streamId;
+    const previousStage=Number(active.nativeStructuredAbortReasonStage||0);
+    if (sameRequestStream && previousStage>stage) return;
+    // Coverage proof is evaluated on every polling tick. Once a recognized
+    // header or its validated-wrapper path supplies a detailed rejection,
+    // a later coarse / marker-absent tick for the *same stream* must not
+    // erase the useful deepest observation. Later stronger stages still win.
+    const coverageSpecificity = value => {
+      if (typeof value!=="string" || value==="structured-coverage-unverified"
+          || value==="structured-coverage-widget-wrapper-structure") return 0;
+      if (value.startsWith("structured-coverage-header-absent-wrapper-")) return 1;
+      if (value.startsWith("structured-coverage-header-")) return 3;
+      if (value.startsWith("structured-coverage-widget-wrapper-")) return 4;
+      if (["structured-coverage-widget-language-badge","structured-coverage-widget-uncovered-text",
+          "structured-coverage-widget-unsupported","structured-coverage-semantic-unsupported",
+          "structured-coverage-block-scope","structured-coverage-uncovered-text",
+          "structured-coverage-unowned-control","structured-coverage-legacy-code",
+          "structured-coverage-table-shape","structured-coverage-prose-shape"].includes(value)) return 5;
+      return value.startsWith("structured-coverage-") ? 2 : 0;
+    };
+    if (sameRequestStream && stage===12 && previousStage===12
+        && coverageSpecificity(active.nativeStructuredAbortReason)>coverageSpecificity(reason)) return;
     active.nativeStructuredAbortReasonRequestId = active.requestId;
     active.nativeStructuredAbortReasonStreamId = streamId;
     active.nativeStructuredAbortReasonStage = stage;

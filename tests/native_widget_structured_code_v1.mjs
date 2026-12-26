@@ -137,6 +137,30 @@ function makeFixture(variant="good"){
       class:"flex items-center font-sans text-sm select-none gap-2 KWWActt8 min-h-12 py-1.5 ps-4 pe-1.5 font-medium text-default md:ps-5 sticky z-10 RZfVQhuH"},
       [headerIcon,headerBadge,toolbarWrapper]);
     inner.childNodes.unshift(header);header.parentElement=inner;
+    if(variant==="native-header-missing-marker")delete header.attrs["data-markdown-copy"];
+    if(variant==="native-header-tag")header.tagName="SPAN";
+    if(variant==="native-header-zero-box")header.zeroBox=true;
+    if(variant==="native-header-class-order")header.attrs.class=header.attrs.class.split(" ").reverse().join(" ");
+    if(variant==="native-header-icon-tag")headerIcon.tagName="DIV";
+    if(variant==="native-header-icon-aria")headerIcon.attrs["aria-hidden"]="false";
+    if(variant==="native-header-icon-class")headerIcon.attrs.class="different";
+    if(variant==="native-header-icon-focus")headerIcon.attrs.focusable="true";
+    if(variant==="native-header-icon-dimensions")headerIcon.attrs.width="21";
+    if(variant==="native-header-icon-namespace")headerIcon.attrs.xmlns="http://example.invalid";
+    if(variant==="native-header-use-presentation")headerIconUse.attrs.fill="other";
+    if(variant==="native-header-badge-tag")headerBadge.tagName="SPAN";
+    if(variant==="native-header-badge-zero-box")headerBadge.zeroBox=true;
+    if(variant==="native-header-badge-class-order")headerBadge.attrs.class="flex-1 truncate min-w-0";
+    if(variant==="native-header-badge-class-tokens")headerBadge.attrs.class="different";
+    if(variant==="native-header-toolbar-tag")toolbarWrapper.tagName="SPAN";
+    if(variant==="native-header-toolbar-zero-box")toolbarWrapper.zeroBox=true;
+    if(variant==="native-header-toolbar-attr")toolbarWrapper.attrs.title="unknown";
+    if(variant==="native-header-toolbar-class-order")toolbarWrapper.attrs.class=toolbarWrapper.attrs.class.split(" ").reverse().join(" ");
+    if(variant==="native-header-toolbar-class-tokens")toolbarWrapper.attrs.class="different";
+    if(variant==="native-header-toolbar-placement"){toolbarWrapper.childNodes=[];toolbarWrapper.append(new El("div"));outer.append(chrome);}
+    if(variant==="native-header-wrapper-hidden")outer.append(new El("div",{hidden:""}));
+    if(variant==="native-header-wrapper-foreign-role")outer.append(new El("div",{role:"group"}));
+    if(variant==="native-header-wrapper-tag")outer.append(new El("p",{},["foreign"]));
     if(variant==="native-header-unknown-attr")header.attrs["data-other"]="unknown";
     if(variant==="native-header-editable")header.attrs.contenteditable="true";
     if(variant==="native-header-missing-editable")delete header.attrs.contenteditable;
@@ -166,6 +190,14 @@ function makeFixture(variant="good"){
   if(variant==="other-compact-label")copy.append(new Text("Copy"));
   if(variant==="unknown-control")run.attrs["aria-label"]="Open history";
   if(variant==="unlabelled-control")delete run.attrs["aria-label"];
+  if(variant==="wrapper-empty-hidden")outer.append(new El("div",{hidden:""}));
+  if(variant==="wrapper-empty-aria-hidden")outer.append(new El("div",{"aria-hidden":"true"}));
+  if(variant==="wrapper-empty-opacity") {const empty=new El("div",{});empty.style.opacity="0";outer.append(empty);}
+  if(variant==="wrapper-empty-display") {const empty=new El("div",{});empty.style.display="none";outer.append(empty);}
+  if(variant==="wrapper-empty-visibility") {const empty=new El("div",{});empty.style.visibility="collapse";outer.append(empty);}
+  if(variant==="wrapper-empty-content-visibility") {const empty=new El("div",{});empty.style.contentVisibility="hidden";outer.append(empty);}
+  if(variant==="wrapper-empty-disconnected") {const empty=new El("div",{});empty.isConnected=false;outer.append(empty);}
+  if(variant==="wrapper-empty-foreign-editor")outer.append(new El("div",{class:"monaco-editor"}));
   if(variant==="extra-body")outer.append(new El("p",{},["foreign body"]));
   if(variant==="extra-text")outer.append(new El("div",{},["foreign text"]));
   if(variant==="outside-widget")response.append(new El("div",{class:"cm-editor"}));
@@ -198,7 +230,7 @@ const ctx={
   Node:{TEXT_NODE:3,ELEMENT_NODE:1},Element:El,
   normalize:x=>String(x||"").replace(/\s+/g," ").trim(),
   getComputedStyle:node=>({visibility:"visible",display:"block",opacity:"1",contentVisibility:"visible",...node.style}),
-  visible:node=>node?.getAttribute?.("hidden")===null,
+  visible:node=>node?.getAttribute?.("hidden")===null && !node.zeroBox,
   turnFollows:()=>true,
 };
 vm.runInNewContext(source.slice(start,end)+"\nthis.proof=nativeCompactStructuredMarkdown;this.covers=structuredNativeSourceCovers;",ctx);
@@ -255,33 +287,65 @@ const rejectionReasons={
   "extra-scroll-child":"widget-editor-shape",
   "wrong-scroll-class":"widget-editor-shape",
   "extra-editor":"widget-editor-identity",
-  "foreign-editable":"widget-wrapper-structure",
+  "foreign-editable":"header-absent-wrapper-identity",
   "nested-line":"widget-line-shape",
   "hidden-line":"widget-line-shape",
-  "native-header-unknown-attr":"widget-wrapper-structure",
-  "native-header-editable":"widget-wrapper-structure",
-  "native-header-missing-editable":"widget-wrapper-structure",
-  "native-header-wrong-class":"widget-wrapper-structure",
-  "native-header-wrong-parent":"widget-wrapper-structure",
-  "native-header-extra-text":"widget-wrapper-structure",
-  "native-header-extra-child":"widget-wrapper-structure",
+  "native-header-missing-marker":"header-absent-wrapper-identity",
+  "native-header-tag":"header-tag",
+  "native-header-zero-box":"header-visibility",
+  "native-header-class-order":"header-class-order",
+  "native-header-icon-tag":"header-icon-tag",
+  "native-header-icon-aria":"header-icon-aria",
+  "native-header-icon-class":"header-icon-class",
+  "native-header-icon-focus":"header-icon-focus",
+  "native-header-icon-dimensions":"header-icon-dimensions",
+  "native-header-icon-namespace":"header-icon-namespace",
+  "native-header-use-presentation":"header-use-presentation",
+  "native-header-badge-tag":"header-badge-tag",
+  "native-header-badge-zero-box":"header-badge-visibility",
+  "native-header-badge-class-order":"header-badge-class-order",
+  "native-header-badge-class-tokens":"header-badge-class-tokens",
+  "native-header-toolbar-tag":"header-toolbar-tag",
+  "native-header-toolbar-zero-box":"header-toolbar-visibility",
+  "native-header-toolbar-attr":"header-toolbar-attributes",
+  "native-header-toolbar-class-order":"header-toolbar-class-order",
+  "native-header-toolbar-class-tokens":"header-toolbar-class-tokens",
+  "native-header-toolbar-placement":"header-toolbar-placement",
+  "native-header-wrapper-hidden":"widget-wrapper-node-not-visible",
+  "native-header-wrapper-foreign-role":"widget-wrapper-role",
+  "native-header-wrapper-tag":"widget-wrapper-tag",
+  "wrapper-empty-hidden":"header-absent-wrapper-node-not-visible",
+  "wrapper-empty-aria-hidden":"header-absent-wrapper-hidden-or-aria",
+  "wrapper-empty-opacity":"header-absent-wrapper-opacity",
+  "wrapper-empty-display":"header-absent-wrapper-display",
+  "wrapper-empty-visibility":"header-absent-wrapper-visibility",
+  "wrapper-empty-content-visibility":"header-absent-wrapper-content-visibility",
+  "wrapper-empty-disconnected":"header-absent-wrapper-disconnected",
+  "wrapper-empty-foreign-editor":"header-absent-wrapper-editor",
+  "native-header-unknown-attr":"header-attributes",
+  "native-header-editable":"header-editable",
+  "native-header-missing-editable":"header-editable",
+  "native-header-wrong-class":"header-class-tokens",
+  "native-header-wrong-parent":"header-parent",
+  "native-header-extra-text":"header-node-count",
+  "native-header-extra-child":"header-element-count",
   "native-header-hidden":"widget-control-visibility",
-  "native-header-wrong-icon":"widget-wrapper-structure",
-  "native-header-external-icon":"widget-wrapper-structure",
-  "native-header-icon-extra-attr":"widget-wrapper-structure",
-  "native-header-use-extra-attr":"widget-wrapper-structure",
-  "native-header-icon-extra-child":"widget-wrapper-structure",
-  "native-header-use-child":"widget-wrapper-structure",
-  "native-header-badge-wrong":"widget-wrapper-structure",
-  "native-header-badge-nested":"widget-wrapper-structure",
-  "native-header-badge-extra-text":"widget-wrapper-structure",
-  "native-header-badge-attr":"widget-wrapper-structure",
-  "native-header-toolbar-marker":"widget-wrapper-structure",
+  "native-header-wrong-icon":"header-use-reference",
+  "native-header-external-icon":"header-use-reference",
+  "native-header-icon-extra-attr":"header-icon-attributes",
+  "native-header-use-extra-attr":"header-use-attributes",
+  "native-header-icon-extra-child":"header-icon-shape",
+  "native-header-use-child":"header-use-shape",
+  "native-header-badge-wrong":"header-badge-language",
+  "native-header-badge-nested":"header-badge-text-shape",
+  "native-header-badge-extra-text":"header-badge-text-shape",
+  "native-header-badge-attr":"header-badge-attributes",
+  "native-header-toolbar-marker":"header-toolbar-marker",
   "native-header-toolbar-role":"widget-toolbar",
-  "native-header-toolbar-extra-node":"widget-wrapper-structure",
-  "native-header-toolbar-missing":"widget-wrapper-structure",
-  "native-header-duplicate":"widget-wrapper-structure",
-  "native-header-foreign-editable":"widget-wrapper-structure",
+  "native-header-toolbar-extra-node":"header-toolbar-shape",
+  "native-header-toolbar-missing":"header-toolbar-shape",
+  "native-header-duplicate":"header-count",
+  "native-header-foreign-editable":"widget-wrapper-identity",
   "compact-run-missing-metadata":"widget-control-label",
   "compact-run-missing-type":"widget-control-label",
   "compact-run-title":"widget-control-label",
@@ -295,7 +359,7 @@ const rejectionReasons={
   "other-compact-label":"widget-control-label",
   "unknown-control":"widget-control-label",
   "unlabelled-control":"widget-control-label",
-  "extra-body":"widget-wrapper-structure",
+  "extra-body":"header-absent-wrapper-tag",
   "extra-text":"widget-uncovered-text",
   "outside-widget":"semantic-unsupported",
   "foreign-icon":"widget-icon-reference",
@@ -305,14 +369,14 @@ const rejectionReasons={
   "svg-handler":"widget-icon-attributes",
   "wrong-svg-hidden":"widget-icon-shape",
   "foreign-svg":"widget-control-label",
-  "foreign-link":"widget-wrapper-structure",
-  "unknown-media":"widget-wrapper-structure",
+  "foreign-link":"header-absent-wrapper-tag",
+  "unknown-media":"header-absent-wrapper-tag",
   "misnested":"widget-owner",
   "bad-hidden":"widget-control-visibility",
   "duplicate-control":"widget-control-label",
   "wrong-toolbar-role":"widget-toolbar",
   "wrong-toolbar-marker":"widget-toolbar",
-  "foreign-role":"widget-wrapper-structure",
+  "foreign-role":"header-absent-wrapper-role",
   "role-mismatch":"widget-editor-identity",
   "foreign-span":"widget-line-content",
   "line-mismatch":"widget-line-content",

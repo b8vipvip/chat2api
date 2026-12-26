@@ -186,6 +186,20 @@ assert.equal(noToolbar.verify(),null);
 assert.equal(noToolbar.active.nativeStructuredAbortReason,"external-reply-action-unverified");
 // Real candidate execution, not merely a mock diagnostic setter. A later
 // generating tick must not erase the actionable prior same-stream reason.
+const coverageRetained=fixture({outside:false});
+coverageRetained.ctx.rememberGate(coverageRetained.active,"stream","structured-coverage-header-class-tokens",12);
+coverageRetained.ctx.rememberGate(coverageRetained.active,"stream","structured-coverage-header-absent-wrapper-identity",12);
+coverageRetained.ctx.rememberGate(coverageRetained.active,"stream","structured-coverage-widget-wrapper-structure",12);
+assert.equal(coverageRetained.active.nativeStructuredAbortReason,"structured-coverage-header-class-tokens");
+coverageRetained.ctx.rememberGate(coverageRetained.active,"stream","structured-coverage-widget-wrapper-role",12);
+assert.equal(coverageRetained.active.nativeStructuredAbortReason,"structured-coverage-widget-wrapper-role");
+coverageRetained.ctx.rememberGate(coverageRetained.active,"stream","structured-coverage-semantic-unsupported",12);
+assert.equal(coverageRetained.active.nativeStructuredAbortReason,"structured-coverage-semantic-unsupported");
+coverageRetained.ctx.rememberGate(coverageRetained.active,"stream","same-stream-structure-unverified",15);
+assert.equal(coverageRetained.active.nativeStructuredAbortReason,"same-stream-structure-unverified");
+coverageRetained.active.networkStreamResponseId="new-stream";
+coverageRetained.ctx.rememberGate(coverageRetained.active,"new-stream","structured-coverage-header-absent-wrapper-identity",12);
+assert.equal(coverageRetained.active.nativeStructuredAbortReason,"structured-coverage-header-absent-wrapper-identity");
 const retained=fixture({outside:false});
 assert.equal(retained.verify(),null);
 assert.equal(retained.active.nativeStructuredAbortReason,"external-reply-action-unverified");
