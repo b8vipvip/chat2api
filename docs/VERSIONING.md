@@ -1,5 +1,12 @@
 # chat2api 版本契约
 
+## v0.22.422
+
+- #1220 Window Manager 管理页每次进入/退出/隐藏恢复使用独立view epoch，失效旧刷新/旧截图回调，避免重新进入等待已取消的旧请求或缓存假冒实时核验。真实失败保留可用缓存但显式标记stale，清除依赖本次实时proof的截图按钮授权，历史查看仍可用；不改变服务端核验、调度、等待时间或权限。三项精确实际源基线红/候选绿，生产浏览器验收仍需独立验证。
+- #1241 Reconcile 真实 .421 发布曾在两个早期Release仅Peer validation still pending、所有实际发布步骤跳过的成功结论上错误提前失败；实际正式tag/资产发布并重跑原attempt已成功。对准确canonical workflow/commit/branch/run/attempt，仅在信任的单job及完整固定成功/跳过步骤都证明peer pending时，继续既有900秒有界等待并重新核实真实发布祖先证明；不得将skip或无tag当成功、不得错标发布run ID。真正后继终态失败、错误/不完整/未知证据及原发布硬门禁保持。
+- Server runtime、Chrome Bridge、Worker Bundle / manifest同步升级至0.22.422；Linux Worker Agent 0.3.20、Python package 0.7.4、Realtime Voice协议保持。
+- 正式发布须准确独立/联合主线CI及镜像、真实安全升级/回滚核验。等待 .421 当前生产实机结果后再放行。
+
 ## v0.22.421
 
 - #1193 设备清理预检明确版本化范围：APT缓存扫描仅部分估算、Worker临时文件分项、14天旧journal空间未知，明确非总量/删除上限；保留原固定维护策略，不支持任意命令/路径。严格类型和同当前控制器WebSocket一次性确认，旧Agent模糊预检不发确认，重连必须重新预检。
@@ -229,9 +236,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.421`
-- Chrome Bridge：`0.22.421`
-- Chrome Bundle / manifest：`0.22.421`
+- Server runtime / console：`0.22.422`
+- Chrome Bridge：`0.22.422`
+- Chrome Bundle / manifest：`0.22.422`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
@@ -263,14 +270,14 @@ GET /version
   "contract_version": 1,
   "server": {
     "package_version": "0.7.4",
-    "runtime_version": "0.22.421",
-    "expected_runtime_version": "0.22.421",
+    "runtime_version": "0.22.422",
+    "expected_runtime_version": "0.22.422",
     "entrypoint": "app.entry:app",
     "runtime_aligned": true
   },
   "chrome_bridge": {
-    "version": "0.22.421",
-    "bundle_version": "0.22.421",
+    "version": "0.22.422",
+    "bundle_version": "0.22.422",
     "multimodal_revision": 85
   },
   "protocols": {
