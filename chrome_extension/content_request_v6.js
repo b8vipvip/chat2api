@@ -1742,17 +1742,212 @@
   // heading and trailing paragraph; do not strip Markdown punctuation or
   // infer completion from a marker/character count.
   function nativeCompactStructuredMarkdown(scope, candidate) {
-    const blockSelector = "h1,h2,h3,h4,h5,h6,p,table,pre,blockquote";
+    const widgetSelector = "[data-client-defined-widget='code_block']";
+    const blockSelector = "h1,h2,h3,h4,h5,h6,p,table,pre,blockquote,"+widgetSelector;
     const unsupported = "img,picture,canvas,video,iframe,math,.katex,.cm-editor,.monaco-editor,a[href],ul,ol,dl,hr,em,i,s,del,strike,input,textarea,select,[contenteditable='true'],[role='table']";
     if (!scope?.isConnected || !candidate?.isConnected
-        || !(scope.contains(candidate) || candidate.contains(scope))
-        || scope.querySelector(unsupported)
+        || !(scope.contains(candidate) || candidate.contains(scope))) return "";
+    // Exact native CodeMirror code widget. It is not an arbitrary editable
+    // exemption: the same visible code must be proven by every individual
+    // direct line and the independently authored exact copy marker.
+    const widgets = new Map();
+    const editorExceptions = new Set();
+    const widgetVisible = node => {
+      if (!node?.isConnected || !visible(node)) return false;
+      try {
+        for (let cursor=node; cursor && scope.contains(cursor); cursor=cursor.parentElement) {
+          const style=getComputedStyle(cursor);
+          if (cursor.matches("[hidden],[aria-hidden='true']") || style.visibility!=="visible"
+              || style.display==="none" || style.contentVisibility==="hidden"
+              || !Number.isFinite(Number(style.opacity)) || Number(style.opacity)<=0) return false;
+          if (cursor===scope) return true;
+        }
+      } catch (_) {}
+      return false;
+    };
+    const exactOne = (root, selector) => {
+      const nodes=[...root.querySelectorAll(selector)];
+      return nodes.length===1 ? nodes[0] : null;
+    };
+    const tag = node => String(node?.tagName||"").toUpperCase();
+    const namedControls = new Map([
+      ["Enable word wrap","text-overflow-light-20"],["Copy code","square-on-square-light-20"],
+      ["Run code","play-light-20"],["Scroll to bottom","arrow-down-lg-light-20"],
+    ]);
+    for (const widget of scope.querySelectorAll(widgetSelector)) {
+      if (widgets.size>=4 || tag(widget)!=="DIV" || widget.getAttributeNames().length!==1 || !widgetVisible(widget)
+          || !candidate.contains(widget)) return "";
+      const response=exactOne(scope,"[data-dil-response]");
+      if (!response || widget.parentElement!==response || !widgetVisible(response)) return "";
+      const outer=exactOne(widget,"[data-chatgpt-copy-code]");
+      const inner=exactOne(widget,"[data-code-block='true']");
+      const editor=exactOne(widget,".cm-editor");
+      const content=exactOne(widget,".cm-content");
+      if ([outer,inner,editor,content].some(node=>tag(node)!=="DIV" || !widgetVisible(node))
+          || !outer.contains(inner) || !inner.contains(editor) || !editor.contains(content)
+          || outer.getAttributeNames().some(name=>!["class","data-chatgpt-copy-code","data-language"].includes(name))
+          || inner.getAttributeNames().some(name=>!["class","data-code-block","data-language","data-markdown-copy","data-search-result-target","data-theme"].includes(name))
+          || editor.getAttributeNames().some(name=>name!=="class")
+          || content.matches("[data-message-author-role],[data-conversation-role],[data-chatgpt-selection-message-id],[data-chatgpt-search-message-ids],[data-dil-message-id],[data-client-defined-widget],[data-code-block],[data-chatgpt-copy-code]")
+          || content.getAttribute("contenteditable")!=="true"
+          || content.getAttribute("aria-label")!=="Edit code"
+          || content.getAttribute("role")!=="textbox"
+          || content.getAttribute("aria-multiline")!=="true"
+          || inner.getAttribute("data-markdown-copy")!=="code-block") return "";
+      const [announced,scrollport]=[...editor.children];
+      if (editor.children.length!==2 || tag(announced)!=="DIV"
+          || announced.getAttribute("class")!=="cm-announced"
+          || announced.getAttribute("aria-live")!=="polite"
+          || announced.getAttributeNames().length!==2 || announced.childNodes.length!==0
+          || tag(scrollport)!=="DIV" || !widgetVisible(scrollport)
+          || scrollport.getAttribute("class")!=="cm-scroller chatgpt-code-scrollport"
+          || scrollport.getAttribute("tabindex")!=="-1" || scrollport.getAttributeNames().length!==2
+          || scrollport.children.length!==1 || scrollport.children[0]!==content
+          || [...scrollport.childNodes].some(node=>node.nodeType===Node.TEXT_NODE && normalize(node.nodeValue))
+          || [...editor.childNodes].some(node=>node.nodeType===Node.TEXT_NODE && normalize(node.nodeValue)))
+        return "";
+      const language=outer.getAttribute("data-language");
+      if (!language || !/^[A-Za-z0-9_+.#-]{1,32}$/.test(language)
+          || inner.getAttribute("data-language")!==language
+          || content.getAttribute("data-language")!==language) return "";
+      const lines=[...content.children];
+      const allLines=[...content.querySelectorAll(".cm-line")];
+      if (!lines.length || lines.length>64 || lines.length!==allLines.length
+          || lines.some((line,i)=>line!==allLines[i] || tag(line)!=="DIV" || !widgetVisible(line))
+          || [...content.childNodes].some(node=>node.nodeType===Node.TEXT_NODE && normalize(node.nodeValue)))
+        return "";
+      let lineNodes=0;
+      const values=[];
+      for (const line of lines) {
+        const units=[];
+        const scan=node=>{
+          if (++lineNodes>500) return false;
+          if (node.nodeType===Node.TEXT_NODE) {
+            const value=String(node.nodeValue||"");
+            if (/[\r\n\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)) return false;
+            units.push(value);
+            return true;
+          }
+          if (node.nodeType!==Node.ELEMENT_NODE || (node!==line && tag(node)!=="SPAN")
+              || !widgetVisible(node) || node.matches("[contenteditable],[role],[data-message-author-role],[data-conversation-role],[data-chatgpt-selection-message-id],[data-dil-message-id],[data-client-defined-widget],[data-language],[data-code-block],[data-chatgpt-copy-code]")) return false;
+          return [...node.childNodes].every(scan);
+        };
+        if (!scan(line)) return "";
+        values.push(units.join(""));
+      }
+      const body=values.join("\n");
+      if (!body.trim() || body.length>220 || outer.getAttribute("data-chatgpt-copy-code")!==body) return "";
+      const ticks="\x60".repeat(Math.max(3,...[...body.matchAll(/\x60+/g)].map(hit=>hit[0].length+1)));
+      const markdown=ticks+language+"\n"+body+"\n"+ticks;
+      const controls=new Map();
+      for (const button of widget.querySelectorAll("button")) {
+        if (tag(button)!=="BUTTON" || !outer.contains(button) || editor.contains(button)
+            || button.parentElement?.closest("button,[role='button']")) return "";
+        const aria=button.getAttribute("aria-label"), title=button.getAttribute("title");
+        const label=aria||title;
+        if (!namedControls.has(label) || (aria!==null && aria!==label) || (title!==null && title!==label)
+            || controls.has(label) || button.getAttribute("form")!==null
+            || button.getAttribute("formaction")!==null || button.getAttribute("aria-controls")!==null
+            || button.getAttribute("aria-labelledby")!==null || button.getAttribute("aria-describedby")!==null
+            || button.getAttribute("aria-haspopup")!==null
+            || (button.getAttribute("type")!==null && button.getAttribute("type")!=="button")
+            || (button.getAttribute("role")!==null && button.getAttribute("role")!=="button")
+            || (button.getAttribute("aria-pressed")!==null
+                && (label!=="Enable word wrap" || !/^(true|false)$/.test(button.getAttribute("aria-pressed")))))
+          return "";
+        if (label==="Scroll to bottom") {
+          if (button.getAttribute("aria-hidden")!=="true" || button.getAttribute("tabindex")!=="-1") return "";
+        } else if (!widgetVisible(button)) return "";
+        const buttonText=normalize(button.textContent);
+        if (buttonText && buttonText!==label) return "";
+        const nested=[...button.querySelectorAll("*")];
+        const svgs=nested.filter(node=>tag(node)==="SVG");
+        const uses=nested.filter(node=>tag(node)==="USE");
+        if (nested.length>20 || svgs.length!==1 || uses.length!==1
+            || uses[0].parentElement!==svgs[0] || svgs[0].children.length!==1
+            || uses[0].childNodes.length!==0
+            || nested.some(node=>tag(node)==="SPAN" && node.closest("svg,use"))
+            || svgs[0].getAttribute("aria-hidden")!=="true"
+            || svgs[0].getAttribute("focusable")!=="false"
+            || normalize(svgs[0].textContent) || normalize(uses[0].textContent)
+            || nested.some(node=>!["SPAN","SVG","USE"].includes(tag(node)))
+            || button.getAttributeNames().some(name=>/^on/i.test(name))) return "";
+        const allowedSvgAttrs=new Set(["aria-hidden","class","focusable","height","viewBox","width","xmlns"]);
+        const allowedUseAttrs=new Set(["class","fill","href"]);
+        if (svgs[0].getAttributeNames().some(name=>!allowedSvgAttrs.has(name))
+            || uses[0].getAttributeNames().some(name=>!allowedUseAttrs.has(name))
+            || nested.some(node=>tag(node)==="SPAN" && node.getAttributeNames()
+              .some(name=>!["class","aria-hidden"].includes(name)))) return "";
+        const href=uses[0].getAttribute("href");
+        // Exact same-origin static sprite spelling and exact label/icon
+        // pairing from the observed native widget. Never fetch or render
+        // the asset; it accounts only for known presentation chrome.
+        const sprite=typeof href==="string" && href.match(/^\/cdn\/assets\/startup-v2\/optimized\/assets\/icons-[a-f0-9]{16,64}\.svg#codex-icon-([a-z0-9-]+)$/);
+        if (!sprite || sprite[1]!==namedControls.get(label)) return "";
+        controls.set(label,button);
+      }
+      if (controls.size!==namedControls.size) return "";
+      const toolbar=exactOne(widget,"[data-code-block-controls]");
+      if (tag(toolbar)!=="DIV" || !widgetVisible(toolbar)
+          || !outer.contains(toolbar) || editor.contains(toolbar)
+          || toolbar.getAttribute("role")!=="presentation"
+          || toolbar.getAttributeNames().some(name=>!["class","data-code-block-controls","role"].includes(name))
+          || toolbar.children.length!==3
+          || !["Enable word wrap","Copy code","Run code"].every(label=>controls.get(label)?.parentElement===toolbar)
+          || toolbar.contains(controls.get("Scroll to bottom"))) return "";
+      const controlNodes=new Set(controls.values());
+      const badges=new Set();
+      const all=[...widget.querySelectorAll("*")];
+      if (all.length>700) return "";
+      for (const node of all) {
+        if (content.contains(node) || node===announced) continue;
+        const control=node.closest("button");
+        if (control) {
+          if (!controlNodes.has(control)) return "";
+          continue;
+        }
+        if (!["DIV","SPAN"].includes(tag(node)) || !widgetVisible(node)
+            || node.matches("[contenteditable],[data-message-author-role],[data-conversation-role],[data-chatgpt-selection-message-id],[data-dil-message-id],[data-client-defined-widget]")
+            || (node!==editor && node.matches(".cm-editor,.monaco-editor"))
+            || (node!==toolbar && node.getAttribute("role")!==null)) return "";
+        // A plain language badge is safe only on a separate local header
+        // branch with this widget's known controls and no editor/response.
+        if (tag(node)==="SPAN" && normalize(node.textContent)) {
+          if (normalize(node.textContent).toLowerCase()!==language.toLowerCase()
+              || node.children.length || node.parentElement?.contains(editor)
+              || ![...controlNodes].some(button=>node.parentElement?.contains(button))
+              || badges.size) return "";
+          badges.add(node);
+        }
+      }
+      // Reject omitted text even in generic DIV chrome and hidden nodes;
+      // permitted text belongs only to exact code lines, one badge or a
+      // positively identified local control. No DOM mutation or click.
+      const pending=[widget];
+      let scanned=0;
+      while (pending.length) {
+        const node=pending.pop();
+        if (++scanned>1500) return "";
+        if (node.nodeType===Node.TEXT_NODE) {
+          if (normalize(node.nodeValue) && !content.contains(node)
+              && !controlNodes.has(node.parentElement?.closest("button"))
+              && !badges.has(node.parentElement)) return "";
+        } else if (node.childNodes) pending.push(...node.childNodes);
+      }
+      if (widget.querySelector("a,form,input,textarea,select,img,picture,iframe,canvas,video,audio,object,embed,script,style,math,.katex,.monaco-editor,[role='dialog'],[role='menu']"))
+        return "";
+      if ([...widget.querySelectorAll("[contenteditable]")].some(node=>node!==content)) return "";
+      widgets.set(widget,{language,body,markdown});
+      editorExceptions.add(editor);
+      editorExceptions.add(content);
+    }
+    if ([...scope.querySelectorAll(unsupported)].some(node=>!editorExceptions.has(node))
         || [...scope.querySelectorAll("strong,b")].some(node => !node.closest("h1,h2,h3,h4,h5,h6"))) return "";
     const structural = [...scope.querySelectorAll(blockSelector)].filter(visible)
-      .filter(node => !node.parentElement?.closest("pre,table,blockquote"));
+      .filter(node => !node.parentElement?.closest("pre,table,blockquote,"+widgetSelector));
     if (structural.length < 2 || structural.length > 24
         || !structural.every(node => candidate.contains(node))
-        || !structural.some(node => /^(H[1-6]|TABLE|PRE|BLOCKQUOTE)$/.test(node.tagName))) return "";
+        || !structural.some(node => widgets.has(node) || /^(H[1-6]|TABLE|PRE|BLOCKQUOTE)$/.test(node.tagName))) return "";
     // Text outside a structural block can be an omitted answer component.
     // The only permitted visible exception is local code chrome inside a
     // wrapper that contains exactly one PRE and no other response blocks.
@@ -1794,6 +1989,7 @@
     while (pending.length) {
       const node = pending.pop();
       if (++scanned > 1200) return "";
+      if (widgets.has(node)) continue;
       if (node.nodeType === Node.TEXT_NODE) {
         const parent = node.parentElement;
         if (normalize(node.nodeValue) && parent && visible(parent)
@@ -1819,7 +2015,12 @@
     };
     for (const block of structural) {
       const tag = block.tagName;
-      if (tag === "PRE") {
+      if (widgets.has(block)) {
+        const code=widgets.get(block);
+        codeDocuments.push({language:code.language.toLowerCase(),body:code.body});
+        chunks.push(code.markdown);
+        anchors.push(normalize(code.body));
+      } else if (tag === "PRE") {
         const code = block.querySelector("code");
         if (!code || block.querySelectorAll("code").length !== 1) return "";
         const body = String(code.textContent || "").replace(/\r\n?/g, "\n");
