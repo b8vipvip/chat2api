@@ -553,6 +553,7 @@ def _merge_request_v6_dispatch_diagnostics(
     update.pop("response_recovery_roleless_last_anchor_state_v1", None)
     update.pop("response_recovery_capture_scope_v1", None)
     update.pop("native_structured_abort_gate", None)
+    update.pop("native_structured_wrapper_observation_v1", None)
     update.pop("native_provisional_checkpoint_gate", None)
     marker_key = "network_stream_parser_post_marker_state"
     if marker_key in update:
@@ -639,6 +640,38 @@ def _safe_aborted_capture_scope_observation(raw: dict[str, Any]) -> dict[str, An
             or (mode == "merged-parts" and (outside or ancestors))):
         return None
     return {"mode": mode, "parts": parts, "outside": outside, "ancestors": ancestors}
+
+
+def _safe_structured_wrapper_observation(raw: dict[str, Any]) -> dict[str, str] | None:
+    # Shape only, never actual DOM attributes, classes, IDs, text or geometry.
+    gate = raw.get("native_structured_abort_gate")
+    stream = raw.get("network_stream_id")
+    if (not isinstance(gate, str) or gate not in {"structured-coverage-widget-wrapper-node-not-visible",
+                     "structured-coverage-header-absent-wrapper-node-not-visible"}
+            or raw.get("native_boundary_candidate_kind") != "fresh-roleless-compact-div-v248"
+            or not isinstance(stream, str) or not stream
+            or stream != raw.get("network_unverified_stream_id")
+            or stream != raw.get("network_terminal_stream_id")):
+        return None
+    fields = {
+        "tag": {"div", "span"},
+        "box": {"unavailable", "invalid", "zero-both", "zero-width", "zero-height", "positive"},
+        "display": {"unavailable", "other", "none", "contents", "block", "inline", "inline-block",
+                    "flex", "inline-flex", "grid", "inline-grid"},
+        "ancestry": {"unavailable", "scope", "hidden-or-aria", "display-none", "visibility",
+                     "content-visibility", "opacity", "clear"},
+        "children": {"unavailable", "empty", "element", "other", "text", "whitespace", "over-budget"},
+        "attrs": {"unavailable", "none", "forbidden", "unknown", "generic-allowed", "over-budget"},
+        "class_kind": {"unavailable", "absent", "empty", "known-exact", "unknown"},
+        "owner": {"widget", "outer", "inner", "editor", "scrollport", "header", "toolbar", "local", "outside"},
+    }
+    observed = raw.get("native_structured_wrapper_observation_v1")
+    if not isinstance(observed, dict) or observed.keys() != fields.keys():
+        return None
+    if any(not isinstance(observed[key], str) or observed[key] not in choices
+           for key, choices in fields.items()):
+        return None
+    return {key: observed[key] for key in fields}
 
 
 def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
@@ -864,6 +897,9 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
                     and latest_stream == raw_diagnostics.get("network_unverified_stream_id")
                     and latest_stream == raw_diagnostics.get("network_terminal_stream_id")):
                 result["native_structured_abort_gate"] = gate
+                wrapper_observation = _safe_structured_wrapper_observation(raw_diagnostics)
+                if wrapper_observation is not None:
+                    result["native_structured_wrapper_observation_v1"] = wrapper_observation
         checkpoint_gate = raw_diagnostics.get("native_provisional_checkpoint_gate")
         stream_id = raw_diagnostics.get("network_stream_id")
         if (event.get("type") == "chat.error" and raw_code == "network_stream_unverified_terminal"
