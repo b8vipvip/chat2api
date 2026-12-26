@@ -46,10 +46,10 @@ def test_journal_native_checkpoint_extends_only_compatible_owner_prefix(tmp_path
         journal = WebChatEventJournal(tmp_path)
         await journal.open()
         owner = "owner-checkpoint"
-        text = "Name\tValue\nA\t7\nB\t8\nEND-TABLE-17"
+        text = "| Name | Value |\n| --- | --- |\n| A | 7 |\n| B | 8 |\nEND-TABLE-17"
 
         accepted = "req_native_compatible_1210"
-        await journal.append_worker_event(accepted, owner, {"type": "chat.delta", "delta": "N"})
+        await journal.append_worker_event(accepted, owner, {"type": "chat.delta", "delta": "|"})
         await journal.append_worker_event(accepted, owner, _checkpoint_event(accepted, text))
         snapshot = await journal.snapshot(accepted, owner)
         assert snapshot["worker_partial_text"] == text
@@ -63,9 +63,9 @@ def test_journal_native_checkpoint_extends_only_compatible_owner_prefix(tmp_path
         assert snapshot["worker_partial_text"] == text
 
         conflicting = "req_native_conflict_1210"
-        await journal.append_worker_event(conflicting, owner, {"type": "chat.delta", "delta": "|"})
+        await journal.append_worker_event(conflicting, owner, {"type": "chat.delta", "delta": "X"})
         await journal.append_worker_event(conflicting, owner, _checkpoint_event(conflicting, text))
-        assert (await journal.snapshot(conflicting, owner))["worker_partial_text"] == "|"
+        assert (await journal.snapshot(conflicting, owner))["worker_partial_text"] == "X"
         page = await journal.events_after(conflicting, owner, 0)
         terminal = next(event["data"] for event in page["events"] if event["type"] == "worker.terminal")
         assert terminal["native_checkpoint_status"] == "conflicting-prefix"
@@ -73,7 +73,7 @@ def test_journal_native_checkpoint_extends_only_compatible_owner_prefix(tmp_path
 
         for index, patch in enumerate(("wrong-request", "wrong-stream", "missing-proof", "link", "bad-code", "oversized")):
             rid = f"req_native_bad_{index}_1210"
-            await journal.append_worker_event(rid, owner, {"type": "chat.delta", "delta": "N"})
+            await journal.append_worker_event(rid, owner, {"type": "chat.delta", "delta": "|"})
             event = _checkpoint_event(rid, text)
             if patch == "wrong-request":
                 event["request_id"] = "req_other"
@@ -82,17 +82,17 @@ def test_journal_native_checkpoint_extends_only_compatible_owner_prefix(tmp_path
             elif patch == "missing-proof":
                 event["diagnostics"]["native_message_identity_bound"] = False
             elif patch == "link":
-                event["native_provisional_checkpoint_v1"]["text"] = "Name https://example.invalid/private"
+                event["native_provisional_checkpoint_v1"]["text"] = "| Name https://example.invalid/private"
             elif patch == "bad-code":
                 event["error_code"] = "another_error"
             elif patch == "oversized":
-                event["native_provisional_checkpoint_v1"]["text"] = "N" * 32001
+                event["native_provisional_checkpoint_v1"]["text"] = "|" * 32001
             await journal.append_worker_event(rid, owner, event)
-            assert (await journal.snapshot(rid, owner))["worker_partial_text"] == "N"
+            assert (await journal.snapshot(rid, owner))["worker_partial_text"] == "|"
 
         # A failed durable append is not a checkpoint or a terminal.
         failed = "req_native_failed_persist_1210"
-        await journal.append_worker_event(failed, owner, {"type": "chat.delta", "delta": "N"})
+        await journal.append_worker_event(failed, owner, {"type": "chat.delta", "delta": "|"})
         original_append = journal._append_records
         def fail_append(*args, **kwargs):
             raise OSError("synthetic persistence failure")
@@ -103,15 +103,15 @@ def test_journal_native_checkpoint_extends_only_compatible_owner_prefix(tmp_path
         finally:
             journal._append_records = original_append
         failed_snapshot = await journal.snapshot(failed, owner)
-        assert failed_snapshot["worker_partial_text"] == "N"
+        assert failed_snapshot["worker_partial_text"] == "|"
         assert failed_snapshot["delivered_text"] == ""
         assert failed_snapshot["terminal_status"] == ""
 
         late = "req_native_late_1210"
-        await journal.append_worker_event(late, owner, {"type": "chat.delta", "delta": "N"})
+        await journal.append_worker_event(late, owner, {"type": "chat.delta", "delta": "|"})
         await journal.append_terminal(late, owner, "error", "already finalized")
         await journal.append_worker_event(late, owner, _checkpoint_event(late, text))
-        assert (await journal.snapshot(late, owner))["worker_partial_text"] == "N"
+        assert (await journal.snapshot(late, owner))["worker_partial_text"] == "|"
 
     asyncio.run(scenario())
 
@@ -130,7 +130,7 @@ app.state.worker_text_model_management_v146_snapshot=lambda:{
     "disabled":[],"default_model":"gpt-5.6-sol",
 }
 rid="req_native_checkpoint_production_1210"
-partial="Name\tValue\nA\t7\nB\t8\nEND-TABLE-17"
+partial="| Name | Value |\n| --- | --- |\n| A | 7 |\n| B | 8 |\nEND-TABLE-17"
 owner=[]
 dispatched=[]
 async def dispatch(client_id, **kwargs):
@@ -142,10 +142,10 @@ async def dispatch(client_id, **kwargs):
     assert admission["release_reason"]=="billing_disabled_at_admission"
     dispatched.append(client_id)
     journal=app.state.web_chat_event_journal
-    delta={"type":"chat.delta","request_id":rid,"delta":"N","worker_event_id":rid+":delta:1"}
+    delta={"type":"chat.delta","request_id":rid,"delta":"|","worker_event_id":rid+":delta:1"}
     assert await journal.append_worker_event(rid,owner[0],delta)
     assert await app.state.broker.publish(rid,delta)
-    assert (await journal.snapshot(rid,owner[0]))["worker_partial_text"]=="N"
+    assert (await journal.snapshot(rid,owner[0]))["worker_partial_text"]=="|"
     terminal=_checkpoint_event(rid,partial)
     terminal["worker_event_id"]=rid+":terminal:1"
     assert await journal.append_worker_event(rid,owner[0],terminal)

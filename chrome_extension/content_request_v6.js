@@ -2044,14 +2044,47 @@
     const parts = [];
     for (const block of blocks) {
       if (block.tagName === "TABLE") {
-        if (block.querySelector("table,caption,[colspan],[rowspan]")) return reject("incomplete-coverage");
-        const rows = [...block.querySelectorAll("tr")].filter(visible);
+        // Inert Markdown-table text preserves the exact visible cell order.
+        // A streamed "|" prefix can therefore remain compatible with the
+        // journal, but a conflicting prefix still fails closed server-side.
+        if (block.querySelector("table,caption,[colspan],[rowspan],[hidden],[aria-hidden='true']"))
+          return reject("incomplete-coverage");
+        const tableVisible = node => {
+          if (!visible(node)) return false;
+          try {
+            for (let cursor = node; cursor && scope.contains(cursor); cursor = cursor.parentElement) {
+              const style = getComputedStyle(cursor);
+              if (style.visibility !== "visible" || style.display === "none"
+                  || style.contentVisibility === "hidden" || Number(style.opacity) === 0) return false;
+              if (cursor === scope) return true;
+            }
+          } catch (_) {}
+          return false;
+        };
+        if (!tableVisible(block)) return reject("incomplete-coverage");
+        const rows = [...block.querySelectorAll("tr")];
         if (!rows.length || rows.length > 32) return reject("bounded-text-rejected");
-        for (const row of rows) {
-          const cells = [...row.children].filter(cell=>/^(TH|TD)$/.test(cell.tagName) && visible(cell));
-          if (!cells.length || cells.length > 12 || cells.length !== row.children.length)
+        if (rows.some(row=>!tableVisible(row))) return reject("incomplete-coverage");
+        let width = 0;
+        for (const [index,row] of rows.entries()) {
+          const cells = [...row.children];
+          if (!cells.length || cells.length > 12 || (index && cells.length !== width)
+              || cells.some(cell=>!tableVisible(cell) || cell.tagName !== (index === 0 ? "TH" : "TD")))
             return reject("incomplete-coverage");
-          parts.push(cells.map(readText).join("\t"));
+          width = cells.length;
+          const values = [];
+          for (const cell of cells) {
+            // No hidden text, nested block structure or ambiguous line-break
+            // representation in this deliberately narrow simple-table lane.
+            if ([...cell.querySelectorAll("*")].some(node=>!tableVisible(node)
+                 || !/^(SPAN|STRONG|B|EM|I|CODE|S|DEL|U|SMALL|SUB|SUP)$/.test(node.tagName)))
+              return reject("incomplete-coverage");
+            const value = readText(cell);
+            if (/[\r\n\t]/.test(value)) return reject("incomplete-coverage");
+            values.push(value.replace(/\\/g,"\\\\").replace(/\|/g,"\\|"));
+          }
+          parts.push("| " + values.join(" | ") + " |");
+          if (index === 0) parts.push("| " + cells.map(()=> "---").join(" | ") + " |");
         }
       } else {
         const value = readText(block);

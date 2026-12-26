@@ -32,6 +32,7 @@ class El {
       if(s.startsWith("."))return this.className.split(/\s+/).includes(s.slice(1));
       if(s.startsWith("#"))return this.getAttribute("id")===s.slice(1);
       const attrs=[...s.matchAll(/\[([\w-]+)(?:([*^$~|]?=)['"]?([^'"\]]+)['"]?)?\]/g)];
+      if(s==="*")return true;
       if(!tag&&!attrs.length)return false;
       return attrs.every(([,key,op,value])=>{
         const actual=this.getAttribute(key);
@@ -49,7 +50,7 @@ class El {
 }
 
 
-function fixture({unsafe=null,old=false,wrongStream=false,wrongScope=false,prompt=null,uncovered=false}={}){
+function fixture({unsafe=null,old=false,wrongStream=false,wrongScope=false,prompt=null,uncovered=false,tableVariant=null}={}){
   const id="2115ac8a-f0a0-4d81-a392-a8e02bbc9971";
   const user=new El("h4",{"data-conversation-role":"user"},["You said:"]);
   const heading=new El("h4",{"data-conversation-role":"assistant"},["ChatGPT said:"]);
@@ -58,6 +59,16 @@ function fixture({unsafe=null,old=false,wrongStream=false,wrongScope=false,promp
     new El("tr",{},[new El("td",{},["A"]),new El("td",{},["7"])]),
     new El("tr",{},[new El("td",{},["B"]),new El("td",{},["8"])]),
   ]);
+  if(tableVariant==="ragged")table.children[1].append(new El("td",{},["extra"]));
+  if(tableVariant==="span")table.children[1].children[0].attrs.colspan="2";
+  if(tableVariant==="hidden-row")table.children[1].attrs.hidden="";
+  if(tableVariant==="hidden-cell")table.children[1].children[0].attrs["aria-hidden"]="true";
+  if(tableVariant==="invisible-descendant")table.children[1].children[0].append(new El("span",{invisible:"true"},["hidden"]));
+  if(tableVariant==="transparent")table.children[1].children[0].attrs.opacity="0";
+  if(tableVariant==="collapsed")table.children[1].attrs.visibility="collapse";
+  if(tableVariant==="nested")table.children[1].children[0].append(new El("table"));
+  if(tableVariant==="multiline")table.children[1].children[0].append(new Text("\nsecond line"));
+  if(tableVariant==="escape")table.children[1].children[0].append(new Text("|\\tail"));
   const tail=new El("p",{},["END-TABLE-17"]);
   const dil=new El("div",{"data-dil-message-id":id},[table,tail]);
   if(unsafe)dil.append(unsafe);
@@ -70,7 +81,8 @@ function fixture({unsafe=null,old=false,wrongStream=false,wrongScope=false,promp
     Node:{TEXT_NODE:3,ELEMENT_NODE:1},Element:El,
     document:{querySelectorAll:s=>main.querySelectorAll(s)},
     normalize:x=>String(x||"").replace(/\s+/g," ").trim(),
-    visible:()=>true,promptStillPresent:()=>false,hasUntrustedReplyInput:()=>false,
+    getComputedStyle:node=>({visibility:node.getAttribute("visibility")||"visible",display:"block",opacity:node.getAttribute("opacity")||"1",contentVisibility:"visible"}),
+    visible:node=>node?.getAttribute?.("invisible")!=="true",promptStillPresent:()=>false,hasUntrustedReplyInput:()=>false,
     transientText:()=>false,internalToolPayload:()=>false,
   };
   vm.runInNewContext(identitySource,ctx);
@@ -88,7 +100,11 @@ const good=fixture(),result=good.checkpoint();
 assert.ok(result);
 assert.equal(result.version,1);
 assert.equal(result.stream_id,"stream");
-assert.equal(result.text,"Name\tValue\nA\t7\nB\t8\nEND-TABLE-17");
+assert.equal(result.text,"| Name | Value |\n| --- | --- |\n| A | 7 |\n| B | 8 |\nEND-TABLE-17");
+assert.equal(fixture({tableVariant:"escape"}).checkpoint().text,
+  "| Name | Value |\n| --- | --- |\n| A\\|\\\\tail | 7 |\n| B | 8 |\nEND-TABLE-17");
+for(const tableVariant of ["ragged","span","hidden-row","hidden-cell","invisible-descendant","transparent","collapsed","nested","multiline"])
+  assert.equal(fixture({tableVariant}).checkpoint(),null,tableVariant);
 assert.equal(good.active.nativeProvisionalCheckpointGate,"checkpoint-captured");
 assert.deepEqual(Object.keys(result).sort(),["stream_id","text","version"]);
 for(const opts of [
