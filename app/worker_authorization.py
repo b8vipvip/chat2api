@@ -13,6 +13,32 @@ from .pairing import PairingCode
 logger = logging.getLogger(__name__)
 
 
+def host_cleanup_receipt_verified(result, worker_id: str, slot: int, *,
+                                  previous_worker_id: str = "") -> bool:
+    """Validate the controller's independent host-absence/registry receipt.
+
+    A structurally valid identity or successful helper exit is not proof.
+    A host-absence retry may omit the helper's slot field only when it
+    explicitly reports already_removed; orphan cleanup names both identities.
+    """
+    if (not isinstance(result, dict) or result.get("ok") is not True
+            or result.get("host_cleanup_verified") is not True
+            or result.get("worker_id") != worker_id
+            or type(result.get("worker_slot")) is not int or result["worker_slot"] != slot):
+        return False
+    if "slot" in result:
+        if type(result["slot"]) is not int or result["slot"] != slot:
+            return False
+    elif result.get("already_removed") is not True:
+        return False
+    if previous_worker_id:
+        return (type(result.get("slot")) is int and result["slot"] == slot
+                and result.get("orphan_owner_removed") is True
+                and result.get("previous_worker_id") == previous_worker_id
+                and result.get("already_removed") is not True)
+    return "orphan_owner_removed" not in result and "previous_worker_id" not in result
+
+
 class WorkerAuthorizations:
     def __init__(self, app: FastAPI, locks: dict[str, asyncio.Lock], controller_version: str):
         self.controller_version = controller_version
@@ -355,7 +381,8 @@ class WorkerAuthorizations:
                 # (or revoked for this same device/slot) and has no live Bridge.
                 if result.get("ok") is not True and result.get("error") == "worker_slot_already_owned":
                     previous_id = str(result.get("worker_id") or "")
-                    if (result.get("worker_slot") == slot and previous_id != child_id
+                    if (type(result.get("worker_slot")) is int and result["worker_slot"] == slot
+                            and previous_id != child_id
                             and self.orphan_slot_owner_is_reclaimable(previous_id, device_id, controller_id, slot)):
                         _merge_worker_metadata(self.store, child_id, {
                             "provision_stage": "reconciling_orphan_slot",
@@ -370,11 +397,8 @@ class WorkerAuthorizations:
                         cleanup = cleanup_reply["result"] if isinstance(cleanup_reply.get("result"), dict) else {}
                         if not self._still_pending(device_id, controller_id, slot, child_id, pairing_id):
                             continue
-                        if (cleanup.get("ok") is not True
-                                or cleanup.get("orphan_owner_removed") is not True
-                                or cleanup.get("previous_worker_id") != previous_id
-                                or cleanup.get("worker_id") != child_id
-                                or cleanup.get("worker_slot") != slot):
+                        if not host_cleanup_receipt_verified(
+                                cleanup, child_id, slot, previous_worker_id=previous_id):
                             result = cleanup
                             raise ValueError("Host orphan Slot cleanup was not confirmed")
                         _merge_worker_metadata(self.store, child_id, {

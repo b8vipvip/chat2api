@@ -16,6 +16,7 @@ def test_production_worker_authorization(tmp_path):
 
 def scenario():
     import asyncio
+    import time
     from fastapi.testclient import TestClient
     from app.entry import app
     from app.pairing import PairingStore
@@ -174,8 +175,45 @@ def scenario():
             l3 = add(linux, "3")
             cmd = ws.receive_json()
             assert cmd["arguments"]["worker_slot"] == l3["worker_slot"] == 3
-            ws.send_json({"type": "command.result", "request_id": cmd["request_id"], "result": {"ok": True,
-                          "worker_id": cmd["arguments"]["worker_id"], "worker_slot": cmd["arguments"]["worker_slot"]}})
+            third_id = cmd["arguments"]["worker_id"]
+            former_id = "wrk_fixture_orphan_slot3"
+            ws.send_json({"type": "command.result", "request_id": cmd["request_id"], "result": {
+                "ok": False, "error": "worker_slot_already_owned",
+                "worker_id": former_id, "worker_slot": 3}})
+            orphan = ws.receive_json()
+            assert orphan["command"] == "remove_worker_slot"
+            assert orphan["arguments"] == {"worker_id": third_id, "worker_slot": 3,
+                                           "expected_previous_worker_id": former_id}
+            orphan_receipt = {"ok": True, "worker_id": third_id, "worker_slot": 3, "slot": 3,
+                              "orphan_owner_removed": True, "previous_worker_id": former_id}
+            ws.send_json({"type": "command.result", "request_id": orphan["request_id"], "result": orphan_receipt})
+            for _ in range(200):
+                if state.linux_workers.data["workers"][third_id]["metadata"]["provision_state"] == "provisioning_unknown":
+                    break
+                time.sleep(0.02)
+            else:
+                raise AssertionError("Unverified orphan ACK incorrectly allowed reprovision")
+            assert state.pairings.get(l3["pairing_id"])
+            for _ in range(200):
+                if controller["worker_id"] not in state.worker_authorizations.tasks:
+                    break
+                time.sleep(0.02)
+            assert controller["worker_id"] not in state.worker_authorizations.tasks
+            state.worker_authorizations.retry_at[controller["worker_id"]] = 0
+            ws.send_json({"type": "heartbeat", "data": {"agent_version": LINUX_WORKER_DEVICE_CONTROLLER_VERSION}})
+            assert ws.receive_json()["type"] == "heartbeat.ack"
+            retry = ws.receive_json()
+            assert retry["command"] == "provision_worker" and retry["arguments"]["worker_id"] == third_id
+            ws.send_json({"type": "command.result", "request_id": retry["request_id"], "result": {
+                "ok": False, "error": "worker_slot_already_owned", "worker_id": former_id, "worker_slot": 3}})
+            orphan = ws.receive_json()
+            assert orphan["command"] == "remove_worker_slot" and orphan["arguments"]["expected_previous_worker_id"] == former_id
+            ws.send_json({"type": "command.result", "request_id": orphan["request_id"],
+                          "result": {**orphan_receipt, "host_cleanup_verified": True}})
+            retry = ws.receive_json()
+            assert retry["command"] == "provision_worker" and retry["arguments"]["worker_id"] == third_id
+            ws.send_json({"type": "command.result", "request_id": retry["request_id"],
+                          "result": {"ok": True, "worker_id": third_id, "worker_slot": 3}})
             # Delete a child Worker through the real DELETE route while the
             # primary Agent is connected. The host ACK must precede revocation.
             import concurrent.futures
@@ -228,7 +266,9 @@ def scenario():
                 still_present = app.state.linux_workers.data["workers"][child["worker_id"]]
                 assert still_present["metadata"].get("provision_state") != "deprovisioning"
 
-                for bad_ack in ({"ok": True}, {"ok": True, "worker_id": child["worker_id"], "worker_slot": 3},
+                for bad_ack in ({"ok": True, "worker_id": child_id, "worker_slot": 2, "slot": 2},
+                                {"ok": True, "worker_id": child_id, "worker_slot": 2, "slot": 2, "host_cleanup_verified": 1},
+                                {"ok": True}, {"ok": True, "worker_id": child["worker_id"], "worker_slot": 3},
                                 {"ok": True, "worker_id": "wrk_other", "worker_slot": 2},
                                 {"ok": False, "error": "worker_disconnected"}):
                     uncertain = pool.submit(call, "admin/linux-workers/" + child["worker_id"],
@@ -239,6 +279,8 @@ def scenario():
                     assert uncertain.result(timeout=15)["detail"]
                     assert state.linux_workers.data["workers"][child_id]["metadata"]["provision_state"] == "deprovisioning"
                     assert secret(l2) == original_secret
+                    assert state.linux_workers.data["workers"][child_id]["slot_cleanup"]["phase"] == "cleanup_pending"
+                    assert not state.linux_workers.data["workers"][child_id]["slot_cleanup"].get("host_cleanup_verified")
 
                 pending_delete = pool.submit(call, "admin/linux-workers/" + child["worker_id"],
                                              None, method="DELETE", status=200)
@@ -247,7 +289,8 @@ def scenario():
                 assert removal["target_worker_id"] == controller["worker_id"]
                 assert removal["arguments"] == {"worker_id": child["worker_id"], "worker_slot": 2}
                 ws.send_json({"type": "command.result", "request_id": removal["request_id"],
-                              "result": {"ok": True, "worker_id": child_id, "worker_slot": 2, "slot": 2, "removed": ["chrome_unit", "xvfb_unit", "chrome_profile"]}})
+                              "result": {"ok": True, "worker_id": child_id, "worker_slot": 2, "slot": 2,
+                                         "host_cleanup_verified": True, "removed": ["chrome_unit", "xvfb_unit", "chrome_profile"]}})
                 deleted = pending_delete.result(timeout=15)
             assert deleted["deleted"] and deleted["host_removed"]
             remaining = call("admin/linux-devices")["data"][0]["workers"]

@@ -108,6 +108,24 @@ function makeFixture(variant="good"){
   if(variant==="foreign-editable")outer.append(new El("div",{contenteditable:"true"},["secret"]));
   if(variant==="nested-line")content.append(new El("div",{},[new El("div",{class:"cm-line"},["old"])]));
   if(variant==="hidden-line")line.attrs.hidden="";
+  if(variant.startsWith("compact-run")) {
+    run.attrs.class="native-run-control";
+    run.attrs["data-state"]="closed";
+    run.attrs.type="button";
+    run.append(new Text("Run"));
+    if(variant==="compact-run-missing-metadata")delete run.attrs["data-state"];
+    if(variant==="compact-run-missing-type")delete run.attrs.type;
+    if(variant==="compact-run-title")run.attrs.title="Run code";
+    if(variant==="compact-run-extra-attr")run.attrs["data-other"]="unknown";
+    if(variant==="compact-run-nested") {run.childNodes.pop();run.append(new El("span",{},["Run"]));}
+    if(variant==="compact-run-extra-node")run.append(new Text(" "));
+    if(variant==="compact-run-mixed-text")run.childNodes[1].nodeValue="Run now";
+    if(variant==="compact-run-extra-element")run.append(new El("span",{},[]));
+    if(variant==="compact-run-wrong-icon")run.children[0].children[0].attrs.href=copy.children[0].children[0].attrs.href;
+    if(variant==="compact-run-wrong-toolbar")chrome.attrs.role="group";
+  }
+  if(variant==="old-run-label")run.append(new Text("Run code"));
+  if(variant==="other-compact-label")copy.append(new Text("Copy"));
   if(variant==="unknown-control")run.attrs["aria-label"]="Open history";
   if(variant==="unlabelled-control")delete run.attrs["aria-label"];
   if(variant==="extra-body")outer.append(new El("p",{},["foreign body"]));
@@ -154,6 +172,14 @@ assert.equal(proof?.markdown,expected);
 assert.equal(ctx.covers(proof,expected),true);
 assert.equal(ctx.covers(proof,expected.replace("print(1)","print(2)")),false);
 assert.equal(ctx.covers(proof,expected.replace("END-TEST-17","")),false);
+const compactRun=makeFixture("compact-run"),compactReasons=[];
+const compactProof=ctx.proof(compactRun,compactRun,reason=>compactReasons.push(reason));
+assert.equal(compactProof?.markdown,expected,"exact observed native Run label/display shape");
+assert.deepEqual(compactReasons,[]);
+assert.equal(ctx.covers(compactProof,expected),true);
+assert.equal(ctx.covers(compactProof,expected.replace("print(1)","print(2)")),false);
+const oldRun=makeFixture("old-run-label");
+assert.equal(ctx.proof(oldRun,oldRun)?.markdown,expected);
 const multiline=makeFixture("multiline-valid"),multilineProof=ctx.proof(multiline,multiline);
 assert.equal(multilineProof?.markdown,expected.replace("print(1)","print(1)\n  second()"));
 assert.equal(ctx.covers(multilineProof,multilineProof.markdown),true);
@@ -188,6 +214,17 @@ const rejectionReasons={
   "foreign-editable":"widget-wrapper-structure",
   "nested-line":"widget-line-shape",
   "hidden-line":"widget-line-shape",
+  "compact-run-missing-metadata":"widget-control-label",
+  "compact-run-missing-type":"widget-control-label",
+  "compact-run-title":"widget-control-label",
+  "compact-run-extra-attr":"widget-control-label",
+  "compact-run-nested":"widget-control-label",
+  "compact-run-extra-node":"widget-control-label",
+  "compact-run-mixed-text":"widget-control-label",
+  "compact-run-extra-element":"widget-control-label",
+  "compact-run-wrong-icon":"widget-icon-reference",
+  "compact-run-wrong-toolbar":"widget-toolbar",
+  "other-compact-label":"widget-control-label",
   "unknown-control":"widget-control-label",
   "unlabelled-control":"widget-control-label",
   "extra-body":"widget-wrapper-structure",

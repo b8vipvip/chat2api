@@ -198,6 +198,7 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
 
     async def remove_worker(worker_id: str, *, durable: bool, resuming: str = "") -> dict[str, Any]:
         from .worker_upgrade_drain_patch import _active_request_ids
+        from .worker_authorization import host_cleanup_receipt_verified
 
         worker = store.data.get("workers", {}).get(worker_id)
         if not worker:
@@ -251,9 +252,18 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                     raise HTTPException(409, "清理任务已失效")
                 retrying = bool(job)
                 durable = durable or retrying
-                verified = job.get("phase") == "cleanup_verified"
+                verified = (job.get("phase") == "cleanup_verified"
+                            and type(job.get("receipt_version")) is int and job["receipt_version"] == 1
+                            and job.get("host_cleanup_verified") is True)
+                # Historic cleanup_verified checkpoints only required a matching
+                # identity, not the independent absence proof. They may have
+                # partially revoked a pairing already: preserve the surviving
+                # exact durable identity, but obtain a new idempotent receipt.
+                legacy_recheck = bool(job and not verified and (
+                    job.get("phase") == "cleanup_verified" or job.get("legacy_verified_recheck") is True
+                ))
                 client_id = str(worker.get("extension_client_id") or (item and item.bound_client_id) or "")
-                if verified and not client_id:
+                if (verified or legacy_recheck) and not client_id:
                     client_id = job.get("client_id", "")
                 target = {"worker_id": worker_id, "device_id": device_id, "controller_id": controller_id,
                           "slot": slot, "pairing_id": pairing_id, "client_id": client_id}
@@ -263,7 +273,7 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                     current = store.data["workers"].get(worker_id)
                     current_meta = (current or {}).get("metadata") or {}
                     client = app.state.registry.clients.get(client_id)
-                    if (not pairing_id or (not code and not verified)
+                    if (not pairing_id or (not code and not (verified or legacy_recheck))
                             or (code and (code.device_key != "linux:" + device_id or code.worker_slot != slot
                                          or (code.bound_client_id and code.bound_client_id != client_id)))
                             or any(job.get(k) != v for k, v in target.items() if job)
@@ -282,6 +292,10 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                 def checkpoint(phase: str, detail: str = "") -> None:
                     nonlocal job
                     updated = {**target, "phase": phase, "detail": detail[:180], "updated_at": time.time()}
+                    if phase == "cleanup_verified":
+                        updated.update(receipt_version=1, host_cleanup_verified=True)
+                    elif legacy_recheck:
+                        updated["legacy_verified_recheck"] = True
                     with store._lock:
                         previous = worker.get("slot_cleanup")
                         worker["slot_cleanup"] = updated
@@ -309,8 +323,10 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                         if durable:
                             return pending("总控离线，恢复连接后自动核对")
                         raise HTTPException(409, "同一设备的总控 Agent 离线，暂不能安全卸载主机端 Worker；请恢复连接后重试")
-                    if durable and controller.get("agent_version") != authorizations.controller_version:
-                        return pending("请先更新设备 Agent，版本一致后继续清理")
+                    if controller.get("agent_version") != authorizations.controller_version:
+                        if durable:
+                            return pending("请先更新设备 Agent，版本一致后继续清理")
+                        raise HTTPException(409, "请先更新设备 Agent，版本一致后继续清理")
                     if client_id and _active_request_ids(app.state.broker, client_id):
                         if durable:
                             return pending("等待此 Worker 在途请求结束")
@@ -378,9 +394,11 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                             # an unparseable acknowledgement. Fail closed and leave the
                             # child out of the provisioning queue for an idempotent retry.
                             raise HTTPException(502, "Linux 主机端 Worker 清理结果无法确认；授权保持不变，请重试删除")
+                        acknowledged_previous_id = ""
                         if result.get("ok") is not True and result.get("error") == "worker_slot_owned_by_another_identity":
                             previous_id = str(result.get("worker_id") or "")
-                            if (not retrying and result.get("worker_slot") == slot and previous_id != worker_id
+                            if (not retrying and type(result.get("worker_slot")) is int
+                                    and result["worker_slot"] == slot and previous_id != worker_id
                                     and authorizations.orphan_slot_owner_is_reclaimable(
                                         previous_id, device_id, controller_id, slot)):
                                 try:
@@ -397,14 +415,15 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                                                      worker_id, previous_id)
                                     raise HTTPException(502, "旧 Worker 主机环境清理失败，中心端授权保持不变；请导出设备诊断日志后重试") from exc
                                 cleanup_result = cleanup_reply.get("result") if isinstance(cleanup_reply, dict) else None
-                                if (not isinstance(cleanup_result, dict)
-                                        or cleanup_result.get("ok") is not True
-                                        or cleanup_result.get("orphan_owner_removed") is not True
-                                        or cleanup_result.get("previous_worker_id") != previous_id
-                                        or cleanup_result.get("worker_id") != worker_id
-                                        or cleanup_result.get("worker_slot") != slot):
+                                if not host_cleanup_receipt_verified(
+                                        cleanup_result, worker_id, slot, previous_worker_id=previous_id):
+                                    # Even a legacy/direct deletion may have
+                                    # mutated the host. Preserve the exact
+                                    # pending intent rather than revoking.
+                                    durable = True
                                     detail = str((cleanup_result or {}).get("error") or "orphan_cleanup_unconfirmed") if isinstance(cleanup_result, dict) else "orphan_cleanup_unconfirmed"
                                     raise HTTPException(502, "旧 Worker 主机环境未能确认清理：" + detail[:160] + "；中心端授权保持不变")
+                                acknowledged_previous_id = previous_id
                                 result = cleanup_result
                             else:
                                 _merge_worker_metadata(store, worker_id, {
@@ -417,10 +436,10 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                                     "Slot " + str(slot) + " 仍由另一有效 Worker 身份占用（" + previous_id +
                                     "）；服务端无法证明其已失效，因此拒绝停止该 Chrome Profile。请先核对设备身份和诊断日志。",
                                 )
-                        if (result.get("ok") is True
-                                and (result.get("worker_id") != worker_id or result.get("worker_slot") != slot
-                                     or result.get("slot", slot) != slot)):
-                            raise HTTPException(502, "主机清理回执与目标 Worker 或 Slot 不符，保留授权，请重试删除")
+                        if result.get("ok") is True and not host_cleanup_receipt_verified(
+                                result, worker_id, slot, previous_worker_id=acknowledged_previous_id):
+                            durable = True
+                            raise HTTPException(502, "主机清理回执缺少独立清理证明或身份不符，保留授权，请重试删除")
                         if result.get("error") == "worker_disconnected":
                             raise HTTPException(502, "设备连接中断，清理结果待核对，请恢复连接后重试删除")
                         if result.get("ok") is not True:
