@@ -33,16 +33,16 @@ def test_runtime_contract_exposes_request_v6_plus_network_evidence():
     preflight = (EXT / "background_runtime_preflight_v48.js").read_text(encoding="utf-8")
     contract = (EXT / "content_runtime_contract_v48.js").read_text(encoding="utf-8")
     marker = (EXT / "content_bundle_marker_v48.js").read_text(encoding="utf-8")
-    assert 'CHROME_BRIDGE_BUNDLE_VERSION = "0.22.425"' in runtime
+    assert 'CHROME_BRIDGE_BUNDLE_VERSION = "0.22.426"' in runtime
     assert '"network_response_recovery": True' in runtime
-    assert 'const REQUIRED_BUNDLE = "0.22.425"' in preflight
+    assert 'const REQUIRED_BUNDLE = "0.22.426"' in preflight
     assert '"content_network_stream_recovery_v55.js"' in preflight
     assert '"content_request_v6.js"' in preflight
-    assert 'const REQUIRED_BUNDLE = "0.22.425"' in contract
+    assert 'const REQUIRED_BUNDLE = "0.22.426"' in contract
     assert 'request_v6' in contract
     assert 'network_stream_recovery_v55' in contract
     assert 'semanticHelper?.timer == null' in contract
-    assert 'bundle: "0.22.425"' in marker
+    assert 'bundle: "0.22.426"' in marker
 
 def test_native_rich_sidecar_does_not_replace_request_v6_terminal():
     manifest = json.loads((EXT / "manifest.json").read_text(encoding="utf-8"))
@@ -177,6 +177,70 @@ def test_structured_coverage_gate_is_fixed_same_stream_error_diagnostic_only():
         "structured-coverage-widget-toolbar",
         "structured-coverage-bounds",
         "structured-coverage-widget-wrapper-structure",
+        "structured-coverage-header-count",
+        "structured-coverage-header-tag",
+        "structured-coverage-header-parent",
+        "structured-coverage-header-visibility",
+        "structured-coverage-header-editable",
+        "structured-coverage-header-class-order",
+        "structured-coverage-header-class-tokens",
+        "structured-coverage-header-attributes",
+        "structured-coverage-header-element-count",
+        "structured-coverage-header-node-count",
+        "structured-coverage-header-child-order",
+        "structured-coverage-header-icon-tag",
+        "structured-coverage-header-icon-shape",
+        "structured-coverage-header-icon-attributes",
+        "structured-coverage-header-icon-aria",
+        "structured-coverage-header-icon-class",
+        "structured-coverage-header-icon-focus",
+        "structured-coverage-header-icon-dimensions",
+        "structured-coverage-header-icon-namespace",
+        "structured-coverage-header-badge-tag",
+        "structured-coverage-header-badge-visibility",
+        "structured-coverage-header-badge-attributes",
+        "structured-coverage-header-badge-class-order",
+        "structured-coverage-header-badge-class-tokens",
+        "structured-coverage-header-badge-text-shape",
+        "structured-coverage-header-badge-language",
+        "structured-coverage-header-toolbar-tag",
+        "structured-coverage-header-toolbar-visibility",
+        "structured-coverage-header-toolbar-attributes",
+        "structured-coverage-header-toolbar-class-order",
+        "structured-coverage-header-toolbar-class-tokens",
+        "structured-coverage-header-toolbar-shape",
+        "structured-coverage-header-toolbar-placement",
+        "structured-coverage-header-toolbar-marker",
+        "structured-coverage-header-use-shape",
+        "structured-coverage-header-use-attributes",
+        "structured-coverage-header-use-presentation",
+        "structured-coverage-header-use-reference",
+        "structured-coverage-widget-wrapper-tag",
+        "structured-coverage-widget-wrapper-disconnected",
+        "structured-coverage-widget-wrapper-node-not-visible",
+        "structured-coverage-widget-wrapper-hidden-or-aria",
+        "structured-coverage-widget-wrapper-visibility",
+        "structured-coverage-widget-wrapper-display",
+        "structured-coverage-widget-wrapper-content-visibility",
+        "structured-coverage-widget-wrapper-opacity",
+        "structured-coverage-widget-wrapper-style-unavailable",
+        "structured-coverage-widget-wrapper-scope",
+        "structured-coverage-widget-wrapper-identity",
+        "structured-coverage-widget-wrapper-editor",
+        "structured-coverage-widget-wrapper-role",
+        "structured-coverage-header-absent-wrapper-tag",
+        "structured-coverage-header-absent-wrapper-disconnected",
+        "structured-coverage-header-absent-wrapper-node-not-visible",
+        "structured-coverage-header-absent-wrapper-hidden-or-aria",
+        "structured-coverage-header-absent-wrapper-visibility",
+        "structured-coverage-header-absent-wrapper-display",
+        "structured-coverage-header-absent-wrapper-content-visibility",
+        "structured-coverage-header-absent-wrapper-opacity",
+        "structured-coverage-header-absent-wrapper-style-unavailable",
+        "structured-coverage-header-absent-wrapper-scope",
+        "structured-coverage-header-absent-wrapper-identity",
+        "structured-coverage-header-absent-wrapper-editor",
+        "structured-coverage-header-absent-wrapper-role",
         "structured-coverage-widget-wrapper-attributes",
         "structured-coverage-widget-language-badge",
         "structured-coverage-widget-uncovered-text",
