@@ -274,6 +274,8 @@ jobs:
             catalog="$(gh api --paginate --slurp "repos/$REPOSITORY/actions/workflows?per_page=100" | jq -c '[.[].workflows[]]')"
             release_path="$(jq -r '[.[] | select(.name == "Release" and ((.state // "") | ascii_downcase | startswith("disabled") | not))][0].path // empty' <<<"$catalog")"
             [[ -n "$release_path" ]] || { echo "::error::Release is required but no enabled Release workflow exists"; exit 1; }
+            release_workflow_id="$(jq -r --arg path "$release_path" '[.[] | select(.path == $path)][0].id // empty' <<<"$catalog")"
+            [[ "$release_workflow_id" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing canonical Release workflow ID"; exit 1; }
             release_ref_sha="$(gh api "repos/$REPOSITORY/commits/$DEFAULT_BRANCH" --jq '.sha')"
             runs_before="$(gh api "repos/$REPOSITORY/actions/runs?head_sha=$release_ref_sha&per_page=100")"
             baseline="$(jq '[.workflow_runs[] | select(.name == "Release") | .id] | max // 0' <<<"$runs_before")"
@@ -287,10 +289,37 @@ jobs:
               }
               gh workflow run "$release_path" --repo "$REPOSITORY" --ref "$DEFAULT_BRANCH"
             fi
+            # A successful event-driven Release can deliberately do no work
+            # until its peer validation finishes. Only the exact completed
+            # attempt's canonical job and complete step evidence can establish
+            # that pending state; it is never publication proof.
+            release_peer_pending() {
+              local run_id="$1" attempt="$2" jobs
+              jobs="$(timeout --signal=TERM --kill-after=5s 15s gh api "repos/$REPOSITORY/actions/runs/$run_id/attempts/$attempt/jobs?per_page=100")" || return 1
+              jq -e --arg sha "$release_ref_sha" --arg branch "$DEFAULT_BRANCH" --argjson run "$run_id" --argjson attempt "$attempt" '
+                def success_steps: ["Set up job", "Resolve candidate source commit", "Verify both post-merge validations",
+                  "Peer validation still pending", "Complete job"];
+                def skipped_steps: ["Checkout validated source", "Resolve and validate release versions",
+                  "Check whether release already exists", "Set up Docker Buildx", "Log in to GHCR",
+                  "Build and publish validated chat2api image", "Build and publish validated video-renderer image",
+                  "Prepare immutable image digest manifest", "Create GitHub Release draft with immutable asset",
+                  "Verify and publish complete immutable draft", "Release already exists"];
+                .total_count == 1 and (.jobs | length) == 1 and
+                (.jobs[0] | .run_id == $run and .run_attempt == $attempt and .head_sha == $sha and
+                  .head_branch == $branch and .workflow_name == "Release" and .name == "release" and
+                  .status == "completed" and .conclusion == "success" and
+                  (.steps | type) == "array" and
+                  ([.steps[].name] | sort) == ((success_steps + skipped_steps) | sort) and
+                  all(.steps[]; .status == "completed" and
+                    (. as $step | if (success_steps | index($step.name)) != null
+                     then $step.conclusion == "success" else $step.conclusion == "skipped" end)))
+              ' <<<"$jobs" >/dev/null
+            }
+            pending_attempt=""
             deadline=$((SECONDS + 900))
             while (( SECONDS < deadline )); do
               runs="$(gh api "repos/$REPOSITORY/actions/runs?head_sha=$release_ref_sha&per_page=100")"
-              row="$(jq -c --argjson baseline "$baseline" '[.workflow_runs[] | select(.name == "Release" and .id > $baseline)] | sort_by(.created_at, .id) | reverse | .[0] // {}' <<<"$runs")"
+              row="$(jq -c --argjson baseline "$baseline" --argjson workflow "$release_workflow_id" --arg sha "$release_ref_sha" --arg branch "$DEFAULT_BRANCH" '[.workflow_runs[] | select(.name == "Release" and .workflow_id == $workflow and .head_sha == $sha and .head_branch == $branch and (.event == "workflow_dispatch" or .event == "workflow_run") and .id > $baseline)] | sort_by(.created_at, .id) | reverse | .[0] // {}' <<<"$runs")"
               status="$(jq -r '.status // "missing"' <<<"$row")"
               conclusion="$(jq -r '.conclusion // ""' <<<"$row")"
               release_run_id="$(jq -r '.id // ""' <<<"$row")"
@@ -299,6 +328,20 @@ jobs:
                   echo "::error::Release workflow failed with $conclusion (run $release_run_id)"
                   exit 1
                 }
+                attempt="$(jq -r '.run_attempt // empty' <<<"$row")"
+                if [[ "$release_run_id" =~ ^[1-9][0-9]*$ && "$attempt" =~ ^[1-9][0-9]*$ ]]; then
+                  attempt_key="$release_run_id/$attempt"
+                  if [[ "$pending_attempt" == "$attempt_key" ]]; then
+                    sleep 5
+                    continue
+                  fi
+                  if release_peer_pending "$release_run_id" "$attempt"; then
+                    pending_attempt="$attempt_key"
+                    echo "Release run $release_run_id attempt $attempt ended with verified peer-pending evidence; waiting within original deadline."
+                    sleep 5
+                    continue
+                  fi
+                fi
                 proof="$(find_release_for_merge || true)"
                 if [[ -n "$proof" ]]; then break; fi
                 echo "::error::Release workflow succeeded but no published release tag contains merge $MERGE_SHA; bump the runtime release version or repair the tag."
