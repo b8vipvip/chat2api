@@ -111,3 +111,102 @@ def test_evicted_completion_keeps_worker_scope_and_expiry_fence(tmp_path):
         assert await store.expire_recovering_after_restart(now=2) == 0
         assert store.get_archived("old")["response_text"] == "verified"
     asyncio.run(run())
+
+
+def test_composed_entry_evicted_outbox_completion(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    script = r"""
+from collections import deque
+import time
+from app.entry import app
+from fastapi.testclient import TestClient
+
+telemetry = app.state.telemetry
+journal = app.state.web_chat_event_journal
+master = {"Authorization": "Bearer evicted-replay-master"}
+
+with TestClient(app, base_url="https://testserver", headers={"Origin": "https://testserver"}) as client:
+    login = client.post("/api/admin/auth/login", json={"username": "evicted-replay", "password": "evicted-replay-test-password"})
+    assert login.status_code == 200, login.text
+    def pair(name):
+        code = client.post("/api/admin/pairing-codes", headers=master, json={"name": name})
+        assert code.status_code == 200, code.text
+        r = client.post("/api/extensions/register", headers={"X-Pairing-Code": code.json()["code"]},
+                        json={"name": name, "device_id": "profile-" + name[-1], "version": "0.22.415",
+                              "metadata": {"platform_os": "win"}})
+        assert r.status_code == 200, r.text
+        return r.json()["client_id"], r.json()["token"]
+    worker_a, token_a = pair("Worker A")
+    worker_b, token_b = pair("Worker B")
+    r = client.post("/api/admin/keys", headers=master, json={"name": "test-owner"})
+    assert r.status_code == 200, r.text
+    owner = r.json()["key"]["key_id"]
+    other = client.post("/api/admin/keys", headers=master, json={"name": "other-owner"}).json()["key"]["key_id"]
+    rid = "req_evicted_replay_1210"
+    no_proof = "req_evicted_missing_admission"
+    wrong_owner = "req_evicted_master_owner"
+
+    def row(request, key):
+        return {"request_id": request, "client_id": worker_a, "api_key_id": key,
+                "auth_kind": "managed", "response_id": "resp_" + request, "requested_model": "gpt-5.6",
+                "request_type": "web_chat", "web_chat_mode": True, "status": "recovering", "stream": True,
+                "prompt_chars": 4, "usage": {"prompt_tokens": 3, "completion_tokens": 0, "total_tokens": 3},
+                "diagnostics": {"web_chat_request_recovery": "awaiting-worker-terminal-replay",
+                                "web_chat_recovery_deadline_at": time.time()+120}}
+    async def seed():
+        telemetry.items = deque(telemetry.items, maxlen=1)
+        await telemetry.upsert(row(rid, owner))
+        await journal.append_worker_event(rid, owner, {"type": "chat.delta", "delta": "partial"})
+        await telemetry.upsert({**row(no_proof, owner), "usage": {}})
+        await telemetry.upsert(row(wrong_owner, "master"))
+        await telemetry.upsert({"request_id": "recent", "status": "completed"})
+        assert telemetry.get(rid) is None and telemetry.get(no_proof) is None
+    client.portal.call(seed)
+
+    terminal_text = "A synthetic durable terminal response."
+    def event(request):
+        return {"type": "chat.completed", "request_id": request, "text": terminal_text,
+                "diagnostics": {"worker_transport_replayed": True,
+                                "worker_transport_recovery": "transport-outbox-v47"}}
+    with client.websocket_connect(f"/ws/extensions/{worker_b}?token={token_b}") as ws:
+        assert ws.receive_json()["type"] == "server.hello"
+        ws.send_json(event(rid))
+        assert ws.receive_json()["accepted"] is False
+    assert telemetry.get_archived(rid)["status"] == "recovering"
+    with client.websocket_connect(f"/ws/extensions/{worker_a}?token={token_a}") as ws:
+        assert ws.receive_json()["type"] == "server.hello"
+        ws.send_json(event(wrong_owner))
+        assert ws.receive_json()["accepted"] is False
+        ws.send_json(event(no_proof))
+        assert ws.receive_json()["accepted"] is False
+        ws.send_json(event(rid))
+        ack = ws.receive_json()
+        assert ack["accepted"] is True and ack["recovered"] is True, ack
+    recovered = telemetry.get_archived(rid)
+    assert recovered["status"] == "completed"
+    assert recovered["api_key_id"] == owner and recovered["client_id"] == worker_a
+    assert recovered["stream"] is True and recovered["response_text"] == terminal_text
+    assert recovered["response_text_available"] is True
+    assert telemetry.get_archived(no_proof)["status"] == "recovering"
+    assert telemetry.get_archived(wrong_owner)["status"] == "recovering"
+    assert not client.portal.call(journal.snapshot, no_proof, owner).get("terminal_status")
+    snapshot = client.portal.call(journal.snapshot, rid, owner)
+    assert snapshot["terminal_status"] == "completed" and snapshot["delivered_text"] == terminal_text
+    foreign = client.portal.call(journal.snapshot, rid, other)
+    assert not foreign.get("delivered_text") and not foreign.get("terminal_status")
+    assert client.portal.call(lambda: telemetry.expire_recovering_after_restart(journal, now=time.time())) == 0
+    print("evicted authenticated Worker replay completed")
+"""
+    env = dict(os.environ, CHAT2API_DATA_DIR=str(tmp_path / "app-entry"),
+               CHAT2API_API_KEY="evicted-replay-master", CHAT2API_PAIRING_CODE="evicted-replay-pair",
+               CHAT2API_ADMIN_USERNAME="evicted-replay", CHAT2API_ADMIN_PASSWORD="evicted-replay-test-password")
+    for key in ("WEB_CONCURRENCY", "UVICORN_WORKERS", "GUNICORN_WORKERS"):
+        env.pop(key, None)
+    result = subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[1],
+                            env=env, capture_output=True, text=True, timeout=100)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "evicted authenticated Worker replay completed" in result.stdout
