@@ -1248,6 +1248,15 @@
             reserve_window_live_diagnostics: livePoolDiagnostics(result),
           },
         })).catch(() => {});
+        // Document preflight can promote standby tabs several seconds after
+        // Chrome's last "complete" event. Refresh the independent physical
+        // observer on every completed pool reconciliation (including the
+        // online integrity watchdog), not just on Chrome navigation events.
+        // The observer enumerates Chrome itself; never copy the ready IDs.
+        const observer = globalThis.__CHAT2API_WINDOW_OBSERVER_V90__;
+        if (typeof observer?.reportFresh === "function") {
+          Promise.resolve().then(() => observer.reportFresh()).catch(() => {});
+        }
       }
       return result;
     }).finally(() => {

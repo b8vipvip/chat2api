@@ -18,7 +18,9 @@ def test_web_chat_prefers_idle_worker_but_queues_when_all_healthy_workers_are_bu
     assert "if eligible:" in resolver
     assert "return secrets.choice(eligible)" in resolver
     assert "All ChatGPT-ready Workers are busy with other requests." not in resolver
-    assert "await chat_request_service.reserve(request_id, client_id)" in source
+    assert "state = await await_worker_admission_or_cancel(" in source
+    assert "lambda: chat_request_service.reserve(request_id, client_id)" in source
+    assert "discard_result=lambda acquired: broker.release(" in source
 
 
 def test_worker_fifo_still_owns_busy_request_admission_and_release() -> None:

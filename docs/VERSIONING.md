@@ -3,9 +3,10 @@
 ## v0.22.414
 
 - #1210 Web Chat 排队期间的 owner 取消可中断真实 Worker 容量等待；同时获得容量时仅释放本次未分发的精确租约，不回收未使用的物理窗口。保持预热、物理容量证据和授权门槛。
+- #1210/#1220 Worker 池完成预检和在线完整性检查时，重新触发独立 Chrome 窗口观察器的真实库存核验；等待旧报告完结后重新采样，避免就绪池与管理器状态长期错位。保留服务端交叉验证、账号登录和窗口归属检查。
 - #1193 设备控制器使用进程级命令所有权锁；断开的旧 WebSocket 命令不得跨代执行或回显，诊断取消仅限同一在途 job/Worker。Linux Worker Agent 升至 0.3.18。
 - #1241 不可变 GHCR 拉取保留240秒无进展限制，仅实际层进展更新空闲计时，单镜像900秒绝对上限；仍校验 digest、OCI revision、架构，保留本地缓存备用。
-- #974 Rootfs Docker archive save/load 使用共享截止时间及有界管道，防止管道阻塞和双向死锁；失效恢复不发布不完整证据。
+- #974 修复 package/direct 模块身份错位；Rootfs Docker archive save/load 使用共享截止时间及有界管道，防止管道阻塞和双向死锁；失效恢复不发布不完整证据。
 - Server runtime、Chrome Bridge、Worker Bundle / manifest 统一为 0.22.414；Python package 0.7.4 与 Realtime Voice 协议不变。
 - 真实生产 Mode1、Worker 设备安全、GHCR 拉取及专用 gVisor 仍应独立验收。
 
