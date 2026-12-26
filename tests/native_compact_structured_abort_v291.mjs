@@ -1,0 +1,160 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import vm from "node:vm";
+
+const source=readFileSync("chrome_extension/content_request_v6.js","utf8");
+const identitySource=readFileSync("chrome_extension/content_native_message_identity_v291.js","utf8");
+const gateStart=source.indexOf("  function verifiedNativeIdentityAbortedShortCandidate(");
+const helperStart=source.indexOf("  function nativeCompactStructuredMarkdown(");
+const gateEnd=source.indexOf("  // v246:",gateStart);
+const boundaryStart=source.indexOf("  function replyScopeForFinishAction(");
+const boundaryEnd=source.indexOf("  // Request-scoped native reply binding",boundaryStart);
+assert.ok(gateStart>0 && gateEnd>gateStart);
+const gateSource=source.slice(helperStart<0?gateStart:helperStart,gateEnd);
+const boundary=source.slice(boundaryStart,boundaryEnd);
+
+class Text {
+  constructor(value){this.nodeType=3;this.nodeValue=value;this.parentElement=null;}
+  get textContent(){return this.nodeValue;}
+}
+class El {
+  constructor(tag, attrs={}, children=[]){
+    this.nodeType=1;this.tagName=tag.toUpperCase();this.attrs=attrs;
+    this.childNodes=[];this.parentElement=null;this.isConnected=true;this.style={};
+    for(const child of children)this.append(typeof child==="string"?new Text(child):child);
+  }
+  append(child){this.childNodes.push(child);child.parentElement=this;return child;}
+  get children(){return this.childNodes.filter(n=>n.nodeType===1);}
+  get className(){return this.attrs.class||"";}
+  get textContent(){return this.childNodes.map(n=>n.textContent).join("");}
+  get innerText(){return this.childNodes.map(n=>n.textContent).join(" ");}
+  get nextElementSibling(){const a=this.parentElement?.children||[];return a[a.indexOf(this)+1]||null;}
+  getAttribute(key){return this.attrs[key]??null;}
+  contains(target){for(let n=target;n;n=n.parentElement)if(n===this)return true;return false;}
+  matches(selector){
+    return selector.split(",").some(raw=>{
+      const s=raw.trim();
+      const tag=s.match(/^[a-z][\w-]*/i)?.[0];
+      if(tag&&tag.toUpperCase()!==this.tagName)return false;
+      if(s.startsWith("."))return this.className.split(/\s+/).includes(s.slice(1));
+      if(s.startsWith("#"))return this.getAttribute("id")===s.slice(1);
+      const attrs=[...s.matchAll(/\[([\w-]+)(?:([*^$~|]?=)['"]?([^'"\]]+)['"]?)?\]/g)];
+      if(!tag&&!attrs.length)return false;
+      return attrs.every(([,key,op,value])=>{
+        const actual=this.getAttribute(key);
+        return actual!==null&&(!op||(op==="="&&actual===value)||(op==="*="&&actual.includes(value)));
+      });
+    });
+  }
+  closest(selector){for(let n=this;n;n=n.parentElement)if(n.matches(selector))return n;return null;}
+  querySelectorAll(s){
+    if(s.startsWith(":scope > "))return this.children.filter(n=>n.matches(s.replaceAll(":scope > ","")));
+    const out=[];const walk=node=>{for(const child of node.children){if(child.matches(s))out.push(child);walk(child);}};
+    walk(this);return out;
+  }
+  querySelector(s){return this.querySelectorAll(s)[0]||null;}
+}
+
+const markdown="# **Check**\n\n| Name | Value |\n| --- | --- |\n| A | 7 |\n\n```python\nprint(7)\n```\n\n> Verified\n\nEND-TEST-17";
+function fixture({outside=true,early=false,foreign=false,old=false,network=markdown,terminal=markdown,markAt=140,errorAt=150,extra=false,badgeLabel="Python",unrelatedInline=false}={}){
+  const id="2115ac8a-f0a0-4d81-a392-a8e02bbc9971";
+  const user=new El("h4",{"data-conversation-role":"user"},["You said:"]);
+  const heading=new El("h4",{"data-conversation-role":"assistant"},["ChatGPT said:"]);
+  const title=new El("h1",{},[new El("span",{},[new El("strong",{},[new El("span",{},["Check"])])])]);
+  const table=new El("table",{},[
+    new El("tr",{},[new El("th",{},["Name"]),new El("th",{},["Value"])]),
+    new El("tr",{},[new El("td",{},["A"]),new El("td",{},["7"])]),
+  ]);
+  const code=new El("pre",{},[new El("code",{class:"language-python"},["print(7)"])]);
+  const innerCopy=new El("button",{"aria-label":"Copy"},["Copy"]);
+  const innerOther=new El("button",{"aria-label":"Regenerate"},["Retry"]);
+  const outerCopy=new El("button",{"aria-label":"Copy","data-testid":"copy-turn-action-button"});
+  const quote=new El("blockquote",{},[new El("p",{},["Verified"])]);
+  const tail=new El("p",{},["END-TEST-17"]);
+  const dil=new El("div",{"data-dil-message-id":id},[title, table,
+    new El("div",{},[new El("div",{},[new El("span",{},[badgeLabel]),innerCopy]),code,innerOther,
+      ...(unrelatedInline?[new El("span",{},["unrelated inline text"])]:[])]),quote,tail]);
+  const scope=new El("div",{"data-chatgpt-selection-message-id":id},
+    [new El("div",{"data-markdown-text-style":"assistant-message"},[dil])]);
+  const wrap=new El("article",{"data-chatgpt-search-message-ids":id},
+    early?[heading,outerCopy,scope]:outside?[heading,scope,outerCopy]:[heading,scope]);
+  const main=new El("main",{},[new El("article",{},[user]),wrap]);
+  if (extra) wrap.append(new El("p",{},["uncovered late block"]));
+  if (foreign) {
+    const id2="aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
+    main.append(new El("article",{"data-chatgpt-search-message-ids":id2},[
+      new El("h4",{"data-conversation-role":"assistant"},["ChatGPT said:"]),
+      new El("div",{"data-chatgpt-selection-message-id":id2},[
+        new El("div",{"data-markdown-text-style":"assistant-message"},[new El("div",{"data-dil-message-id":id2})])
+      ])
+    ]));
+  }
+  const flatten=()=>{const a=[];const walk=n=>{a.push(n);for(const c of n.children)walk(c);};walk(main);return a;};
+  const ctx={
+    Node:{TEXT_NODE:3,ELEMENT_NODE:1},Element:El,
+    document:{querySelectorAll:s=>s.includes("main h4")?main.querySelectorAll("h4"):main.querySelectorAll(s)},
+    normalize:x=>String(x||"").replace(/\s+/g," ").trim(),
+    visible:()=>true,upstreamStillWorking:()=>false,promptStillPresent:()=>false,
+    transientText:()=>false,internalToolPayload:()=>false,
+    turnFollows:(a,b)=>flatten().indexOf(a)<flatten().indexOf(b),
+    responseFinishActions:()=>[innerCopy,innerOther,...(outside||early?[outerCopy]:[])],
+    shortRolelessSourceOverlap:(a,b)=>a.includes(b),
+  };
+  vm.runInNewContext(identitySource,ctx);
+  vm.runInNewContext(boundary+gateSource+"\nthis.verify=verifiedNativeIdentityAbortedShortCandidate;"+
+    (helperStart>=0?"this.capture=structuredNativeCaptureMatches;this.ack=structuredNativeAckMatches;":""),ctx);
+  const active={requestId:"own-test",submitStartedAt:100,baselineCapturedAt:99,networkStreamSeen:true,
+    networkObservedAt:130,networkTerminalText:terminal,networkObservedText:network,
+    networkTerminalAt:markAt,networkTerminalTransportErrorAt:errorAt,
+    networkTerminalTransportErrorReason:"network-observer-read-AbortError",
+    networkTerminalEvidenceSource:"sse-done-marker",networkStreamResponseStatus:200,
+    networkTerminalStreamId:"stream",networkStreamResponseId:"stream",networkUnverifiedStreamId:"stream",
+    baselineNativeMessageIds:new Set(old?[id]:[]),baselineNativeSelectionNodes:new Set(),
+    baselineRolelessHeadings:new Set(),baselineFinishActions:new Set(),
+    nativeMessageIdentityBound:true,nativeMessageIdentityReason:"verified-native-message-id",
+    nativeVerifiedReplyScope:scope,options:{},promptNormalized:"an independent long request prompt"};
+  const current={reason:"fresh-roleless-compact-div-v248",latest:scope,isNew:true,text:scope.innerText,
+    rolelessHeading:heading,rolelessUserHeading:user,rolelessRoot:main};
+  return {ctx,active,current,outerCopy,scope,tail,verify:()=>ctx.verify(active,current,false)};
+}
+
+const good=fixture();
+const proof=good.verify();
+assert.ok(proof?.structured,"whole compact structured reply must not use the single-paragraph rejection");
+assert.equal(proof.structured.action,good.outerCopy);
+assert.equal(proof.structured.expected.markdown,markdown);
+assert.equal(good.ctx.capture(proof.structured,markdown),true);
+for(const wrong of [markdown.replace("END-TEST-17",""),markdown.replace("print(7)","print(8)"),
+  markdown.replace("| A | 7 |",""),markdown.replace("> Verified","Verified")]){
+  assert.equal(good.ctx.capture(proof.structured,wrong),false);
+}
+const ack={scope:good.scope,action:good.outerCopy,markdown,requestId:good.active.requestId,
+  streamId:"stream",revision:4,hash:"fixture-hash"};
+good.active.nativeRevision=4;
+good.active.nativeLastHash="fixture-hash";
+assert.equal(good.ctx.ack(good.active,proof.structured,ack),true);
+for(const stale of [{...ack,requestId:"other"},{...ack,streamId:"other"},{...ack,revision:3},
+  {...ack,scope:{}},{...ack,action:{}},{...ack,hash:"old"}]){
+  assert.equal(good.ctx.ack(good.active,proof.structured,stale),false);
+}
+for(const options of [
+  {outside:false},{early:true},{foreign:true},{old:true},{extra:true},
+  {errorAt:139,markAt:140},{terminal:markdown.replace("print(7)","print(8)")},
+  {network:"END-TEST-17"},{terminal:markdown.replace("END-TEST-17","")},
+  {badgeLabel:"JavaScript"},{unrelatedInline:true},
+  {terminal:"Foreign preface\n\n"+markdown},{terminal:markdown+"\nOther answer"},
+  {network:markdown.replace("> Verified", "Unmatched paragraph\n\n> Verified")},
+  {terminal:markdown.replace("print(7)","print(7)\n---")},
+]){
+  const f=fixture(options);
+  assert.equal(f.verify(),null,JSON.stringify(options));
+}
+const layoutEquivalent=fixture({terminal:markdown.replaceAll(" | ","|"), network:markdown.replaceAll("\n\n","\n")});
+assert.ok(layoutEquivalent.verify()?.structured, "table delimiter and blank-line layout alone do not alter meaning");
+const staleAction=fixture();
+staleAction.active.baselineFinishActions.add(staleAction.outerCopy);
+assert.equal(staleAction.verify(),null);
+const noToolbar=fixture({outside:false});
+assert.equal(noToolbar.verify(),null);
+assert.equal(noToolbar.active.nativeStructuredAbortReason,"external-reply-action-unverified");
+console.log("Native compact structured abort proof: ordered full scope, actual identity, external actions and stale ACK guards passed");

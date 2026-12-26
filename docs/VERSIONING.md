@@ -1,5 +1,16 @@
 # chat2api 版本契约
 
+## v0.22.415
+
+- #1210 失败、中断、取消或超时归档仅保留准确 owner journal 的兼容前缀为未验证 provisional，恢复/回放与 fallback 字段区分，保留错误终态、最终正文空值与跨账户隔离。
+- #1210 富结构原生回复的 v291 AbortError 终态复核要求同一请求唯一 Message ID、完整顺序 Markdown 与两份同流网络证据匹配、真实外部回复级完成动作、稳定期及新最终快照 ACK；代码块按钮/未对应正文/旧 ACK 不构成回复完成。现有 terminal owner 保持，不降低门槛。
+- #1241/#1220 精确 SHA CI 传输不完整（含 HTTP IncompleteRead）依原有有限预算重试；无/非法终态明示 unavailable，不接受部分响应或降低最新 CI 门槛。
+- #1241 本地已有不可变 release digest 仅在完整 image identity/OCI revision/platform 校验通过才复用；缺失或不可信仍拉预期 digest 后完整验证，两镜像均通过方可切换。
+- #1193 首次创建新 Worker Slot 必须独立证明本地注册表、主机 Profile/Unit/进程/CDP 等无残留，并在 helper 同一 slot 锁内重复检查；现有 exact-owned Worker 恢复不扩大，首次未确认 ACK/超时不认领未知运行时；Linux Worker Agent 升至 0.3.19，配套 controller/helper 同步部署。
+- #974 GitHub Artifact 卡片本地时区过期日期回归校验加强，不改变产品订单、授权、展示逻辑。
+- Server runtime、Chrome Bridge、Worker Bundle / manifest 统一为 0.22.415；Python package 0.7.4 与 Realtime Voice 协议保持。
+- 真实生产完整终态、富内容渲染、长正文及 Worker 删除/新建、GHCR 冷拉取与 gVisor 均需独立验收。
+
 ## v0.22.414
 
 - #1210 Web Chat 排队期间的 owner 取消可中断真实 Worker 容量等待；同时获得容量时仅释放本次未分发的精确租约，不回收未使用的物理窗口。保持预热、物理容量证据和授权门槛。
@@ -158,9 +169,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.414`
-- Chrome Bridge：`0.22.414`
-- Chrome Bundle / manifest：`0.22.414`
+- Server runtime / console：`0.22.415`
+- Chrome Bridge：`0.22.415`
+- Chrome Bundle / manifest：`0.22.415`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
@@ -192,14 +203,14 @@ GET /version
   "contract_version": 1,
   "server": {
     "package_version": "0.7.4",
-    "runtime_version": "0.22.414",
-    "expected_runtime_version": "0.22.414",
+    "runtime_version": "0.22.415",
+    "expected_runtime_version": "0.22.415",
     "entrypoint": "app.entry:app",
     "runtime_aligned": true
   },
   "chrome_bridge": {
-    "version": "0.22.414",
-    "bundle_version": "0.22.414",
+    "version": "0.22.415",
+    "bundle_version": "0.22.415",
     "multimodal_revision": 85
   },
   "protocols": {

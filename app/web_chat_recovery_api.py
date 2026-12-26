@@ -47,15 +47,24 @@ def _best_partial_text(*values: Any) -> str:
     return longest[:_RECOVERY_PARTIAL_TEXT_CHARS]
 
 
-def _best_terminal_text(row: dict, *values: Any) -> str:
-    """Prefer an explicitly stored system fallback over unverified Worker fragments."""
+def _terminal_failure_fields(row: dict, snapshot: dict) -> dict:
+    """Keep system fallback and owner-bound unverified fragments separate."""
     fallback = (
-        row.get("web_chat_fallback_text")
+        str(row.get("web_chat_fallback_text") or "")[:50_000]
         if row.get("web_chat_fallback_available") is True else ""
     )
-    if isinstance(fallback, str) and fallback:
-        return fallback[:50_000]
-    return _best_partial_text(*values)
+    partial = _best_partial_text(
+        row.get("response_text_provisional"),
+        snapshot.get("delivered_text"),
+        snapshot.get("worker_partial_text"),
+    )
+    return {
+        "partial_text": partial,
+        "partial_text_available": bool(partial),
+        "partial_text_unverified": bool(partial),
+        "fallback_text": fallback,
+        "fallback_text_available": bool(fallback),
+    }
 
 
 def _completed_delivery_text(row: dict, snapshot: dict) -> str:
@@ -276,18 +285,6 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
             # Failed/aborted/stalled candidate text is never promoted to a
             # completed reply. A clearly labelled partial copy is available
             # so the user can retain work after a process restart.
-            partial_text = ""
-            fallback_text = (
-                str(row.get("web_chat_fallback_text") or "")[:50_000]
-                if row.get("web_chat_fallback_available") is True else ""
-            )
-            if status == "stalled":
-                partial_text = _best_terminal_text(
-                    row,
-                    row.get("response_text_provisional"),
-                    journal_snapshot.get("delivered_text"),
-                    journal_snapshot.get("worker_partial_text"),
-                )
             return {
                 "request_id": request_id,
                 "status": status,
@@ -296,10 +293,7 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                 "active": False,
                 "response_text": "",
                 "response_text_available": False,
-                "partial_text": partial_text,
-                "partial_text_available": bool(partial_text),
-                "fallback_text": fallback_text,
-                "fallback_text_available": bool(fallback_text),
+                **_terminal_failure_fields(row, journal_snapshot),
                 "last_event_id": last_event_id,
                 "error_code": "request_" + status,
                 "updated_at": updated_at,
@@ -526,21 +520,10 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                             "references": snapshot.get("references") if isinstance(snapshot.get("references"), list) else [],
                         }
                     elif status_value in {"stalled", "error", "cancelled"}:
-                        fallback_text = (
-                            str(latest_row.get("web_chat_fallback_text") or "")[:50_000]
-                            if latest_row.get("web_chat_fallback_available") is True else ""
-                        )
                         payload = {
                             "status": status_value,
                             "terminal": True,
-                            "partial_text": _best_terminal_text(
-                                latest_row,
-                                latest_row.get("response_text_provisional"),
-                                snapshot.get("delivered_text"),
-                                snapshot.get("worker_partial_text"),
-                            ) if status_value == "stalled" else "",
-                            "fallback_text": fallback_text,
-                            "fallback_text_available": bool(fallback_text),
+                            **_terminal_failure_fields(latest_row, snapshot),
                         }
                     else:
                         latest_status = str(latest_row.get("status") or "running").lower()
@@ -652,17 +635,12 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                         else:
                             event_type = "cursor"
                             payload = {}
-                    elif event_type in {"delivery.error", "delivery.stalled"} and not payload.get("partial_text"):
+                    elif event_type in {"delivery.error", "delivery.stalled", "delivery.cancelled"}:
                         snapshot = await journal.snapshot(request_id, key_id)
                         latest_row = telemetry.get(request_id) or row
                         payload = {
                             **payload,
-                            "partial_text": _best_terminal_text(
-                                latest_row,
-                                latest_row.get("response_text_provisional"),
-                                snapshot.get("delivered_text"),
-                                snapshot.get("worker_partial_text"),
-                            ),
+                            **_terminal_failure_fields(latest_row, snapshot),
                         }
                     if event_type in {"delivery.completed", "delivery.error", "delivery.cancelled", "delivery.stalled"}:
                         payload = {**payload, "started_at": latest_row.get("recorded_at"),
@@ -716,17 +694,7 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                         payload = {
                             "status": latest_status,
                             "terminal": True,
-                            "partial_text": _best_terminal_text(
-                                latest,
-                                latest.get("response_text_provisional"),
-                                snapshot.get("delivered_text"),
-                                snapshot.get("worker_partial_text"),
-                            ),
-                            "fallback_text": (
-                                str(latest.get("web_chat_fallback_text") or "")[:50_000]
-                                if latest.get("web_chat_fallback_available") is True else ""
-                            ),
-                            "fallback_text_available": latest.get("web_chat_fallback_available") is True,
+                            **_terminal_failure_fields(latest, snapshot),
                         }
                     yield (
                         f"id: {int(snapshot.get('last_event_id') or cursor)}"

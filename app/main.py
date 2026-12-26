@@ -85,7 +85,7 @@ from .models import (
 from .prompting import build_prompt
 from .registry import ClientRegistry
 from .worker_socket_guard import WorkerSocketGuard
-from .telemetry import DuplicateRequestIdentity, TelemetryStore, parse_request_since
+from .telemetry import DuplicateRequestIdentity, TelemetryStore, parse_request_since, _restart_provisional_prefix
 from .request_task_control_v1 import expire_stale_running_requests
 from .runtime_contract import SERVER_RUNTIME_VERSION
 from .runtime_code_identity import runtime_code_sha
@@ -2376,6 +2376,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "Mode 1 event journal finalization failed request_id=%s",
                     state.request_id,
                 )
+        # Preserve an authenticated, durable Mode 1 prefix only as provisional
+        # evidence. Neither the fallback nor this checkpoint is a final answer.
+        failed_partial_checkpoint: dict[str, object] = {}
+        if (status_value in {"error", "cancelled", "stalled", "timeout"}
+                and state.mode1_web_chat and state.mode1_owner_key_id == principal.key_id):
+            try:
+                previous = telemetry.get(state.request_id) or {}
+                if previous.get("api_key_id") == principal.key_id:
+                    snapshot = await event_journal.snapshot(state.request_id, principal.key_id)
+                    partial = _restart_provisional_prefix(previous, snapshot)
+                    if partial:
+                        safe_partial = history_safe_response_text(partial)
+                        failed_partial_checkpoint = {
+                            "response_text_provisional": safe_partial,
+                            "response_text_provisional_chars": len(safe_partial),
+                            "response_text_provisional_unverified": True,
+                        }
+            except Exception as journal_error:
+                state.diagnostics["web_chat_failed_partial_checkpoint_error"] = type(journal_error).__name__
+                logger.exception("Mode 1 failed partial checkpoint unavailable request_id=%s", state.request_id)
         await telemetry.upsert(
             {
                 "request_id": state.request_id,
@@ -2410,7 +2430,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 **({"response_text": history_safe_response_text(final_text),
                     "response_text_available": bool(final_text)}
                    if (final_text or status_value == "completed") and not is_web_chat_fallback else {}),
-                "response_text_provisional": "" if status_value == "completed" else None,
+                **({"response_text_provisional": ""} if status_value == "completed"
+                   else failed_partial_checkpoint),
                 "status": status_value,
                 "probe_summary": worker_probes.summary(state.request_id),
                 "probe_capture_status": worker_probes.summary(state.request_id)["capture_status"],

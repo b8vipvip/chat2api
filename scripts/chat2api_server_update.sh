@@ -1255,11 +1255,21 @@ import json, sys
 try:
     with open(sys.argv[1], encoding="utf-8") as handle:
         payload = json.load(handle)
-except Exception:
+except (OSError, ValueError):
+    payload = None
+# An empty/malformed result must not compare missing fields as None == None.
+# Only the verifier's explicit matching terminal statuses are meaningful.
+valid_terminal = (
+    isinstance(payload, dict)
+    and payload.get("ci_status") in ("success", "failure", "timeout", "unavailable")
+    and payload.get("ci_status") == payload.get("status")
+)
+if not valid_terminal:
     payload = {}
 values = [
-    payload.get("ci_status") if payload.get("ci_status") == payload.get("status") else "failure",
-    payload.get("error") or payload.get("detail") or "",
+    payload.get("ci_status") if valid_terminal else "unavailable",
+    payload.get("error") or payload.get("detail") or (
+        "" if valid_terminal else "Exact-SHA CI verifier returned no valid terminal result"),
     payload.get("failed_check") or "",
     payload.get("rollback_result") or "not_required",
     "true" if payload.get("rollback_succeeded") is True else "false",

@@ -1277,12 +1277,16 @@ def test_lost_broker_replay_archives_long_prefix_bound_provisional_text(tmp_path
 
 
 def test_recovery_partial_bound_keeps_longest_candidate_without_merging():
-    from app.web_chat_recovery_api import _best_partial_text, _best_terminal_text
+    from app.web_chat_recovery_api import _best_partial_text, _terminal_failure_fields
 
     first = "a" * 256_001
     longer = "b" * 270_000
     assert _best_partial_text(first, longer) == longer[:256_000]
-    assert _best_terminal_text(
+    fields = _terminal_failure_fields(
         {"web_chat_fallback_available": True, "web_chat_fallback_text": "明确失败提示"},
-        longer,
-    ) == "明确失败提示"
+        {"worker_partial_text": longer},
+    )
+    assert fields["partial_text"] == longer[:256_000]
+    assert fields["partial_text_unverified"] is True
+    assert fields["fallback_text"] == "明确失败提示"
+    assert fields["fallback_text_available"] is True
