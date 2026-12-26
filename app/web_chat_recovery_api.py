@@ -383,14 +383,21 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                 "web_chat_partial_text_unverified": bool(partial_text),
             })
             try:
-                await telemetry.upsert({
+                saved = await telemetry.upsert({
                     **row,
                     "status": "stalled",
                     "response_text": partial_text,
                     "response_text_available": False,
                     "error": "The active Web Chat Broker lease is unavailable; no generation was redispatched",
                     "diagnostics": diagnostics,
-                })
+                }, reconcile_running=True)
+                if not saved or saved.get("status") != "stalled":
+                    return {
+                        "request_id": request_id, "status": "recovering",
+                        "terminal": False, "recoverable": True, "active": True,
+                        "phase": "rechecking_terminal", "retry_after_ms": 500,
+                        "last_event_id": last_event_id, "updated_at": updated_at,
+                    }
             except Exception:
                 logger.exception(
                     "Unable to reconcile stalled Web Chat recovery request_id=%s",
@@ -465,6 +472,18 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
         if not key_id or not accounts.owns_key(str(user["user_id"]), key_id):
             _http_error(404, "request not found")
 
+        async def latest_owned_row() -> dict | None:
+            # The bounded recent deque is a display cache, not request
+            # authority. On eviction, read the exact durable indexed ID off
+            # the event loop; never fall back to the initial running row.
+            latest = telemetry.get(request_id)
+            if latest is None:
+                latest = await asyncio.to_thread(telemetry.get_archived, request_id)
+            if (not latest or str(latest.get("api_key_id") or "") != key_id
+                    or not accounts.owns_key(str(user["user_id"]), key_id)):
+                return None
+            return latest
+
         cursor = int(after)
         if last_event_id is not None and last_event_id.strip():
             try:
@@ -508,7 +527,9 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                 last_id = int(page.get("last_event_id") or 0)
                 if first_id is not None and cursor < int(first_id) - 1:
                     snapshot = await journal.snapshot(request_id, key_id)
-                    latest_row = telemetry.get(request_id) or row
+                    latest_row = await latest_owned_row()
+                    if latest_row is None:
+                        return
                     status_value = str(snapshot.get("terminal_status") or "")
                     if status_value == "completed":
                         payload = {
@@ -551,7 +572,9 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                     cursor = int(first_id) - 1
 
                 events = page.get("events") if isinstance(page.get("events"), list) else []
-                latest_row = telemetry.get(request_id) or row
+                latest_row = await latest_owned_row()
+                if latest_row is None:
+                    return
                 latest_status = str(latest_row.get("status") or "").lower()
                 recovering_after_restart = latest_status == "recovering"
                 replay_running = latest_status in {"queued", "running"}
@@ -637,7 +660,9 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                             payload = {}
                     elif event_type in {"delivery.error", "delivery.stalled", "delivery.cancelled"}:
                         snapshot = await journal.snapshot(request_id, key_id)
-                        latest_row = telemetry.get(request_id) or row
+                        latest_row = await latest_owned_row()
+                        if latest_row is None:
+                            return
                         payload = {
                             **payload,
                             **_terminal_failure_fields(latest_row, snapshot),
@@ -656,7 +681,9 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                     }:
                         return
 
-                latest = telemetry.get(request_id) or row
+                latest = await latest_owned_row()
+                if latest is None:
+                    return
                 latest_status = str(latest.get("status") or "unknown").lower()
                 if latest_status in _TERMINAL:
                     snapshot = await journal.snapshot(request_id, key_id)
@@ -707,7 +734,14 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                 state = broker.requests.get(request_id)
                 if latest_status == "running" and state is None:
                     snapshot = await journal.snapshot(request_id, key_id)
+                    latest = await latest_owned_row()
+                    if latest is None:
+                        return
+                    if (str(latest.get("status") or "").lower() != "running"
+                            or broker.requests.get(request_id) is not None):
+                        continue
                     partial_text = _best_partial_text(
+                        latest.get("response_text_provisional"),
                         snapshot.get("delivered_text"),
                         snapshot.get("worker_partial_text"),
                     )
@@ -727,15 +761,15 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                             request_id, key_id, "stalled",
                             "The active Web Chat Broker lease is unavailable",
                         )
-                        await telemetry.upsert({
+                        saved = await telemetry.upsert({
                             **latest,
                             "status": "stalled",
                             "response_text": partial_text,
                             "response_text_available": False,
                             "error": "The active Web Chat Broker lease is unavailable; no generation was redispatched",
                             "diagnostics": diagnostics,
-                        })
-                        persisted = True
+                        }, reconcile_running=True)
+                        persisted = bool(saved and saved.get("status") == "stalled")
                     except Exception:
                         logger.exception(
                             "Unable to durably persist stalled Web Chat recovery request_id=%s",
