@@ -60,6 +60,45 @@ def test_routed_dispatch_failure_delegates_lifecycle_to_v30_router_authority():
 
 
 
+def test_request_v6_cancellation_fence_and_ack_have_single_dispatch_authority():
+    entry = read("chrome_extension/background_entry.js")
+    dispatch = read("chrome_extension/conversation_dispatch.js")
+    model = read("chrome_extension/model_routing_v2.js")
+    background = read("chrome_extension/background.js")
+    content = read("chrome_extension/content_request_v6.js")
+
+    # The actually loaded model wrapper can send a chat request directly;
+    # protecting only the legacy background handler is not sufficient.
+    assert entry.index('"model_routing_v2.js"') < entry.index('"conversation_dispatch.js"')
+    handler = dispatch[dispatch.index("handleServerMessage = async function handleConversationAwareServerMessage"):]
+    assert handler.index("waitingChat.cancelRequested = true") < handler.index("return enqueueDispatch(async () =>")
+    assert "pendingChat?.cancelRequested && !pendingChat.contentSendAttempted" in handler
+    assert "pendingChat.contentSendAttempted = true" in handler
+    assert "publishRoutedDispatchFailure(message,cancelled,true)" in handler
+    assert 'cancelledBeforeContent ? "chat.cancelled" : terminalTypeFor(message)' in dispatch
+
+    for source in (model, background):
+        guard = source.index("message.__chat2api_before_content_send();")
+        physical = source.index('type: "chat2api.request"', guard)
+        ack = source.index("worker_content_dispatch_ack_v1", physical)
+        acceptance = source[physical:ack]
+        assert 'response.controller === "request-v6"' in acceptance
+        assert "!response.reroute_pending" in acceptance
+        assert "response.request_id === message.request_id" in acceptance
+        assert "background-tabs-sendMessage-request-v6" in source[ack:ack+300]
+
+    cancel = background[background.index('if (message.type === "chat.cancel")'):
+                        background.index("async function pair(")]
+    assert '"matched-active-request"' in cancel
+    assert '"not-active"' in cancel
+    assert '"delivery-failed"' in cancel
+    assert 'type: "chat.cancelled"' not in cancel
+    assert 'type:"chat.cancelled"' not in cancel
+    listener = content[content.index('if (message.type === "chat2api.cancel")'):]
+    assert "state.active.requestId === message.requestId" in listener
+    assert "matched_request: matched" in listener
+
+
 def test_request_v6_submit_and_visibility_recovery_are_request_scoped():
     request = read("chrome_extension/content_request_v6.js")
     dispatch = read("chrome_extension/conversation_dispatch.js")
