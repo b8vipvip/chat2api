@@ -2,10 +2,10 @@
 
 ## v0.22.413
 
-- #1210 Web Chat 恢复 HTTP/SSE 和中断归档遵循 256,000 字符正文预算；保留已验证兼容的 provisional 前缀、明确 stalled/unverified，不冒充 completed。
+- #1210 Web Chat 恢复 HTTP/SSE 和中断归档遵循 256,000 字符正文预算；服务重启及宽限期保留、延长同一兼容的 provisional 前缀，重新核对续期截止时间，明确 stalled/unverified，不冒充 completed。
 - #1220 公开健康检查/根端点与运行时版本契约保持一致；运行时 SHA 仅来自独立小型普通文件、拒绝符号/硬链接和竞争替换，不能验证则返回空。
 - #1193 删除子 Worker 前后分别要求目标 Slot 的 systemd/进程/Profile/CDP 正向证明，身份或状态不明时拒绝删除/释放；Linux Worker Agent 升至 0.3.17，需按设备升级流程安全更新。
-- #1241 更新器容器发现和回滚身份预检 fail-closed；拒绝构建过程中身份改变，旧容器/镜像保留，严格失败检查。
+- #1241 更新器容器发现和回滚身份预检 fail-closed；拒绝构建过程中身份改变。API 旧镜像额外要求精确有效运行 SHA 及证据来源与旧容器一致；若热更新导致缓存旧镜像不同，则使用运行中容器的离线 rootfs 重建并核实原有 stamp，再固定回滚标签。无法证明即禁止生产切换。
 - #974 gVisor 验收探针有限超时、先核验所有摘要、仅清理本次探针容器；生产服务器现无 runsc，真实隔离验收仍待专用主机。
 - Server runtime、Chrome Bridge、Worker Bundle / manifest 统一为 0.22.413；Python package 0.7.4 与 Realtime Voice 协议不变。
 - 真实生产部署、Web Chat 登录态长正文、Worker 删除/回收、升级回滚和 gVisor 单独验收；CI 不替代实机。
