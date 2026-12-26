@@ -92,7 +92,7 @@ def test_desktop_rootfs_fresh_and_readonly_options_precede_image(monkeypatch):
     assert "/home/dot/workspace:rw,nosuid,nodev,noexec,size=128m,mode=700,uid=65532,gid=65532" in options
 
 
-def test_desktop_start_uses_verified_immutable_restored_image_and_final_argv(monkeypatch):
+def test_desktop_start_uses_verified_immutable_restored_image_and_final_argv(monkeypatch, tmp_path):
     _enable_rootfs(monkeypatch)
     monkeypatch.setattr(runner, "reap_sessions", lambda: None)
     monkeypatch.setattr(runner, "DESKTOP_SESSIONS", {})
@@ -100,7 +100,8 @@ def test_desktop_start_uses_verified_immutable_restored_image_and_final_argv(mon
     monkeypatch.setattr(runner, "desktop_task_retired", lambda *_: False)
     monkeypatch.setattr(runner, "configured_image", lambda *_: BASE)
     monkeypatch.setattr(runner, "recover_orphaned_desktop_container", lambda *_: False)
-    monkeypatch.setattr(runner, "desktop_rootfs_config", lambda: ("/tmp", b"k" * 32))
+    tmp_path.chmod(0o700)
+    monkeypatch.setattr(runner, "desktop_rootfs_config", lambda: (tmp_path, b"k" * 32))
     monkeypatch.setattr(runner, "desktop_checkpoint", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(runner.rootfs_lifecycle, "restore_image", lambda *_: IMAGE_ID)
     inspected = []

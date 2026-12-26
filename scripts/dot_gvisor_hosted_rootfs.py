@@ -324,6 +324,37 @@ def main():
                 print("PASS: both corrupt generations refused, no Docker image loaded", flush=True)
             else:
                 raise AssertionError("Corrupt generations were accepted")
+            # A real retired task must not recreate its task image or encrypted
+            # generations. Retain one isolated, exact-labeled synthetic
+            # container to exercise the real late-commit admission.
+            late_name,_=run(image,"import time; time.sleep(900)",detach=True)
+            key_file=directory/"hosted-retirement-key"
+            key_file.write_bytes(key)
+            key_file.chmod(0o600)
+            os.environ["DOT_DESKTOP_STATE_DIR"]=str(directory)
+            os.environ["DOT_DESKTOP_STATE_KEY_FILE"]=str(key_file)
+            retired=runner.desktop_command(owner,task,"delete_task_state",{},manual=True)
+            assert retired["ok"] is True and runner.desktop_task_retired(owner,task)
+            assert not current.exists() and not previous.exists()
+            assert lifecycle._inspect_image_for_cleanup(tag) is None
+            try:
+                runner.save_verified_desktop_rootfs(late_name,directory,key,owner,task,image)
+            except runner.SessionMissing:
+                pass
+            else:
+                raise AssertionError("Retired task accepted actual late rootfs commit")
+            assert not current.exists() and not previous.exists()
+            assert lifecycle._inspect_image_for_cleanup(tag) is None
+            remove_container(late_name)
+            try:
+                runner.desktop_rootfs_restore_image(owner,task,image)
+            except runner.SessionMissing:
+                pass
+            else:
+                raise AssertionError("Retired task accepted actual late rootfs load")
+            assert not current.exists() and not previous.exists()
+            assert lifecycle._inspect_image_for_cleanup(tag) is None
+            print("PASS: actual task retirement cleared both generations; late commit/load refused without recreating snapshot or Docker tag",flush=True)
         finally:
             for name in names:
                 remove_container(name)
