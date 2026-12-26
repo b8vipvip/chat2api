@@ -14,6 +14,9 @@
     timer: null,
     refreshPromise: null,
     refreshController: null,
+    refreshEpoch: 0,
+    truthFresh: false,
+    refreshFailed: false,
   };
   globalThis[KEY] = state;
 
@@ -55,8 +58,16 @@
 
   function stopPolling() {
     if (state.timer !== null) { clearTimeout(state.timer); state.timer = null; }
-    if (state.refreshController) {
-      try { state.refreshController.abort(); } catch (_) {}
+    // Invalidate callbacks before abort: a queued response/body completion
+    // must not repaint the next visit to this view or block its fresh query.
+    state.refreshEpoch++;
+    const previous = state.refreshController;
+    state.refreshController = null;
+    state.refreshPromise = null;
+    if (previous) { try { previous.abort(); } catch (_) {} }
+    if (state.truthFresh) {
+      state.truthFresh = false;
+      if (isActive()) render();
     }
   }
 
@@ -67,8 +78,9 @@
     state.timer = setTimeout(async () => {
       state.timer = null;
       if (!isActive() || document.hidden) return;
+      const epoch = state.refreshEpoch;
       await refresh(false);
-      if (isActive() && !document.hidden) schedulePoll(POLL_MS);
+      if (epoch === state.refreshEpoch && isActive() && !document.hidden) schedulePoll(POLL_MS);
     }, Math.max(250, Number(delay || POLL_MS)));
   }
 
@@ -127,7 +139,8 @@
     const title = document.getElementById("pageTitle");
     if (title) title.textContent = "窗口管理";
     if (location.hash !== "#window-manager") location.hash = "window-manager";
-    refresh(true).finally(() => schedulePoll(POLL_MS));
+    const epoch = state.refreshEpoch;
+    refresh(true).finally(() => { if (epoch === state.refreshEpoch) schedulePoll(POLL_MS); });
   }
 
   function windowIdentity(clientId, windowNo) {
@@ -142,7 +155,7 @@
     const hasShot = String(row.screenshot_data_url || "").startsWith("data:image/");
     const device = String(row.device_name || row.device_code_id || clientId || "-");
     const req = String(row.request_id || "-");
-    const canCapture = !closed && row.worker_online !== false && row.live_verified !== false && clientId && Number.isInteger(windowId);
+    const canCapture = state.truthFresh && !closed && row.worker_online !== false && row.live_verified !== false && clientId && Number.isInteger(windowId);
     const leased = row.status === "leased" || row.status === "in_use";
     const title = [
       `window_id=${windowId}`,
@@ -176,6 +189,13 @@
   function renderTruthStatus() {
     const box = document.getElementById("wmTruthStatus");
     if (!box) return;
+    if (!state.truthFresh) {
+      box.className = "warnText";
+      box.textContent = state.refreshFailed
+        ? "窗口刷新失败：当前状态未核验，保留的窗口信息仅为上次快照。"
+        : "正在等待当前窗口状态核验，保留的窗口信息仅为上次快照。";
+      return;
+    }
     const truth = state.truth && typeof state.truth === "object" ? state.truth : {};
     const online = Math.max(0, Number(truth.online_workers || 0));
     const verified = Math.max(0, Number(truth.verified_workers || 0));
@@ -232,20 +252,35 @@
   }
 
   async function refresh(force = false) {
-    if (!isActive()) return null;
+    if (!isActive() || document.hidden) return null;
     if (state.refreshPromise) return state.refreshPromise;
+    const epoch = state.refreshEpoch;
     const controller = new AbortController();
+    const isCurrent = () => state.refreshEpoch === epoch && isActive() && !document.hidden;
+    const markFailure = () => {
+      if (!isCurrent()) return;
+      // Keep the previous read-only snapshot, but do not present its proof
+      // or capture controls as live after a failed refresh.
+      const wasFresh = state.truthFresh;
+      state.truthFresh = false;
+      state.refreshFailed = true;
+      if (wasFresh) render();
+      else renderTruthStatus();
+    };
+    if (!state.truthFresh) renderTruthStatus();
     const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     state.refreshController = controller;
     const task = (async () => {
       try {
         const response = await fetch("/api/admin/window-manager", {credentials:"same-origin", cache:"no-store", signal:controller.signal});
         if (!response.ok) {
+          markFailure();
           if (force) console.warn("window manager refresh failed", response.status);
           return null;
         }
         const payload = await response.json();
-        if (!isActive()) return payload;
+        if (!isCurrent()) return null;
+        if (controller.signal.aborted) { markFailure(); return null; }
         const active = Array.isArray(payload.active) ? payload.active : [];
         const closed = Array.isArray(payload.closed) ? payload.closed : [];
         const workers = Array.isArray(payload.workers) ? payload.workers : [];
@@ -262,12 +297,16 @@
         state.workers = workers;
         state.truth = truth;
         state.truth_revision = truthRevision;
-        if (force || signature !== state.signature) {
+        const wasFresh = state.truthFresh;
+        state.truthFresh = true;
+        state.refreshFailed = false;
+        if (force || !wasFresh || signature !== state.signature) {
           state.signature = signature;
           render();
         } else renderTruthStatus();
         return payload;
       } catch (error) {
+        markFailure();
         if (error?.name !== "AbortError" && force) console.warn("window manager refresh failed", error);
         return null;
       } finally {
@@ -280,7 +319,9 @@
   }
 
   async function capture(row, button) {
-    if (!row?.client_id || !Number.isInteger(Number(row.window_id))) return;
+    if (!state.truthFresh || !row?.client_id || !Number.isInteger(Number(row.window_id))) return;
+    const epoch = state.refreshEpoch;
+    const isCurrent = () => epoch === state.refreshEpoch && isActive() && !document.hidden;
     const original = button?.textContent || "截图";
     if (button) { button.disabled = true; button.textContent = "截图中…"; }
     try {
@@ -290,19 +331,22 @@
         try { detail = (await response.json()).detail || detail; } catch (_) {}
         throw new Error(detail);
       }
+      if (!isCurrent()) return;
       const before = Number(row.screenshot_at_ms || 0);
       for (let attempt = 0; attempt < 10; attempt += 1) {
         await new Promise(resolve => setTimeout(resolve, 350));
-        if (!isActive()) break;
+        if (!isCurrent()) break;
         await refresh(true);
+        if (!isCurrent()) break;
+        if (!state.truthFresh) continue;
         const updated = state.active.find(item => item.client_id === row.client_id && Number(item.window_id) === Number(row.window_id));
         if (Number(updated?.screenshot_at_ms || 0) > before) { viewScreenshot(updated); break; }
       }
     } catch (error) {
-      alert(`截图失败：${String(error?.message || error)}`);
+      if (isCurrent()) alert(`截图失败：${String(error?.message || error)}`);
     } finally {
       if (button) { button.disabled = false; button.textContent = original; }
-      if (isActive()) schedulePoll(POLL_MS);
+      if (isCurrent()) schedulePoll(POLL_MS);
     }
   }
 

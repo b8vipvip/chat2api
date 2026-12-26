@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,3 +52,13 @@ def test_window_manager_distinguishes_physical_windows_from_generation_limit() -
     assert "scheduler_generation_limit_units" in source
     assert "生成并发 ${used}/${generationLimit}" in source
     assert "物理窗口 ${windowCount}" in source
+
+
+def test_window_manager_refresh_ownership_and_visible_stale_state() -> None:
+    result = subprocess.run(
+        ["node", "tests/window_manager_refresh_ownership.mjs"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
