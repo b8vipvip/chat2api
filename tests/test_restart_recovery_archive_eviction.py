@@ -40,9 +40,10 @@ def test_durable_expiry_batches_and_preserves_new_deadline(tmp_path):
                 assert request_id != "0"
                 assert status == "stalled"
 
-        assert await store.expire_recovering_after_restart(Journal(), now=2) == 63
-        assert await store.expire_recovering_after_restart(now=2) == 2
-        assert await store.expire_recovering_after_restart(now=2) == 0
+        assert await store.expire_recovering_after_restart(Journal(), now=2, protected_request_ids={"1"}) == 62
+        assert await store.expire_recovering_after_restart(now=2, protected_request_ids={"1"}) == 2
+        assert await store.expire_recovering_after_restart(now=2, protected_request_ids={"1"}) == 0
+        assert await store.expire_recovering_after_restart(now=2) == 1
         current = store.get_archived("0")
         assert current["status"] == "recovering"
         assert current["diagnostics"]["web_chat_recovery_deadline_at"] == 50
@@ -210,3 +211,50 @@ with TestClient(app, base_url="https://testserver", headers={"Origin": "https://
                             env=env, capture_output=True, text=True, timeout=100)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "evicted authenticated Worker replay completed" in result.stdout
+
+
+def test_due_recovery_query_uses_both_deadline_bounds(tmp_path):
+    from app.request_archive_index import _DUE_RECOVERY_PAGE_SQL
+
+    index = TelemetryStore(tmp_path).archive_index
+    conn = index._connect()
+    try:
+        with conn:
+            # Use the actual index schema, but synthetic offsets: the query
+            # plan test measures index visits, not reading JSONL payloads.
+            future = [(str(i), i, "recovering", 10000 + i) for i in range(10000)]
+            conn.executemany("INSERT INTO archive_recovery VALUES(?,?,?,?)", future)
+            conn.executemany("INSERT INTO archive_versions VALUES(?,?,?,?)",
+                             [(i, str(i), 1, "{}") for i in range(10000)])
+        args = (2, float("-inf"), -1, 64)
+        plan = [row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + _DUE_RECOVERY_PAGE_SQL, args)]
+        assert any("archive_recovery_status_deadline_pos" in item and "deadline" in item
+                   for item in plan), plan
+        assert not any("SCAN " in item or "TEMP B-TREE" in item for item in plan), plan
+
+        operations = 0
+        def progress():
+            nonlocal operations
+            operations += 1
+            return 0
+        conn.set_progress_handler(progress, 1)
+        assert list(conn.execute(_DUE_RECOVERY_PAGE_SQL, args)) == []
+        assert operations < 1000, operations
+        conn.set_progress_handler(None, 0)
+        with conn:
+            for offset in range(10000, 10066):
+                conn.execute("INSERT INTO archive_recovery VALUES(?,?,?,?)",
+                             (str(offset), offset, "recovering", 1 if offset % 2 else 2))
+                conn.execute("INSERT INTO archive_versions VALUES(?,?,?,?)",
+                             (offset, str(offset), 1, "{}"))
+        operations = 0
+        conn.set_progress_handler(progress, 1)
+        first = list(conn.execute(_DUE_RECOVERY_PAGE_SQL, args))
+        assert len(first) == 64
+        assert operations < 4000, operations
+        cursor = first[-1][:2]
+        second = list(conn.execute(_DUE_RECOVERY_PAGE_SQL, (2, *cursor, 64)))
+        assert len(second) == 2
+        assert len({row[1] for row in first + second}) == 66
+    finally:
+        conn.close()

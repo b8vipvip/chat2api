@@ -166,7 +166,7 @@ class TelemetryStore:
         self.items: deque[dict[str, Any]] = deque(maxlen=max_items)
         self.archive_index = RequestArchiveIndex(self.path, self._open_history_file, _archive_filter_summary)
         self.lock = asyncio.Lock()
-        self._restart_expiry_after = -1
+        self._restart_expiry_after = None
         self._recovery_warning_next_mono = 0.0
         self._recovery_warning_suppressed = 0
         self.usage_accounting = None  # Installed by create_app; one owner of quota deduction.
@@ -406,9 +406,9 @@ class TelemetryStore:
         current = float(now if now is not None else time.time())
         expired = 0
         batch = await asyncio.to_thread(
-            self.archive_index.recovery_page, "recovering", self._restart_expiry_after, now=current,
+            self.archive_index.due_recovery_page, current, self._restart_expiry_after,
         )
-        self._restart_expiry_after = batch[-1][0] if len(batch) == 64 else -1
+        self._restart_expiry_after = batch[-1][0] if len(batch) == 64 else None
         for _, row in batch:
             request_id = str(row.get("request_id") or "")
             diagnostics = row.get("diagnostics")

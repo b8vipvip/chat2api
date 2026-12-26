@@ -17,6 +17,12 @@ from pathlib import Path
 from .private_storage import secure_private_sqlite_files
 
 MAX_LINE_BYTES = 32 * 1024 * 1024
+_DUE_RECOVERY_PAGE_SQL = (
+    "SELECT r.deadline,r.pos,v.length FROM archive_recovery r "
+    "JOIN archive_versions v ON v.pos=r.pos "
+    "WHERE r.status='recovering' AND r.deadline<=? "
+    "AND (r.deadline,r.pos)>(?,?) ORDER BY r.deadline,r.pos LIMIT ?"
+)
 
 
 class ArchiveSnapshotExpired(ValueError):
@@ -57,6 +63,8 @@ class RequestArchiveIndex:
                     status TEXT NOT NULL, deadline REAL);
                 CREATE INDEX IF NOT EXISTS archive_recovery_status_pos
                     ON archive_recovery(status, pos);
+                CREATE INDEX IF NOT EXISTS archive_recovery_status_deadline_pos
+                    ON archive_recovery(status, deadline, pos);
                 CREATE TABLE IF NOT EXISTS archive_recovery_initialized (
                     id INTEGER PRIMARY KEY CHECK(id=1));
             """)
@@ -213,16 +221,26 @@ class RequestArchiveIndex:
                     found[key[3:]] = self._read(log, pos, length)
         return found
 
-    def recovery_page(self, status, after=-1, *, now=None, limit=64):
+    def recovery_page(self, status, after=-1, *, limit=64):
         with self._snapshot() as (conn, log, _, __):
             if conn is None:
                 return []
             return [(pos, self._read(log, pos, length)) for pos, length in conn.execute(
                 "SELECT r.pos,v.length FROM archive_recovery r "
                 "JOIN archive_versions v ON v.pos=r.pos WHERE r.status=? AND r.pos>? "
-                "AND (? IS NULL OR r.deadline<=?) ORDER BY r.pos LIMIT ?",
-                (status, after, now, now, limit),
+                "ORDER BY r.pos LIMIT ?", (status, after, limit),
             )]
+
+    def due_recovery_page(self, now, after=None, *, limit=64):
+        # Deadlines are ordered first, so even a large backlog of future
+        # recoveries costs no row visits until it becomes eligible.
+        deadline, pos = after if after is not None else (float("-inf"), -1)
+        with self._snapshot() as (conn, log, _, __):
+            if conn is None:
+                return []
+            return [((due, pos), self._read(log, pos, length))
+                    for due, pos, length in conn.execute(
+                        _DUE_RECOVERY_PAGE_SQL, (now, deadline, pos, limit))]
 
     def summaries(self):
         with self._snapshot() as (conn, _, __, ___):
