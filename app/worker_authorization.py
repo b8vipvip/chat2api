@@ -381,7 +381,8 @@ class WorkerAuthorizations:
                 # (or revoked for this same device/slot) and has no live Bridge.
                 if result.get("ok") is not True and result.get("error") == "worker_slot_already_owned":
                     previous_id = str(result.get("worker_id") or "")
-                    if (result.get("worker_slot") == slot and previous_id != child_id
+                    if (type(result.get("worker_slot")) is int and result["worker_slot"] == slot
+                            and previous_id != child_id
                             and self.orphan_slot_owner_is_reclaimable(previous_id, device_id, controller_id, slot)):
                         _merge_worker_metadata(self.store, child_id, {
                             "provision_stage": "reconciling_orphan_slot",

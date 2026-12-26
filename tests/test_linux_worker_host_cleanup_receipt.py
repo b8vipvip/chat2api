@@ -189,9 +189,22 @@ class CleanupReceiptTests(unittest.TestCase):
                     self.assertEqual(f.revoked, [])
                 self.assertEqual(f.calls[-1]["expected_previous_worker_id"], "wrk_old")
 
+    def test_malformed_orphan_conflict_does_not_dispatch_destructive_retry(self):
+        for slot in (2.0, "2", True, 3):
+            with self.subTest(slot=slot):
+                f = self.fixture()
+                f.receipts.append({"ok": False, "error": "worker_slot_owned_by_another_identity",
+                                   "worker_id": "wrk_old", "worker_slot": slot})
+                with self.assertRaises(HTTPException) as exc:
+                    asyncio.run(f.remove(CHILD, durable=False))
+                self.assertEqual(exc.exception.status_code, 409)
+                self.assertEqual(len(f.calls), 1)
+                self.assertEqual(f.revoked, [])
+                self.assertIn(PAIR, f.codes.items)
+
     def test_orphan_provision_cannot_retry_until_host_absence_proof(self):
-        for valid in (False, True):
-            with self.subTest(valid=valid):
+        for valid, reported_slot in ((False, 2), (True, 2), (False, 2.0), (False, "2"), (False, True)):
+            with self.subTest(valid=valid, reported_slot=reported_slot):
                 f = self.fixture()
                 child = f.store.data["workers"][CHILD]
                 child["metadata"].update(provision_state="provisioning", device_name="fixture")
@@ -208,7 +221,7 @@ class CleanupReceiptTests(unittest.TestCase):
                 if not valid:
                     orphan.pop("host_cleanup_verified")
                 responses = [{"ok": False, "error": "worker_slot_already_owned",
-                              "worker_id": "wrk_old", "worker_slot": 2}, orphan,
+                              "worker_id": "wrk_old", "worker_slot": reported_slot}, orphan,
                              {"ok": True, "worker_id": CHILD, "worker_slot": 2}]
                 async def send(controller, command, args, **kwargs):
                     calls.append(command)
@@ -219,7 +232,9 @@ class CleanupReceiptTests(unittest.TestCase):
                     self.assertEqual(calls, ["provision_worker", "remove_worker_slot", "provision_worker"])
                     self.assertEqual(child["metadata"]["provision_state"], "provisioned")
                 else:
-                    self.assertEqual(calls, ["provision_worker", "remove_worker_slot"])
+                    self.assertEqual(calls, ["provision_worker", "remove_worker_slot"]
+                                     if type(reported_slot) is int and reported_slot == 2
+                                     else ["provision_worker"])
                     self.assertEqual(child["metadata"]["provision_state"], "provisioning_unknown")
                     self.assertIn(PAIR, f.codes.items)
 

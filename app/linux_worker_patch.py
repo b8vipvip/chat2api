@@ -397,7 +397,8 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                         acknowledged_previous_id = ""
                         if result.get("ok") is not True and result.get("error") == "worker_slot_owned_by_another_identity":
                             previous_id = str(result.get("worker_id") or "")
-                            if (not retrying and result.get("worker_slot") == slot and previous_id != worker_id
+                            if (not retrying and type(result.get("worker_slot")) is int
+                                    and result["worker_slot"] == slot and previous_id != worker_id
                                     and authorizations.orphan_slot_owner_is_reclaimable(
                                         previous_id, device_id, controller_id, slot)):
                                 try:
