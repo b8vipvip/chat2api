@@ -131,6 +131,9 @@ def test_opt_in_engine_failure_never_retries_cli_or_inspects_partial_pull(monkey
     monkeypatch.setenv("CHAT2API_UPDATE_ENGINE_PROGRESS", "1")
     clear_context(monkeypatch)
     calls = []
+    data = manifest()
+    renderer = data["images"]["video-renderer"]["reference"]
+    renderer_digest = data["images"]["video-renderer"]["digest"]
     def run(args, **kw):
         calls.append(args)
         if args[1:3] == ["image", "inspect"]:
@@ -143,12 +146,16 @@ def test_opt_in_engine_failure_never_retries_cli_or_inspects_partial_pull(monkey
 
     def pull(args, **kw):
         calls.append(args)
-        assert args[0] == "curl" and kw == {"engine_digest": DIGEST}
+        assert args[0] == "curl" and kw == {"engine_digest": renderer_digest}
+        assert parse_qs(urlsplit(args[-1]).query)["fromImage"] == [renderer]
         raise subprocess.TimeoutExpired(args, 240)
 
     with pytest.raises(subprocess.TimeoutExpired):
-        images.pull_verified_images(manifest(), SHA, "v1.0.0", run=run, pull=pull)
-    assert sum(args[:3] == ["docker", "image", "inspect"] for args in calls) == 1
+        images.pull_verified_images(data, SHA, "v1.0.0", run=run, pull=pull)
+    assert [args for args in calls if args[:3] == ["docker", "image", "inspect"]] == [
+        ["docker", "image", "inspect", renderer],
+    ]
+    assert sum(args[0] == "curl" for args in calls) == 1
     assert not any(args[:2] == ["docker", "pull"] for args in calls)
 
 
