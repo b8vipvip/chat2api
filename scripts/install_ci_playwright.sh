@@ -4,11 +4,19 @@
 set -euo pipefail
 
 retry_install() {
-    local duration="$1" status=1 attempt
-    shift
+    local duration="$1" elevation="$2" status=1 attempt
+    shift 2
+    local timeout_path
+    timeout_path="$(command -v timeout)"
+    local -a prefix=()
+    if [[ "$elevation" == "root" && "$EUID" != "0" ]]; then
+        # Elevate the timeout itself: timing out an unprivileged wrapper does
+        # not reliably signal the privileged apt descendants spawned by sudo.
+        prefix=(sudo -n --)
+    fi
     for attempt in 1 2; do
         echo "Playwright setup attempt ${attempt}/2 (limit ${duration}): $*"
-        if timeout --kill-after=15s "$duration" "$@"; then
+        if "${prefix[@]}" "$timeout_path" --kill-after=15s "$duration" "$@"; then
             return 0
         else
             status=$?
@@ -23,10 +31,14 @@ retry_install() {
 
 case "${1:-}" in
     deps)
-        retry_install 3m python -m playwright install-deps chromium firefox webkit
+        # The 30s lock wait is inside the unchanged 3m attempt, not additive.
+        # Root timeout controls the same process group as the root apt work.
+        script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+        python_path="$(command -v python)"
+        retry_install 3m root "$python_path" -I "$script_dir/ci_playwright_deps_guard.py"
         ;;
     browsers)
-        retry_install 4m python -m playwright install chromium firefox webkit
+        retry_install 4m user python -m playwright install chromium firefox webkit
         ;;
     *)
         echo "Usage: $0 deps|browsers" >&2
