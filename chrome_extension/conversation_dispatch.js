@@ -6,6 +6,7 @@
   const baseResolveTargetTab = resolveTargetTab;
   const state = {
     currentTab: null, chain: Promise.resolve(), requestTabs: new Map(),
+    pendingChatDispatches: new Map(),
     nativeRequestTabs: new Map(), nativeRequestTabsHydrated: false,
     visibilityFocusLeases: new Map(), visibilityFocusLeasesHydrated: false,
   };
@@ -409,7 +410,7 @@
     return "chat.error";
   }
 
-  async function publishRoutedDispatchFailure(message, error) {
+  async function publishRoutedDispatchFailure(message, error, cancelledBeforeContent = false) {
     const requestId = String(message?.request_id || "");
     if (!requestId) throw error;
     const text = String(error?.message || error || "Worker route dispatch failed");
@@ -426,9 +427,9 @@
     await restoreVisibilityFocusLease(requestId);
 
     const event = {
-      type: terminalTypeFor(message),
+      type: cancelledBeforeContent ? "chat.cancelled" : terminalTypeFor(message),
       request_id: requestId,
-      error: text,
+      ...(cancelledBeforeContent ? {reason:text} : {error:text}),
       diagnostics: {
         ...(error?.routingDiagnostics || {}),
         routed_dispatch_terminal_v58: true,
@@ -701,6 +702,37 @@
     const isTargetedControl = ["chat.cancel", "image.cancel", "voice.cancel"].includes(message?.type);
     if (!isRoutedRequest && !isTargetedControl) return baseHandleServerMessage(message);
 
+    // The server can accept cancellation while this Worker is still resolving
+    // a route or preparing its content bridge. Register the intent immediately,
+    // before waiting on the serial dispatch chain. It is terminal only when
+    // this exact dispatch can prove no content send has been attempted.
+    const requestId = String(message?.request_id || "");
+    const waitingChat = message?.type === "chat.cancel" && requestId
+      ? state.pendingChatDispatches.get(requestId) : null;
+    if (waitingChat && !waitingChat.contentSendAttempted) {
+      waitingChat.cancelRequested = true;
+      return;
+    }
+    const pendingChat = isRoutedRequest && message?.type === "chat.request" && requestId
+      ? {cancelRequested:false,contentSendAttempted:false} : null;
+    if (pendingChat) state.pendingChatDispatches.set(requestId,pendingChat);
+    const checkCancelledBeforeContent = () => {
+      if (pendingChat?.cancelRequested && !pendingChat.contentSendAttempted) {
+        const error = new Error("Chat request cancelled before content dispatch");
+        error.code = "chat_cancelled_before_content_dispatch";
+        error.stage = "pre-content-dispatch";
+        throw error;
+      }
+    };
+    if (pendingChat) {
+      // This function is local-only (not part of the server JSON). The base
+      // transport calls it synchronously immediately before tabs.sendMessage.
+      message.__chat2api_before_content_send = () => {
+        checkCancelledBeforeContent();
+        pendingChat.contentSendAttempted = true;
+      };
+    }
+
     // This chain serializes only brief route allocation/page hand-off operations.
     // Same-logical-API request admission is exclusively server scheduler v58.
     const dispatchEnqueuedAt = isRoutedRequest ? monotonicNow() : null;
@@ -709,10 +741,23 @@
         message.__chat2api_worker_dispatch_queue_wait_ms = elapsedMs(dispatchEnqueuedAt);
       }
       try {
+        checkCancelledBeforeContent();
         return isRoutedRequest ? await routedDispatch(message) : await dispatchKnownRequest(message);
       } catch (error) {
-        if (isRoutedRequest) return publishRoutedDispatchFailure(message, error);
+        if (isRoutedRequest) {
+          // If route/preflight itself failed after the owner cancelled, no
+          // browser command was sent; the same pre-dispatch terminal is safe.
+          if (pendingChat?.cancelRequested && !pendingChat.contentSendAttempted) {
+            try { checkCancelledBeforeContent(); } catch (cancelled) {
+              return await publishRoutedDispatchFailure(message,cancelled,true);
+            }
+          }
+          return await publishRoutedDispatchFailure(message, error);
+        }
         throw error;
+      } finally {
+        if (pendingChat && state.pendingChatDispatches.get(requestId) === pendingChat)
+          state.pendingChatDispatches.delete(requestId);
       }
     });
   };
