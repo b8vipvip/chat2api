@@ -2151,8 +2151,29 @@
       };
       const all=[...widget.querySelectorAll("*")];
       if (all.length>700) return rejectCoverage("structured-coverage-bounds");
+      // Actual same-request evidence established exactly one direct
+      // widget child as a non-rendering empty DIV with only hidden="".
+      // Account for that single node only after the complete native code
+      // header/widget proof. Never accept arbitrary hidden wrappers, CSS
+      // display:contents, children, text, attributes or hidden ancestry.
+      let inertHiddenDecoration=null;
+      if (codeHeader) {
+        try {
+          const hiddenChildren=[...widget.children].filter(node=>node.getAttribute("hidden")!==null);
+          const hidden=hiddenChildren.length===1 ? hiddenChildren[0] : null;
+          if (hidden?.isConnected && tag(hidden)==="DIV" && hidden.parentElement===widget
+              && scope.contains(hidden) && candidate.contains(hidden)
+              && hidden.getAttribute("hidden")==="" && hidden.getAttributeNames().length===1
+              && hidden.getAttributeNames()[0]==="hidden"
+              && hidden.childNodes.length===0 && hidden.textContent==="" && widgetVisible(widget)) {
+            const rect=hidden.getBoundingClientRect();
+            if (rect?.width===0 && rect?.height===0 && getComputedStyle(hidden).display==="none")
+              inertHiddenDecoration=hidden;
+          }
+        } catch (_) {}
+      }
       for (const node of all) {
-        if (content.contains(node) || node===announced || headerNodes.has(node)) continue;
+        if (content.contains(node) || node===announced || headerNodes.has(node) || node===inertHiddenDecoration) continue;
         const control=node.closest("button");
         if (control) {
           if (!controlNodes.has(control)) return rejectCoverage("structured-coverage-widget-control-owner");

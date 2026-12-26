@@ -30,6 +30,7 @@ class El {
   get innerText(){return this.childNodes.map(n=>n.textContent).join(" ");}
   get nextElementSibling(){const a=this.parentElement?.children||[];return a[a.indexOf(this)+1]||null;}
   getAttributeNames(){return Object.keys(this.attrs);}
+  getBoundingClientRect(){return this.rect||{width:10,height:10};}
   getAttribute(key){return this.attrs[key]??null;}
   contains(target){for(let n=target;n;n=n.parentElement)if(n===this)return true;return false;}
   matches(selector){
@@ -40,6 +41,7 @@ class El {
       if(s.startsWith("."))return this.className.split(/\s+/).includes(s.slice(1));
       if(s.startsWith("#"))return this.getAttribute("id")===s.slice(1);
       const attrs=[...s.matchAll(/\[([\w-]+)(?:([*^$~|]?=)['"]?([^'"\]]+)['"]?)?\]/g)];
+      if(s==="*")return true;
       if(!tag&&!attrs.length)return false;
       return attrs.every(([,key,op,value])=>{
         const actual=this.getAttribute(key);
@@ -56,8 +58,43 @@ class El {
   querySelector(s){return this.querySelectorAll(s)[0]||null;}
 }
 
+function exactModernWidgetWithHiddenDecoration(){
+  const body="print(7)",lang="python";
+  const line=new El("div",{class:"cm-line"},[new El("span",{},["print"]),new El("span",{},["(7)"])]);
+  const content=new El("div",{class:"cm-content",contenteditable:"true","aria-label":"Edit code",
+    role:"textbox","aria-multiline":"true","data-language":lang},[line]);
+  const announced=new El("div",{class:"cm-announced","aria-live":"polite"});announced.style.display="none";
+  const scrollport=new El("div",{class:"cm-scroller chatgpt-code-scrollport",tabindex:"-1"},[content]);
+  const editor=new El("div",{class:"cm-editor"},[announced,scrollport]);
+  const editorBody=new El("div",{class:"native-editor-body","data-editor-search-surface":"",dir:"ltr"},[
+    new El("div",{class:"editor-grid","aria-hidden":"false"},[editor])]);
+  const icons={"Enable word wrap":"text-overflow-light-20","Copy code":"square-on-square-light-20",
+    "Run code":"play-light-20","Scroll to bottom":"arrow-down-lg-light-20"};
+  const button=(label,extra={})=>new El("button",{"aria-label":label,...extra},[
+    new El("svg",{"aria-hidden":"true",focusable:"false"},[
+      new El("use",{href:"/cdn/assets/startup-v2/optimized/assets/icons-14c5398605fb2ba6.svg#codex-icon-"+icons[label]})])]);
+  const wrap=button("Enable word wrap",{"aria-pressed":"false"});
+  const copy=button("Copy code"),run=button("Run code",{class:"native-run-control","data-state":"closed",type:"button"});
+  run.append(new Text("Run"));
+  const scroll=button("Scroll to bottom",{"aria-hidden":"true",tabindex:"-1"});
+  const toolbar=new El("div",{"data-code-block-controls":"true",role:"presentation"},[wrap,copy,run]);
+  const headerIcon=new El("svg",{"aria-hidden":"true",class:"X4VkKCza",focusable:"false",
+    height:"20",viewBox:"0 0 20 20",width:"20",xmlns:"http://www.w3.org/2000/svg"},[
+    new El("use",{class:"select-none",fill:"currentColor",
+      href:"/cdn/assets/startup-v2/optimized/assets/icons-14c5398605fb2ba6.svg#codex-icon-code-light-20"})]);
+  const header=new El("div",{"data-markdown-copy":"exclude",contenteditable:"false",
+    class:"flex items-center font-sans text-sm select-none gap-2 KWWActt8 min-h-12 py-1.5 ps-4 pe-1.5 font-medium text-default md:ps-5 sticky z-10 RZfVQhuH"},[
+    headerIcon,new El("div",{class:"min-w-0 truncate flex-1"},["Python"]),
+    new El("div",{class:"ms-auto flex items-center min-w-0 max-w-full"},[toolbar])]);
+  const inner=new El("div",{"data-code-block":"true","data-language":lang,"data-markdown-copy":"code-block"},[header,editorBody]);
+  const outer=new El("div",{"data-chatgpt-copy-code":body,"data-language":lang},[inner,scroll]);
+  const decoration=new El("div",{hidden:""});decoration.rect={width:0,height:0};decoration.style.display="none";
+  const widget=new El("div",{"data-client-defined-widget":"code_block"},[outer,decoration]);
+  return {widget,buttons:[wrap,copy,run,scroll]};
+}
+
 const markdown="# **Check**\n\n| Name | Value |\n| --- | --- |\n| A | 7 |\n\n```python\nprint(7)\n```\n\n> Verified\n\nEND-TEST-17";
-function fixture({tableOnly=false,sharedOwner=false,nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={},scopeStyle={},outside=true,early=false,foreign=false,old=false,network=markdown,terminal=markdown,markAt=140,errorAt=150,extra=false,badgeLabel="Python",unrelatedInline=false}={}){
+function fixture({tableOnly=false,modernWidget=false,sharedOwner=false,nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={},scopeStyle={},outside=true,early=false,foreign=false,old=false,network=markdown,terminal=markdown,markAt=140,errorAt=150,extra=false,badgeLabel="Python",unrelatedInline=false}={}){
   const id="2115ac8a-f0a0-4d81-a392-a8e02bbc9971";
   const user=new El("h4",{"data-conversation-role":"user"},["You said:"]);
   const heading=new El("h4",{"data-conversation-role":"assistant"},["ChatGPT said:"]);
@@ -79,8 +116,9 @@ function fixture({tableOnly=false,sharedOwner=false,nested=false,wrapperExtra=nu
       new El("span",{"data-d-stream-run":"","data-d-text-flow":"run"},[text])
     ]));
   }
-  const dil=new El("div",{"data-dil-message-id":id},tableOnly?[table,tail]:[title, table,
-    new El("div",{},[new El("div",{},[new El("span",{},[badgeLabel]),innerCopy]),code,innerOther,
+  const modern=modernWidget ? exactModernWidgetWithHiddenDecoration() : null;
+  const dil=new El("div",{"data-dil-message-id":id,...(modern?{"data-dil-response":""}:{})},tableOnly?[table,tail]:[title, table,
+    modern ? modern.widget : new El("div",{},[new El("div",{},[new El("span",{},[badgeLabel]),innerCopy]),code,innerOther,
       ...(unrelatedInline?[new El("span",{},["unrelated inline text"])]:[])]),quote,tail]);
   const scope=new El("div",{"data-chatgpt-selection-message-id":id},
     [new El("div",{"data-markdown-text-style":"assistant-message"},[dil])]);
@@ -117,7 +155,7 @@ function fixture({tableOnly=false,sharedOwner=false,nested=false,wrapperExtra=nu
     visible:node=>node?.getAttribute?.("hidden")===null,upstreamStillWorking:()=>false,promptStillPresent:()=>false,
     transientText:()=>false,internalToolPayload:()=>false,
     turnFollows:(a,b)=>flatten().indexOf(a)<flatten().indexOf(b),
-    responseFinishActions:()=>[...(tableOnly?[]:[innerCopy,innerOther]),...(outside||early?[outerCopy]:[])],
+    responseFinishActions:()=>[...(tableOnly?[]:modern?modern.buttons:[innerCopy,innerOther]),...(outside||early?[outerCopy]:[])],
     shortRolelessSourceOverlap:(a,b)=>a.includes(b),
   };
   vm.runInNewContext(identitySource,ctx);
@@ -138,6 +176,25 @@ function fixture({tableOnly=false,sharedOwner=false,nested=false,wrapperExtra=nu
     rolelessHeading:heading,rolelessUserHeading:user,rolelessRoot:main};
   return {ctx,active,current,outerCopy,scope,tail,shared,verify:()=>ctx.verify(active,current,false)};
 }
+
+const exactModern=fixture({modernWidget:true});
+const modernProof=exactModern.verify();
+assert.ok(modernProof?.structured,"exact modern widget with inert hidden decoration still requires full identity/source/action proof");
+assert.equal(modernProof.structured.expected.markdown,markdown);
+assert.equal(modernProof.structured.action,exactModern.outerCopy);
+assert.equal(exactModern.ctx.capture(modernProof.structured,markdown),true);
+assert.equal(exactModern.ctx.capture(modernProof.structured,markdown.replace("print(7)","print(8)")),false);
+for(const opts of [
+ {old:true},{foreign:true},{outside:false},
+ {network:markdown.replace("END-TEST-17","")},
+ {terminal:markdown.replace("print(7)","print(8)")},
+]) assert.equal(fixture({modernWidget:true,...opts}).verify(),null,JSON.stringify(opts));
+const mismatchedModernStream=fixture({modernWidget:true});
+mismatchedModernStream.active.networkUnverifiedStreamId="other";
+assert.equal(mismatchedModernStream.verify(),null);
+const mismatchedModernIdentity=fixture({modernWidget:true});
+mismatchedModernIdentity.active.nativeMessageIdentityBound=false;
+assert.equal(mismatchedModernIdentity.verify(),null);
 
 const good=fixture();
 const proof=good.verify();
