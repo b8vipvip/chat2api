@@ -130,6 +130,21 @@ with TestClient(app) as client:
     assert_no_receipt(idle)
     assert idle.json()["status"] == "idle"
     assert idle.json()["prepared_image_source"] == idle.json()["deployed_image_source"] == ""
+    assert idle.json()["use_engine_progress"] is False
+
+    # The composed authenticated update endpoint may queue a per-request
+    # opt-in, but cannot use it to bypass same-origin mutation controls.
+    denied = client.post("/api/admin/server-update/start", json={"use_engine_progress": True})
+    assert denied.status_code == 403, denied.text
+    assert not (data / update.UPDATE_REQUEST_NAME).exists()
+    queued = client.post("/api/admin/server-update/start",
+                         headers={"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"},
+                         json={"use_engine_progress": True, "use_build_cache": True})
+    assert queued.status_code == 202, queued.text
+    assert queued.json()["use_engine_progress"] is True
+    request = update._read_json(data / update.UPDATE_REQUEST_NAME)
+    assert request["action"] == "update" and request["use_engine_progress"] is True
+    assert client.get("/api/admin/server-update/status").json()["use_engine_progress"] is True
 
 assert calls == [True] * len(cases)
 print("production entry update receipt protection passed")
