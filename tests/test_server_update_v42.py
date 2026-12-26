@@ -491,3 +491,29 @@ def test_terminal_bootstrap_blocks_console_before_status_is_written(tmp_path):
         assert response.status_code == 409
         assert not (tmp_path / update_patch.UPDATE_REQUEST_NAME).exists()
         assert not (tmp_path / update_patch.UPDATE_STATUS_NAME).exists()
+
+
+def test_status_payload_distinguishes_prepared_and_deployed_image_sources(tmp_path):
+    status_path = tmp_path / update_patch.UPDATE_STATUS_NAME
+    status_path.write_text(json.dumps({
+        "status": "succeeded",
+        "prepared_image_source": "local-build-cache",
+        "deployed_image_source": "local-build-cache",
+    }), encoding="utf-8")
+    payload = update_patch._status_payload(app_for(tmp_path))
+    assert payload["prepared_image_source"] == payload["deployed_image_source"] == "local-build-cache"
+    status_path.write_text(json.dumps({
+        "status": "failed",
+        "prepared_image_source": "ghcr-verified",
+        "deployed_image_source": "ghcr-verified",
+    }), encoding="utf-8")
+    payload = update_patch._status_payload(app_for(tmp_path))
+    assert payload["prepared_image_source"] == "ghcr-verified"
+    assert payload["deployed_image_source"] == ""
+    status_path.write_text(json.dumps({
+        "status": "succeeded",
+        "prepared_image_source": {"unexpected": "value"},
+        "deployed_image_source": "arbitrary-untrusted-value",
+    }), encoding="utf-8")
+    payload = update_patch._status_payload(app_for(tmp_path))
+    assert payload["prepared_image_source"] == payload["deployed_image_source"] == ""

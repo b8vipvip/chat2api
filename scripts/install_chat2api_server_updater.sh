@@ -105,12 +105,16 @@ write_json_atomic(marker, {
     "service_unit": "chat2api-admin-update.service",
     "installed_at": now,
 })
-write_json_atomic(deployment, {
-    "commit": sha,
-    "branch": "main",
-    "repository": "b8vipvip/chat2api",
-    "updated_at": now,
-})
+# Reinstalling systemd units is not a deployment. In particular the
+# bootstrap runs this installer after a successful verified update, so never
+# replace an existing deployment receipt with the current checkout SHA.
+if not deployment.exists() and not deployment.is_symlink():
+    write_json_atomic(deployment, {
+        "commit": sha,
+        "branch": "main",
+        "repository": "b8vipvip/chat2api",
+        "updated_at": now,
+    })
 PY
 
 systemctl restart chat2api-admin-update.path

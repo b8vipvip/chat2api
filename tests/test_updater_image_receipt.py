@@ -93,7 +93,7 @@ def fake(args, **kwargs):
     raise AssertionError("unexpected fake Docker command")
 subprocess.run = fake
 def mode_is_stdin():
-    return os.environ["TEST_MODE"] == "pinned-restore"
+    return True
 exec(sys.stdin.read() if mode_is_stdin() else os.environ["RECEIPT_HELPER"], {"__name__": "__main__"})
 '''
 
@@ -105,6 +105,10 @@ COMPOSE_SERVICE=chat2api
 TARGET_COMMIT="$TEST_SHA"
 USE_BUILD_CACHE=true
 REQUEST_ACTION=update
+if [[ "$TEST_MODE" == "direct-update" ]]; then
+  FROM_COMMIT="$OLD_SHA"
+  unset CHAT2API_BOOTSTRAP_COMMIT
+fi
 if [[ "$TEST_MODE" == "pinned-restore" ]]; then
   REQUEST_ACTION=restore
   CHAT2API_BOOTSTRAP_COMMIT="$TEST_SHA"
@@ -136,7 +140,7 @@ docker() {
 python3() {
     if [[ "$1" == *chat2api_image_manifest.py ]]; then
         printf '%s\n' "$VERIFIED_JSON"
-    elif [[ "$1" == *chat2api_image_receipt.py || "$1" == "-" && "$TEST_MODE" == "pinned-restore" ]]; then
+    elif [[ "$1" == *chat2api_image_receipt.py || "$1" == "-" ]]; then
         shift
         command python3 -c "$DRIVER_CODE" "$@"
     else
@@ -177,7 +181,7 @@ def shell_candidate(mode):
     tail = source.split("\nbuild_new_image\n", 1)[1].split('\npython3 - "$DEPLOYMENT_FILE" "$TARGET_COMMIT" "$FROM_COMMIT" "$REQUEST_ACTION"', 1)[0]
     script = "\n".join([FAKE, functions, proof_functions, exit_handler, "build_new_image", tail,
                          'printf "RECEIPT=%s\\n" "$DEPLOYED_IMAGE_RECEIPT"'])
-    env = {**os.environ, "TEST_MODE": mode, "TEST_SHA": SHA,
+    env = {**os.environ, "TEST_MODE": mode, "TEST_SHA": SHA, "OLD_SHA": "0" * 40,
            "CONFIG_JSON": json.dumps(CONFIG), "VERIFIED_JSON": json.dumps(VERIFIED),
            "API_ID": API, "RENDERER_ID": RENDERER, "WRONG_ID": WRONG,
            "API_CID": API_CID, "RENDERER_CID": RENDERER_CID,
@@ -189,7 +193,8 @@ def shell_candidate(mode):
 
 @pytest.mark.parametrize("mode, expected", [("ghcr", "ghcr-verified"),
                                               ("local-fallback", "local-build-cache"),
-                                              ("pinned-restore", "local-build-cache")])
+                                              ("pinned-restore", "local-build-cache"),
+                                              ("direct-update", "ghcr-verified")])
 def test_actual_updater_source_receipt_is_bound_to_live_ids(mode, expected):
     result = shell_candidate(mode)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -210,3 +215,64 @@ def test_actual_updater_rejects_changed_image_and_never_emits_receipt(mode, mark
     assert marker in result.stdout
     assert "RECEIPT=" not in result.stdout
     assert ("CONTAINER_MUTATION" in result.stdout) == (mode == "live-changed")
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_systemd_installer_does_not_overwrite_existing_deployment_receipt(monkeypatch, existing):
+    source = (ROOT / "scripts" / "install_chat2api_server_updater.sh").read_text(encoding="utf-8")
+    code = source.split('python3 - "$MARKER_FILE" "$DEPLOYMENT_FILE" "$APP_DIR" "$current_sha" <<\'PY\'\n', 1)[1].split("\nPY\n", 1)[0]
+    writes = {}
+    marker = "/virtual/admin-updater-installed.json"
+    deployment = "/virtual/deployment.json"
+    if existing:
+        writes[deployment] = {"commit": SHA, "image_preparation": {"source": "ghcr-verified", "images": VERIFIED}}
+    old = writes.get(deployment)
+    def write(path, value):
+        writes[str(path)] = value
+    fake_storage = SimpleNamespace(write_json_atomic=write)
+    monkeypatch.setitem(sys.modules, "chat2api_update_storage", fake_storage)
+    monkeypatch.setattr(sys, "argv", ["-", marker, deployment, "/virtual/app", SHA])
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(Path, "exists", lambda path: str(path) in writes)
+    monkeypatch.setattr(Path, "is_symlink", lambda _path: False)
+    exec(code, {})
+    assert writes[marker]["installed"] is True
+    if existing:
+        assert writes[deployment] is old
+    else:
+        assert writes[deployment]["commit"] == SHA
+        assert "image_preparation" not in writes[deployment]
+
+
+@pytest.mark.skipif(not hasattr(os, "memfd_create"), reason="Linux anonymous file for fake installer")
+def test_bootstrap_reinstall_uses_exact_main_installer_not_pinned_checkout():
+    source = (ROOT / "scripts" / "chat2api_server_update_bootstrap.sh").read_text(encoding="utf-8")
+    fragment = source.split("# Reinstall the unit using the same immutable main commit", 1)[1]
+    fragment = fragment.split("\nlog \"server update bootstrap completed successfully\"", 1)[0]
+    fd = os.memfd_create("installer")
+    try:
+        script = '''
+set -Eeuo pipefail
+APP_DIR=/virtual/app
+DATA_DIR=/virtual/data
+log() { echo "$*"; }
+mktemp() { echo "$INSTALLER_FD"; }
+git() {
+    [[ "$*" == *"$TARGET_COMMIT:scripts/install_chat2api_server_updater.sh" ]] || return 2
+    if [[ "$*" == *"cat-file -e"* ]]; then
+        return 0
+    fi
+    if [[ "$*" == *"show "* ]]; then
+        echo 'echo EXACT_MAIN_INSTALLER'
+        return 0
+    fi
+    return 3
+}
+''' + "#" + fragment
+        result = subprocess.run(["bash", "-c", script], pass_fds=(fd,),
+                                env={**os.environ, "TARGET_COMMIT": SHA, "INSTALLER_FD": f"/dev/fd/{fd}"},
+                                text=True, capture_output=True, timeout=10)
+    finally:
+        os.close(fd)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "EXACT_MAIN_INSTALLER" in result.stdout

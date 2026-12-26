@@ -391,7 +391,16 @@ image_receipt_tool() {
   # Bootstrap executes the new main updater while a pinned restore can switch
   # the worktree back to an older commit without this helper. Use the same
   # immutable updater source for provenance throughout the transaction.
-  local helper_sha="${CHAT2API_BOOTSTRAP_COMMIT:-${FROM_COMMIT:-}}"
+  local helper_sha="${CHAT2API_BOOTSTRAP_COMMIT:-}"
+  if [[ -z "$helper_sha" ]]; then
+    # A direct update (without bootstrap) can execute a freshly copied updater
+    # against an older worktree; its exact target commit owns the helper.
+    if [[ "${REQUEST_ACTION:-update}" == "update" ]]; then
+      helper_sha="${TARGET_COMMIT:-${FROM_COMMIT:-}}"
+    else
+      helper_sha="${FROM_COMMIT:-}"
+    fi
+  fi
   if [[ "$helper_sha" =~ ^[a-f0-9]{40}$ ]]; then
     git -C "$APP_DIR" show "${helper_sha}:scripts/chat2api_image_receipt.py" | python3 - "$@"
   else
