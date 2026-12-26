@@ -811,7 +811,7 @@ class _CommandDispatcher:
         # Cancellation must be able to interrupt its own in-flight collect.
         # It may bypass the lock ONLY while that collect owns this exact
         # worker/job, and the collect retains the fence until cancels drain.
-        if (command_name == "resource_diagnostic_cancel" and job_id
+        if command_name == "resource_diagnostic_cancel" and (job_id
                 and self.active_diagnostic is not None
                 and self.active_diagnostic[:2] == (target_id, job_id)
                 and not session_closed.is_set()):
