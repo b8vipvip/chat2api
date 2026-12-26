@@ -450,7 +450,12 @@ def test_v291_native_identity_aborted_sse_recovery_has_explicit_terminal_and_fin
     assert "await Promise.race([" in request
     assert "const nativeIdentityAbortFinalCaptureRetryMs = 5000;" in request
     assert "const nativeIdentityAbortFinalCaptureTimeoutMs = 8000;" in request
-    assert "delay(nativeIdentityAbortFinalCaptureTimeoutMs)" in request
+    # The ordinary short-reply timeout remains 8s; only an exact structured
+    # stream may shorten it to its remaining non-renewable settlement budget.
+    assert "delay(structure && nativeIdentityAbortSettlement?.streamId === nativeIdentityAbort.streamId" in request
+    assert "Math.min(nativeIdentityAbortFinalCaptureTimeoutMs," in request
+    assert "Math.max(1,nativeIdentityAbortSettlement.deadlineAt-Date.now())" in request
+    assert ": nativeIdentityAbortFinalCaptureTimeoutMs)" in request
     assert "active.nativeFinalCaptureCommitted!==true" in request
     assert "active.nativeChunkComplete!==true" in request
     assert "verified-aborted-sse-native-message-id-v291" in request
@@ -534,7 +539,16 @@ def test_structured_native_abort_remains_inside_existing_v291_terminal_owner():
     assert "canonical(source)===desired" in proof
 
     owner = request[request.index("const nativeIdentityAbort ="):
-                    request.index("} else if(!nativeIdentityAbort)")]
+                    request.index("} else if(!nativeIdentityAbort || structuredSettlementExpired)")]
+    assert "if(nativeIdentityAbort && !structuredSettlementExpired" in owner
+    assert "nativeIdentityAbortSettlement.deadlineAt-Date.now()" in owner
+    assert "if (structure && nativeIdentityAbortSettlement?.streamId === nativeIdentityAbort.streamId" in owner
+    assert "Date.now() >= nativeIdentityAbortSettlement.deadlineAt" in owner
+    expired = request[request.index("} else if(!nativeIdentityAbort || structuredSettlementExpired)"):
+                      request.index("// v200:")]
+    assert '"structured-settlement-budget-expired"' in expired
+    assert 'nativeIdentityAbortCandidate=""' in expired
+    assert "nativeIdentityAbortCandidateSince=null" in expired
     assert owner.count('type:"chat.completed"') == 1
     assert request.count('response_terminal_source:"verified-aborted-sse-native-message-id-v291"') == 1
     terminal = owner.index('type:"chat.completed"')

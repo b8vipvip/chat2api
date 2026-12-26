@@ -305,7 +305,9 @@ def test_roleless_anchor_observation_is_error_only_and_cannot_authorize_completi
     owner = read("chrome_extension/content_request_v6.js")
     key = "response_recovery_roleless_last_anchor_state_v1"
     assert owner.count(key) == 1
-    guard = owner.index("if (unverifiedNetworkFailureReady(active, Date.now(), upstreamStillWorking(),")
+    # Only a previously verified structured capture can postpone this
+    # error; the roleless anchor remains an observation, never success proof.
+    guard = owner.index("if (!structuredSettlementPending && unverifiedNetworkFailureReady(active, Date.now(), upstreamStillWorking(),")
     event_end = owner.index("        return;\n      }", guard)
     event = owner[guard:event_end]
     assert 'type: "chat.error"' in event
