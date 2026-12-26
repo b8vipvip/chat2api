@@ -16,6 +16,8 @@ TASK = "12345678-1234-1234-1234-123456789abc"
 BASE = "registry.example/desktop@sha256:" + "c" * 64
 NAME = "dot-" + "d" * 32
 TAG = checkpoint.image_tag(OWNER, TASK)
+CONTAINER_ID = "1" * 64
+RUNTIME = lifecycle.ROOTFS_RUNTIME
 
 
 def labels():
@@ -32,6 +34,8 @@ def labels():
 def container_row():
     return {
         "Name": "/" + NAME,
+        "Id": CONTAINER_ID,
+        "HostConfig": {"Runtime": RUNTIME},
         "Config": {"Labels": {
             lifecycle.DESKTOP_LABEL: "1",
             lifecycle.OWNER_LABEL: OWNER,
@@ -52,6 +56,7 @@ def test_inspect_desktop_container_is_owner_task_and_base_bound(monkeypatch):
     assert lifecycle.inspect_desktop_container(NAME) == {
         "name": NAME, "owner": OWNER, "task": TASK, "base_image": BASE,
         "running": False, "image_id": "sha256:" + "e" * 64,
+        "container_id": CONTAINER_ID, "runtime": RUNTIME,
     }
 
 
@@ -67,8 +72,9 @@ def test_save_container_commits_then_streams_authenticated_docker_archive(tmp_pa
     monkeypatch.setattr(lifecycle, "inspect_desktop_container", lambda name: {
         "name": name, "owner": OWNER, "task": TASK, "base_image": BASE,
         "running": True, "image_id": "sha256:" + "e" * 64,
+        "container_id": CONTAINER_ID, "runtime": RUNTIME,
     })
-    monkeypatch.setattr(lifecycle, "_run_text", lambda argv, **kwargs: "sha256:" + "f" * 64)
+    monkeypatch.setattr(lifecycle, "_run_text", lambda argv, **kwargs: (seen.update(commit=argv) or "sha256:" + "f" * 64))
     monkeypatch.setattr(lifecycle, "_verify_image", lambda *args: image_row())
 
     class FakeProcess:
@@ -95,7 +101,10 @@ def test_save_container_commits_then_streams_authenticated_docker_archive(tmp_pa
         return {"image_tag": TAG}
     monkeypatch.setattr(checkpoint, "write_snapshot", write_snapshot)
 
-    result = lifecycle.save_container_rootfs(NAME, tmp_path, b"k" * 32, OWNER, TASK, BASE)
+    result = lifecycle.save_container_rootfs(NAME, tmp_path, b"k" * 32, OWNER, TASK, BASE,
+                                             expected_container_id=CONTAINER_ID, expected_runtime=RUNTIME)
+    assert seen["commit"][-2:] == [CONTAINER_ID, TAG]
+    assert NAME not in seen["commit"]
     assert result["image_tag"] == TAG
     assert seen["archive"] == b"docker-save-archive"
     assert seen["identity"] == (OWNER, TASK, BASE)
@@ -142,7 +151,7 @@ def test_restore_loads_only_after_authenticated_snapshot_stream(tmp_path, monkey
     monkeypatch.setattr(checkpoint, "restore_snapshot", restore_snapshot)
     monkeypatch.setattr(lifecycle, "_verify_image", lambda *args: image_row())
 
-    assert lifecycle.restore_image(tmp_path, b"k" * 32, OWNER, TASK, BASE) == TAG
+    assert lifecycle.restore_image(tmp_path, b"k" * 32, OWNER, TASK, BASE) == image_row()["Id"]
     assert seen["archive"] == b"verified archive"
 
 
@@ -257,6 +266,7 @@ def test_save_timeout_bounds_archive_read_and_preserves_last_snapshot(tmp_path, 
     before = target.read_bytes()
     monkeypatch.setattr(lifecycle, "inspect_desktop_container", lambda name: {
         "name": name, "owner": OWNER, "task": TASK, "base_image": BASE,
+        "container_id": CONTAINER_ID, "runtime": RUNTIME,
     })
     monkeypatch.setattr(lifecycle, "_run_text", lambda argv, **kwargs: "sha256:" + "f" * 64)
     monkeypatch.setattr(lifecycle, "_verify_image", lambda *args: image_row())
@@ -271,7 +281,8 @@ def test_save_timeout_bounds_archive_read_and_preserves_last_snapshot(tmp_path, 
         return process
     monkeypatch.setattr(lifecycle.subprocess, "Popen", spawn)
     with pytest.raises(lifecycle.RootfsLifecycleError, match="save archive timed out"):
-        lifecycle.save_container_rootfs(NAME, directory, key, OWNER, TASK, BASE)
+        lifecycle.save_container_rootfs(NAME, directory, key, OWNER, TASK, BASE,
+                                        expected_container_id=CONTAINER_ID, expected_runtime=RUNTIME)
     assert target.read_bytes() == before
     assert not backup.exists()
     assert processes[0].poll() is not None
@@ -319,7 +330,7 @@ def test_load_discards_noisy_stdout_without_deadlocking_archive_input(tmp_path, 
         return popen([sys.executable, "-c", code], **kwargs)
     monkeypatch.setattr(lifecycle.subprocess, "Popen", spawn)
     monkeypatch.setattr(lifecycle, "_verify_image", lambda *args: image_row())
-    assert lifecycle.restore_image(directory, key, OWNER, TASK, BASE) == TAG
+    assert lifecycle.restore_image(directory, key, OWNER, TASK, BASE) == image_row()["Id"]
 
 
 
@@ -342,3 +353,82 @@ assert direct_lifecycle.checkpoint is direct_checkpoint
         capture_output=True, text=True, timeout=15, check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("actual_id,actual_runtime,expected_id,expected_runtime", [
+    ("2" * 64, RUNTIME, CONTAINER_ID, RUNTIME),
+    (CONTAINER_ID, "runsc", CONTAINER_ID, RUNTIME),
+    (CONTAINER_ID, RUNTIME, None, None),
+    (CONTAINER_ID, RUNTIME, CONTAINER_ID, None),
+])
+def test_save_refuses_changed_or_unverified_dedicated_runtime_before_commit(
+        monkeypatch, tmp_path, actual_id, actual_runtime, expected_id, expected_runtime):
+    monkeypatch.setattr(lifecycle, "inspect_desktop_container", lambda _name: {
+        "owner": OWNER, "task": TASK, "base_image": BASE,
+        "container_id": actual_id, "runtime": actual_runtime,
+    })
+    calls = []
+    monkeypatch.setattr(lifecycle, "_run_text", lambda *a, **k: calls.append(a))
+    with pytest.raises(lifecycle.RootfsLifecycleError):
+        lifecycle.save_container_rootfs(NAME, tmp_path, b"k" * 32, OWNER, TASK, BASE,
+                                        expected_container_id=expected_id, expected_runtime=expected_runtime)
+    assert not calls
+
+
+def test_verify_restored_image_id_rejects_changed_id_and_wrong_identity(monkeypatch):
+    image_id = image_row()["Id"]
+    inspected = []
+
+    def inspect(ref):
+        inspected.append(ref)
+        return image_row()
+
+    monkeypatch.setattr(lifecycle, "_inspect_image", inspect)
+    assert lifecycle.verify_restored_image_id(image_id, OWNER, TASK, BASE) == image_id
+    assert inspected == [image_id]
+    with pytest.raises(lifecycle.RootfsLifecycleError, match="immutable"):
+        lifecycle.verify_restored_image_id(TAG, OWNER, TASK, BASE)
+    with pytest.raises(lifecycle.RootfsLifecycleError, match="ID changed"):
+        lifecycle.verify_restored_image_id("sha256:" + "e" * 64, OWNER, TASK, BASE)
+    for owner, task, base in (
+        ("b" * 64, TASK, BASE),
+        (OWNER, "b" * 36, BASE),
+        (OWNER, TASK, "registry.example/desktop@sha256:" + "d" * 64),
+    ):
+        with pytest.raises(lifecycle.RootfsLifecycleError, match="owner/task/base-image"):
+            lifecycle.verify_restored_image_id(image_id, owner, task, base)
+    def missing(ref):
+        raise lifecycle.RootfsLifecycleError("Docker inspection failed")
+    monkeypatch.setattr(lifecycle, "_inspect_image", missing)
+    with pytest.raises(lifecycle.RootfsLifecycleError, match="inspection failed"):
+        lifecycle.verify_restored_image_id(image_id, OWNER, TASK, BASE)
+
+
+def test_restore_backup_returns_verified_immutable_image_id(tmp_path, monkeypatch):
+    directory = tmp_path / "private"
+    directory.mkdir(mode=0o700)
+    key = b"k" * 32
+    checkpoint.write_snapshot(directory, io.BytesIO(b"previous archive"), key, OWNER, TASK, BASE)
+    checkpoint.write_snapshot(directory, io.BytesIO(b"new archive"), key, OWNER, TASK, BASE)
+    target, _ = checkpoint.snapshot_paths(directory, OWNER, TASK)
+    target.write_bytes(b"corrupt latest generation")
+    received = []
+    popen = subprocess.Popen
+
+    def spawn(argv, **kwargs):
+        assert argv == ["docker", "load"]
+        # Actual child checks the authenticated fallback bytes; this is not Docker.
+        code = "import sys; assert sys.stdin.buffer.read() == b'previous archive'"
+        process = popen([sys.executable, "-c", code], **kwargs)
+        received.append(process)
+        return process
+
+    monkeypatch.setattr(lifecycle.subprocess, "Popen", spawn)
+    inspected = []
+    def inspect(ref):
+        inspected.append(ref)
+        return image_row()
+    monkeypatch.setattr(lifecycle, "_inspect_image", inspect)
+    assert lifecycle.restore_image(directory, key, OWNER, TASK, BASE) == image_row()["Id"]
+    assert inspected == [TAG]
+    assert received[0].poll() == 0

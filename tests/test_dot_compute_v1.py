@@ -1558,11 +1558,13 @@ def test_desktop_rootfs_sandbox_is_writable_only_with_opt_in_and_ready_image(mon
     owner,task="b"*64,"c"*36
     monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED","1")
     monkeypatch.setenv("DOT_DESKTOP_ROOTFS_ENABLED","1")
+    monkeypatch.setenv("DOT_DESKTOP_ROOTFS_RUNTIME","runsc-dot-rootfs")
     monkeypatch.setattr(runner,"DESKTOP_ROOTFS_IMAGE_READY",True)
     command=runner.desktop_sandbox_command("dot-"+"d"*32,image,owner,task,image)
     assert "--rm" not in command
     assert "--read-only" not in command
-    assert "--runtime=runsc" in command and "--network=none" in command
+    assert "--runtime=runsc-dot-rootfs" in command and "--network=none" in command
+    assert "--runtime=runsc" not in command
     assert "--cap-drop=ALL" in command and "--security-opt=no-new-privileges" in command
     assert "--user=65532:65532" in command
     assert "--ulimit=fsize=1073741824:1073741824" in command

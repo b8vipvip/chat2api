@@ -85,6 +85,15 @@ if not isinstance(runtimes,dict) or "runsc" not in runtimes:
 print("PASS: Docker advertises runsc")
 '
 
+# A persistent desktop must use the separately verified runtime. Ordinary
+# code/browser probes always retain the default runsc runtime.
+desktop_runtime=runsc
+if [[ "${DOT_DESKTOP_ROOTFS_ENABLED:-0}" == 1 ]]; then
+  script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  desktop_runtime=$(python3 "$script_dir/dot_rootfs_runtime.py")
+  [[ "$desktop_runtime" == runsc-dot-rootfs ]]
+fi
+
 readonly_probe='
 import os,socket
 assert os.getuid()==65532, "sandbox is not running as the unprivileged UID"

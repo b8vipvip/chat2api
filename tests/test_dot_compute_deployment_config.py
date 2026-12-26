@@ -19,7 +19,10 @@ def test_dot_runner_template_pins_images_and_keeps_state_keys_operator_owned():
 
     assert runner_env.count("@sha256:REPLACE_WITH_64_HEX_DIGEST") == 4
     assert "DOT_DESKTOP_PERSISTENCE_ENABLED=1" in runner_env
-    assert "DOT_DESKTOP_ROOTFS_ENABLED=1" in runner_env
+    assert "DOT_DESKTOP_ROOTFS_ENABLED=0" in runner_env
+    assert "DOT_DESKTOP_ROOTFS_RUNTIME=" in runner_env
+    assert "DOT_DESKTOP_ROOTFS_RUNTIME=runsc-dot-rootfs" in deployment
+    assert "--overlay2=none" in deployment
     assert "DOT_DESKTOP_STATE_KEY_FILE=" in runner_env
     assert "DOT_BROWSER_STATE_KEY_FILE=" in runner_env
     assert "runsc" in deployment
