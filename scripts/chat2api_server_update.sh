@@ -26,6 +26,10 @@ ROLLBACK_SOURCE_COMMIT=""
 USE_BUILD_CACHE="true"
 SMART_UPDATE_MODE="verified-image"
 SMART_HOTFIX_ATTEMPTED="false"
+PREPARED_IMAGE_SOURCE=""
+PREPARED_IMAGE_PROOF=""
+DEPLOYED_IMAGE_RECEIPT=""
+DEPLOYED_IMAGE_SOURCE=""
 FROM_COMMIT=""
 PREVIOUS_RUNTIME_VERSION=""
 TARGET_COMMIT=""
@@ -114,7 +118,7 @@ write_status() {
   CURRENT_STAGE="$stage"
   CURRENT_PERCENT="$percent"
   CURRENT_MESSAGE="$message"
-  REQUEST_ACTION="$REQUEST_ACTION" REQUEST_PIN_ID="$REQUEST_PIN_ID" python3 - "$STATUS_FILE" "$status" "$stage" "$percent" "$message" "$REQUEST_ID" "$FROM_COMMIT" "$TARGET_COMMIT" "$ROLLBACK_COMMIT" "$ROLLBACK_SUCCEEDED" "$FETCH_TRANSPORT" "$FETCH_ELAPSED_MS" "$FETCH_ATTEMPTS" "$UPDATE_ERROR_DETAIL" "$FAILED_CHECK" "$CI_STATUS" "$ROLLBACK_RESULT" <<'PY'
+  REQUEST_ACTION="$REQUEST_ACTION" REQUEST_PIN_ID="$REQUEST_PIN_ID" python3 - "$STATUS_FILE" "$status" "$stage" "$percent" "$message" "$REQUEST_ID" "$FROM_COMMIT" "$TARGET_COMMIT" "$ROLLBACK_COMMIT" "$ROLLBACK_SUCCEEDED" "$FETCH_TRANSPORT" "$FETCH_ELAPSED_MS" "$FETCH_ATTEMPTS" "$UPDATE_ERROR_DETAIL" "$FAILED_CHECK" "$CI_STATUS" "$ROLLBACK_RESULT" "${PREPARED_IMAGE_SOURCE:-}" "${DEPLOYED_IMAGE_SOURCE:-}" <<'PY'
 from __future__ import annotations
 import json, os, sys
 from datetime import datetime, timezone
@@ -128,6 +132,7 @@ status, stage, percent, message = sys.argv[2:6]
 request_id, from_commit, target_commit, rollback_commit, rollback_succeeded = sys.argv[6:11]
 fetch_transport, fetch_elapsed_ms, fetch_attempts = sys.argv[11:14]
 error_detail, failed_check, ci_status, rollback_result = sys.argv[14:18]
+prepared_image_source, deployed_image_source = sys.argv[18:20]
 now = datetime.now(timezone.utc).isoformat()
 old = read_json(path)
 if old.get("request_id") != request_id:
@@ -155,6 +160,8 @@ payload = {
     "error_detail": error_detail[:1200],
     "failed_check": failed_check[:240],
     "ci_status": ci_status[:40],
+    "prepared_image_source": prepared_image_source,
+    "deployed_image_source": deployed_image_source if status == "succeeded" else "",
     "fetch_transport": fetch_transport or str(old.get("fetch_transport") or ""),
     "fetch_elapsed_ms": int(fetch_elapsed_ms) if fetch_elapsed_ms.isdigit() else int(old.get("fetch_elapsed_ms") or 0),
     "fetch_attempts": int(fetch_attempts) if fetch_attempts.isdigit() else int(old.get("fetch_attempts") or 0),
@@ -380,8 +387,20 @@ run_compose_build() {
   DOCKER_BUILDKIT=1 docker compose build "${args[@]}"
 }
 
+image_receipt_tool() {
+  # Bootstrap executes the new main updater while a pinned restore can switch
+  # the worktree back to an older commit without this helper. Use the same
+  # immutable updater source for provenance throughout the transaction.
+  local helper_sha="${CHAT2API_BOOTSTRAP_COMMIT:-${FROM_COMMIT:-}}"
+  if [[ "$helper_sha" =~ ^[a-f0-9]{40}$ ]]; then
+    git -C "$APP_DIR" show "${helper_sha}:scripts/chat2api_image_receipt.py" | python3 - "$@"
+  else
+    python3 "$APP_DIR/scripts/chat2api_image_receipt.py" "$@"
+  fi
+}
+
 try_release_images() {
-  local tag manifest verified config
+  local tag manifest verified config prepared
   [[ "$USE_BUILD_CACHE" != "false" && "${REQUEST_ACTION:-update}" == "update" ]] || return 1
   tag="$(git -C "$APP_DIR" tag --points-at "$TARGET_COMMIT" --list 'v*' | head -n 1)" || return 1
   [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
@@ -403,38 +422,40 @@ try_release_images() {
   # those settings while reusing the already-built release images. Only Dockerfile
   # changes invalidate this image proof and force the local build fallback.
   git -C "$APP_DIR" diff --quiet "$TARGET_COMMIT" -- Dockerfile Dockerfile.video-renderer || return 1
-  python3 - "$verified" "$config" <<'PY'
-import json, subprocess, sys
-verified, config = map(json.loads, sys.argv[1:])
-services = config["services"]
-if set(services) != set(verified):
-    sys.exit(1)
-for name, item in verified.items():
-    service = services[name]
-    target = service.get("image") or f'{config["name"]}-{name}'
-    if "@" in target:
-        sys.exit(1)
-    subprocess.run(["docker", "tag", item["id"], target], check=True, timeout=30)
-PY
+  prepared="$(image_receipt_tool tag-release "$verified" "$config")" || return 1
+  PREPARED_IMAGE_PROOF="$prepared"
+  PREPARED_IMAGE_SOURCE="ghcr-verified"
+}
+
+capture_local_preparation() {
+  local source="$1" config proof
+  config="$(docker compose config --format json)" || return 1
+  proof="$(image_receipt_tool capture-local "$config")" || return 1
+  PREPARED_IMAGE_PROOF="$proof"
+  PREPARED_IMAGE_SOURCE="$source"
 }
 
 build_new_image() {
   cd "$APP_DIR"
+  PREPARED_IMAGE_SOURCE=""
+  PREPARED_IMAGE_PROOF=""
   docker compose config -q
   if try_release_images; then
     log "verified GHCR images prepared under local Compose tags"
     return 0
   fi
   log "release images unavailable; using existing local build path"
-  local build_log rc
+  local build_log rc cache_label="cache"
   build_log="$(mktemp /tmp/chat2api-update-build.XXXXXX)"
   if [[ "$USE_BUILD_CACHE" == "false" ]]; then
+    cache_label="no-cache"
     log "building Docker image without cache by administrator request"
   else
     log "building Docker image with existing BuildKit/layer cache"
   fi
   if run_compose_build "" "" 2>&1 | tee "$build_log"; then
     rm -f -- "$build_log"
+    capture_local_preparation "local-build-${cache_label}" || return 1
     return 0
   else
     rc=$?
@@ -450,6 +471,7 @@ build_new_image() {
     if run_compose_build "" "public.ecr.aws/docker/library/ubuntu:24.04"; then
       rm -f -- "$build_log"
       log "Full Compose image build succeeded after the isolated video-renderer base-image mirror fallback"
+      capture_local_preparation "local-build-renderer-mirror-${cache_label}" || return 1
       return 0
     else
       rc=$?
@@ -471,6 +493,25 @@ service_container_ids() {
     return 1
   fi
   printf '%s\n' "$ids"
+}
+
+capture_live_image_ids() {
+  local api renderer
+  api="$(service_container_ids "$COMPOSE_SERVICE")" || return 1
+  renderer="$(service_container_ids video-renderer)" || return 1
+  image_receipt_tool live "$api" "$renderer"
+}
+
+verify_prepared_image_aliases() {
+  [[ -n "$PREPARED_IMAGE_SOURCE" && -n "$PREPARED_IMAGE_PROOF" ]] || return 1
+  image_receipt_tool verify-aliases "$PREPARED_IMAGE_PROOF" >/dev/null
+}
+
+verify_live_image_receipt() {
+  local live receipt
+  live="$(capture_live_image_ids)" || return 1
+  receipt="$(image_receipt_tool receipt "$PREPARED_IMAGE_SOURCE" "$PREPARED_IMAGE_PROOF" "$live")" || return 1
+  DEPLOYED_IMAGE_RECEIPT="$receipt"
 }
 
 ensure_previous_image_available() {
@@ -1116,19 +1157,26 @@ if [[ "$TARGET_COMMIT" == "$FROM_COMMIT" && "$RUNTIME_SHA" == "$TARGET_COMMIT" ]
     UPDATE_ERROR_DETAIL="Current revision failed health or identity verification"
     exit 6
   fi
-  python3 - "$DEPLOYMENT_FILE" "$TARGET_COMMIT" "$REQUEST_ACTION" "$REQUEST_PIN_ID" <<'PY'
-import os, sys
+  live_image_ids="$(capture_live_image_ids)" || live_image_ids="{}"
+  retained_receipt="$(image_receipt_tool retain "$DEPLOYMENT_FILE" "$TARGET_COMMIT" "$live_image_ids")" || retained_receipt="null"
+  DEPLOYED_IMAGE_SOURCE="$(python3 - "$DEPLOYMENT_FILE" "$TARGET_COMMIT" "$REQUEST_ACTION" "$REQUEST_PIN_ID" "$retained_receipt" <<'PY'
+import json, os, sys
 from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(os.environ.get("APP_DIR", "/opt/chat2api")) / "scripts"))
 from chat2api_update_storage import write_json_atomic
 path = Path(sys.argv[1]); sha = sys.argv[2]; action = sys.argv[3]; pin_id = sys.argv[4]
 payload = {"commit": sha, "branch": "main", "repository": "b8vipvip/chat2api", "updated_at": datetime.now(timezone.utc).isoformat()}
+receipt = json.loads(sys.argv[5])
+if receipt is not None:
+    payload["image_preparation"] = receipt
 if action == "restore":
     payload["update_mode"] = "pinned-restore"
     payload["restored_from_pin"] = pin_id
 write_json_atomic(path, payload)
+print(receipt["source"] if receipt is not None else "")
 PY
+)"
   write_status "succeeded" "completed" "100" "当前已经是 GitHub main 最新提交 ${TARGET_COMMIT:0:12}"
   UPDATE_SUCCEEDED="true"
   trap - EXIT
@@ -1475,6 +1523,11 @@ else
   write_status "running" "build" "55" "正在校验 Compose 并使用现有 Docker 缓存构建新镜像"
 fi
 build_new_image
+if ! verify_prepared_image_aliases; then
+  UPDATE_ERROR_DETAIL="Prepared image aliases changed before deployment; production containers left unchanged"
+  FAILED_CHECK="prepared_image_aliases"
+  exit 8
+fi
 
 write_status "running" "deploy" "76" "新镜像构建成功，正在有界停止旧容器并启动新 chat2api 容器"
 if ! replace_chat2api_container "deploy"; then
@@ -1497,8 +1550,14 @@ if ! wait_health "$port" 60 || ! verify_running_revision "$TARGET_COMMIT"; then
   exit 6
 fi
 
-python3 - "$DEPLOYMENT_FILE" "$TARGET_COMMIT" "$FROM_COMMIT" "$REQUEST_ACTION" "$REQUEST_PIN_ID" <<'PY'
-import os, sys
+if ! verify_live_image_receipt; then
+  UPDATE_ERROR_DETAIL="Live container image IDs do not match prepared image proof"
+  FAILED_CHECK="live_image_identity"
+  exit 6
+fi
+
+python3 - "$DEPLOYMENT_FILE" "$TARGET_COMMIT" "$FROM_COMMIT" "$REQUEST_ACTION" "$REQUEST_PIN_ID" "$DEPLOYED_IMAGE_RECEIPT" <<'PY'
+import json, os, sys
 from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(os.environ.get("APP_DIR", "/opt/chat2api")) / "scripts"))
@@ -1509,12 +1568,14 @@ payload = {
     "commit": sha, "previous_commit": previous, "branch": "main",
     "repository": "b8vipvip/chat2api",
     "updated_at": datetime.now(timezone.utc).isoformat(),
+    "image_preparation": json.loads(sys.argv[6]),
 }
 if action == "restore":
     payload["update_mode"] = "pinned-restore"
     payload["restored_from_pin"] = pin_id
 write_json_atomic(path, payload)
 PY
+DEPLOYED_IMAGE_SOURCE="$PREPARED_IMAGE_SOURCE"
 
 if [[ "$REQUEST_ACTION" == "restore" ]]; then
   write_status "succeeded" "completed" "100" "定版恢复成功：已恢复到 ${TARGET_COMMIT:0:12}，当前配置和业务数据保持不变"
