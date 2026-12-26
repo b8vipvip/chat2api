@@ -1,9 +1,12 @@
 """The production user metering wrapper must forward restart-replay fences."""
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 
@@ -94,3 +97,75 @@ print("production Mode 1 restart recovery watchdog passed")
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "production Mode 1 restart recovery watchdog passed" in result.stdout
+
+
+def _recovering_fixture(request_id, deadline):
+    return {
+        "request_id": request_id, "response_id": "chatcmpl-" + request_id,
+        "api_key_id": "key_recovery_test", "web_chat_mode": True,
+        "status": "recovering", "response_text": "", "response_text_available": False,
+        "completion_chars": 0,
+        "diagnostics": {"web_chat_recovery_deadline_at": deadline},
+    }
+
+
+def test_restart_recovery_write_failure_logging_is_store_bounded(tmp_path, caplog, monkeypatch):
+    from app.telemetry import TelemetryStore
+
+    async def scenario():
+        store = TelemetryStore(tmp_path)
+        rows = [_recovering_fixture(f"req_log_recovery_{index}", time.time()-180) for index in range(3)]
+        for row in rows:
+            await store.upsert(row)
+        attempts = []
+        async def fail(item, **kwargs):
+            attempts.append(item["request_id"])
+            raise RuntimeError("private synthetic body must not be logged")
+        monkeypatch.setattr(store, "upsert", fail)
+        caplog.set_level(logging.WARNING, logger="app.telemetry")
+        for _ in range(3):
+            assert await store.expire_recovering_after_restart() == 0
+        assert len(attempts) == 9, "rate limiting must not alter the retries"
+        messages = [r.message for r in caplog.records if "restart recovery finalization failed" in r.message]
+        assert len(messages) == 1
+        assert "suppressed=0" in messages[0]
+        assert "private synthetic body" not in messages[0]
+        assert all(store.get(row["request_id"])["status"] == "recovering" for row in rows)
+        # Simulate the next interval without sleeping or changing the clock
+        # shared by asyncio; one new sample aggregates previous suppressions.
+        store._recovery_warning_next_mono = 0
+        assert await store.expire_recovering_after_restart() == 0
+        messages = [r.message for r in caplog.records if "restart recovery finalization failed" in r.message]
+        assert len(messages) == 2 and "suppressed=8" in messages[-1]
+        assert len(attempts) == 12
+        assert all(store.get(row["request_id"])["status"] == "recovering" for row in rows)
+
+    asyncio.run(scenario())
+
+
+def test_restart_recovery_rechecks_owner_deadline_inside_write_lock(tmp_path, monkeypatch):
+    from app.telemetry import TelemetryStore
+
+    async def scenario():
+        store = TelemetryStore(tmp_path)
+        old = _recovering_fixture("req_revision_recovery_1210", time.time()-180)
+        await store.upsert(old)
+        original_upsert = store.upsert
+        entered, resume = asyncio.Event(), asyncio.Event()
+        async def delayed_upsert(item, **kwargs):
+            if item["status"] == "stalled":
+                entered.set()
+                await resume.wait()
+            return await original_upsert(item, **kwargs)
+        monkeypatch.setattr(store, "upsert", delayed_upsert)
+        expiring = asyncio.create_task(store.expire_recovering_after_restart())
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        renewed = _recovering_fixture(old["request_id"], time.time()+120)
+        await original_upsert(renewed)
+        resume.set()
+        assert await asyncio.wait_for(expiring, timeout=2) == 0
+        row = store.get(old["request_id"])
+        assert row["status"] == "recovering"
+        assert row["diagnostics"]["web_chat_recovery_deadline_at"] == renewed["diagnostics"]["web_chat_recovery_deadline_at"]
+
+    asyncio.run(scenario())

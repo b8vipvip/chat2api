@@ -166,6 +166,8 @@ class TelemetryStore:
         self.items: deque[dict[str, Any]] = deque(maxlen=max_items)
         self.archive_index = RequestArchiveIndex(self.path, self._open_history_file, _archive_filter_summary)
         self.lock = asyncio.Lock()
+        self._recovery_warning_next_mono = 0.0
+        self._recovery_warning_suppressed = 0
         self.usage_accounting = None  # Installed by create_app; one owner of quota deduction.
 
     def _open_history_file(self, *, append: bool = False, create: bool = False) -> int:
@@ -358,6 +360,22 @@ class TelemetryStore:
                 continue
         return recovered
 
+    def _warn_restart_recovery_failure(self, request_id: str, error: Exception) -> None:
+        # Retry every watchdog tick, but do not let a persistent disk/wrapper
+        # problem fill Runtime Logs once per request per second. One sample
+        # per store/30s, with an aggregate count of suppressed failures.
+        now = time.monotonic()
+        if now < self._recovery_warning_next_mono:
+            self._recovery_warning_suppressed += 1
+            return
+        suppressed = self._recovery_warning_suppressed
+        self._recovery_warning_suppressed = 0
+        self._recovery_warning_next_mono = now + 30.0
+        logger.warning(
+            "Mode 1 restart recovery finalization failed request_id=%s error_type=%s suppressed=%d",
+            request_id, type(error).__name__, suppressed,
+        )
+
     async def expire_recovering_after_restart(
         self,
         event_journal: Any | None = None,
@@ -422,7 +440,8 @@ class TelemetryStore:
                     "response_text_available": False,
                     "error": "Worker did not replay a terminal event before the Broker restart recovery deadline",
                     "diagnostics": next_diagnostics,
-                }, protected_request_ids=protected_request_ids)
+                }, protected_request_ids=protected_request_ids,
+                    expected_recovering=(key_id, latest_deadline))
                 if saved.get("status")!="stalled":
                     continue
                 if event_journal is not None and key_id:
@@ -435,8 +454,7 @@ class TelemetryStore:
                 # Do not falsely report a stalled terminal when persistence
                 # was rejected. Keep recovery retryable and surface a bounded
                 # diagnostic instead of silently hiding every failed tick.
-                logger.warning("Mode 1 restart recovery finalization failed request_id=%s error_type=%s",
-                               request_id, type(error).__name__)
+                self._warn_restart_recovery_failure(request_id, error)
                 continue
         return expired
 
@@ -449,6 +467,7 @@ class TelemetryStore:
         reconcile_running: bool = False,
         create_only: bool = False,
         protected_request_ids: set[str] | None = None,
+        expected_recovering: tuple[str, int | float] | None = None,
     ) -> dict[str, Any]:
         record = dict(item)
         trace_id = current_trace_id.get()
@@ -467,6 +486,21 @@ class TelemetryStore:
                 existing = await asyncio.to_thread(self.get_archived, request_id)
             if reconcile_running and str((existing or {}).get("status") or "").lower() != "running":
                 return {}
+            if expected_recovering is not None:
+                # The last read in the watchdog preceded this write lock.
+                # Require the same owner, recovery status and deadline again
+                # so a renewed grace or concurrent replay cannot be replaced.
+                expected_owner, expected_deadline = expected_recovering
+                current_diagnostics = (existing or {}).get("diagnostics")
+                current_deadline = current_diagnostics.get("web_chat_recovery_deadline_at") if isinstance(current_diagnostics, dict) else None
+                if (not existing or existing.get("status") != "recovering"
+                        or existing.get("web_chat_mode") is not True
+                        or str(existing.get("api_key_id") or "") != expected_owner
+                        or type(current_deadline) not in (int, float)
+                        or current_deadline != expected_deadline):
+                    # Like reconcile_running, an empty result means this
+                    # particular guarded write did not own a transition.
+                    return {}
             # Mode is captured at the authenticated ingress boundary, not
             # inferred from a model name, API-key label, or request type.
             # Existing request identity owns an immutable mode across terminal,
