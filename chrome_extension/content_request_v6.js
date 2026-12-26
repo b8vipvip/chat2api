@@ -1735,8 +1735,236 @@
   // overlapping both the explicit terminal text and observed SSE, a quiet page,
   // 4.5s DOM stability, and the server's committed final native snapshot ACK.
   // It never treats an AbortError or a provisional marker alone as completion.
+  // A compact structured reply is not a plain short paragraph. Only the
+  // exact request-owned native Message ID selection may prove it. Build a
+  // deliberately small independent Markdown contract from the live visible
+  // semantic blocks, including every table cell, literal fenced code, quote,
+  // heading and trailing paragraph; do not strip Markdown punctuation or
+  // infer completion from a marker/character count.
+  function nativeCompactStructuredMarkdown(scope, candidate) {
+    const blockSelector = "h1,h2,h3,h4,h5,h6,p,table,pre,blockquote";
+    const unsupported = "img,picture,canvas,video,iframe,math,.katex,.cm-editor,.monaco-editor,a[href],ul,ol,dl,hr,em,i,s,del,strike,input,textarea,select,[contenteditable='true'],[role='table']";
+    if (!scope?.isConnected || !candidate?.isConnected
+        || !(scope.contains(candidate) || candidate.contains(scope))
+        || scope.querySelector(unsupported)
+        || [...scope.querySelectorAll("strong,b")].some(node => !node.closest("h1,h2,h3,h4,h5,h6"))) return "";
+    const structural = [...scope.querySelectorAll(blockSelector)].filter(visible)
+      .filter(node => !node.parentElement?.closest("pre,table,blockquote"));
+    if (structural.length < 2 || structural.length > 24
+        || !structural.every(node => candidate.contains(node))
+        || !structural.some(node => /^(H[1-6]|TABLE|PRE|BLOCKQUOTE)$/.test(node.tagName))) return "";
+    // Text outside a structural block can be an omitted answer component.
+    // The only permitted visible exception is local code chrome inside a
+    // wrapper that contains exactly one PRE and no other response blocks.
+    const codeLanguage = pre => {
+      const code = pre.querySelector("code");
+      const labels = [code?.getAttribute("data-language"), pre.getAttribute("data-language"),
+        code?.className, pre.className].filter(Boolean).join(" ");
+      return labels.match(/(?:language-|lang-)([A-Za-z0-9_+.#-]+)/i)?.[1] || "";
+    };
+    const localCodeChrome = element => {
+      const button = element?.closest("button");
+      const badge = !button ? element?.closest("span") : null;
+      const control = button || badge;
+      if (!control || !scope.contains(control)) return false;
+      for (let ancestor = control.parentElement; ancestor && ancestor !== scope;
+           ancestor = ancestor.parentElement) {
+        const owned = structural.filter(block => ancestor.contains(block));
+        if (owned.length === 1 && owned[0].tagName === "PRE") {
+          if (button) return true;
+          const pre = owned[0], language = codeLanguage(pre);
+          // A language badge is code chrome only when it matches the
+          // independently authored language attribute/class and sits in a
+          // distinct pre-code header branch with actual controls. Never
+          // discard a generic span just because a PRE is nearby.
+          if (!language || normalize(badge.textContent).toLowerCase() !== language.toLowerCase()
+              || pre.contains(badge) || !turnFollows(badge,pre)) return false;
+          for (let header = badge.parentElement; header && header !== ancestor; header = header.parentElement) {
+            if (header.contains(pre)) return false;
+            if (header.querySelector("button")) return true;
+          }
+          return false;
+        }
+        if (owned.length > 1) return false;
+      }
+      return false;
+    };
+    const pending = [scope];
+    let scanned = 0;
+    while (pending.length) {
+      const node = pending.pop();
+      if (++scanned > 1200) return "";
+      if (node.nodeType === Node.TEXT_NODE) {
+        const parent = node.parentElement;
+        if (normalize(node.nodeValue) && parent && visible(parent)
+            && !structural.some(block => block.contains(node))
+            && !localCodeChrome(parent)) return "";
+      } else if (node !== scope && node.nodeType === Node.ELEMENT_NODE
+          && node.matches("button") && !localCodeChrome(node)) return "";
+      else if (node.childNodes) pending.push(...node.childNodes);
+    }
+    const clean = node => String(node?.textContent || "").replace(/[\u200B-\u200D\uFEFF]/g, "")
+      .replace(/\u00a0/g, " ").replace(/[\t\f\v ]+/g, " ").trim();
+    const chunks = [];
+    const anchors = [];
+    const codeDocuments = [];
+    const headingInline = node => {
+      if (node.nodeType === Node.TEXT_NODE) return String(node.nodeValue || "")
+        .replace(/[\u200B-\u200D\uFEFF]/g, "").replace(/\u00a0/g, " ").replace(/[\t\f\v ]+/g, " ");
+      if (node.nodeType !== Node.ELEMENT_NODE || !/^(SPAN|STRONG|B|H[1-6])$/.test(node.tagName)) return null;
+      const parts = [...node.childNodes].map(headingInline);
+      if (parts.some(part => part===null)) return null;
+      const text = parts.join("");
+      return /^(STRONG|B)$/.test(node.tagName) ? (text.trim() ? "**"+text.trim()+"**" : "") : text;
+    };
+    for (const block of structural) {
+      const tag = block.tagName;
+      if (tag === "PRE") {
+        const code = block.querySelector("code");
+        if (!code || block.querySelectorAll("code").length !== 1) return "";
+        const body = String(code.textContent || "").replace(/\r\n?/g, "\n");
+        if (!body.trim() || body.length > 220) return "";
+        const language = codeLanguage(block);
+        codeDocuments.push({language:language.toLowerCase(),body});
+        const ticks = "`".repeat(Math.max(3, ...[...body.matchAll(/`+/g)].map(hit => hit[0].length + 1)));
+        chunks.push(ticks + language + "\n" + body + "\n" + ticks);
+        anchors.push(normalize(body));
+      } else if (tag === "TABLE") {
+        if (block.querySelector("table,caption,[colspan],[rowspan]")) return "";
+        const rows = [...block.querySelectorAll("tr")].map(row => [...row.querySelectorAll(":scope > th, :scope > td")]);
+        if (!rows.length || !rows[0].length || rows.length > 12 || rows[0].length > 8
+            || rows.some(row => row.length !== rows[0].length)) return "";
+        const columns = rows[0].map(() => new Set());
+        const values = rows.map(row => row.map((cell, index) => {
+          const align = String(cell.style?.textAlign || cell.getAttribute("align") || "").trim().toLowerCase();
+          if (["left","center","right"].includes(align)) columns[index].add(align);
+          const value = clean(cell).replace(/\s*\n\s*/g, " ");
+          if (value) anchors.push(normalize(value));
+          return value.replace(/\|/g, "\\|");
+        }));
+        const markers = columns.map(column => column.size === 1
+          ? ({left:":---",center:":---:",right:"---:"})[[...column][0]] : "---");
+        const rowText = row => "| " + row.join(" | ") + " |";
+        chunks.push([rowText(values[0]), rowText(markers), ...values.slice(1).map(rowText)].join("\n"));
+      } else {
+        if (block.querySelector("br,pre,table,blockquote")) return "";
+        const value = clean(block);
+        if (!value || /[\r\n]/.test(value)) return "";
+        anchors.push(normalize(value));
+        if (tag === "BLOCKQUOTE") {
+          const children = [...block.children];
+          if (children.length !== 1 || children[0].tagName !== "P") return "";
+          chunks.push("> " + value);
+        } else if (/^H[1-6]$/.test(tag)) {
+          const inline = headingInline(block);
+          if (!inline?.trim()) return "";
+          chunks.push("#".repeat(Number(tag[1])) + " " + inline.trim());
+        }
+        else if (tag === "P") chunks.push(value);
+        else return "";
+      }
+    }
+    const markdown = chunks.join("\n\n");
+    return markdown.length <= 1024 && anchors.length >= 3 && anchors.every(Boolean)
+      ? {markdown, anchors, codeDocuments, hasTable:structural.some(block=>block.tagName==="TABLE")} : null;
+  }
+
+  function structuredNativeSourceCovers(expected, source) {
+    // Canonicalize only Markdown layout whitespace outside literal code,
+    // and optional edge/separator spacing on table lines. Preserve every
+    // meaningful character and block boundary; a subsequence of network
+    // text is never equivalent to the complete native response.
+    function canonical(value) {
+      const raw = String(value || "").replace(/\r\n?/g, "\n");
+      const fenced = [...raw.matchAll(/^(`{3,})([A-Za-z0-9_+.#-]*)[ \t]*\n([\s\S]*?)\n\1[ \t]*$/gm)];
+      if (fenced.length !== expected.codeDocuments.length || fenced.some((match,index) =>
+        match[2].toLowerCase() !== expected.codeDocuments[index].language
+        || match[3] !== expected.codeDocuments[index].body)) return null;
+      let cursor = 0;
+      const parts = [];
+      const prose = text => {
+        for (const rawLine of text.split("\n")) {
+          let line = normalize(rawLine);
+          if (!line) continue;
+          // Canonical Markdown table cells retain order, internal escaped
+          // pipes and alignment markers; only delimiter spacing and an
+          // optional leading/trailing delimiter are normalized.
+          if (expected.hasTable && line.includes("|") && !/^[#>]/.test(line)) {
+            line = line.replace(/\s*(?<!\\)\|\s*/g,"|")
+              .replace(/^\|/,"").replace(/(?<!\\)\|$/,"");
+          }
+          parts.push(["line",line]);
+        }
+      };
+      for (const match of fenced) {
+        prose(raw.slice(cursor,match.index));
+        parts.push(["code",match[2].toLowerCase(),match[3]]);
+        cursor=match.index+match[0].length;
+      }
+      prose(raw.slice(cursor));
+      return JSON.stringify(parts);
+    }
+    const desired = canonical(expected.markdown);
+    return Boolean(desired && canonical(source)===desired);
+  }
+
+  function structuredNativeCaptureMatches(proof, value) {
+    return Boolean(proof?.expected?.markdown && typeof value === "string"
+      && value === proof.expected.markdown);
+  }
+
+  function structuredNativeAckMatches(active, proof, ack) {
+    return Boolean(proof && ack && ack.scope===proof.scope && ack.action===proof.action
+      && ack.markdown===proof.expected.markdown && ack.requestId===active.requestId
+      && ack.streamId===active.networkTerminalStreamId && ack.revision===active.nativeRevision
+      && ack.hash===active.nativeLastHash && ack.hash);
+  }
+
+  function verifiedNativeCompactStructuredCandidate(active, current, scope) {
+    if (current?.reason !== "fresh-roleless-compact-div-v248"
+        || !scope?.isConnected || !current.latest?.isConnected
+        || current.latest !== current.rolelessHeading?.nextElementSibling
+        || !current.rolelessHeading?.isConnected || !current.rolelessUserHeading?.isConnected
+        || typeof active.baselineFinishActions?.has !== "function"
+        || active.baselineRolelessHeadings?.has(current.rolelessHeading)
+        || active.baselineRolelessHeadings?.has(current.rolelessUserHeading)
+        || !turnFollows(current.rolelessUserHeading, current.rolelessHeading)
+        || !turnFollows(current.rolelessHeading, current.latest)) return null;
+    const expected = nativeCompactStructuredMarkdown(scope,current.latest);
+    if (!expected) { active.nativeStructuredAbortReason = "structured-coverage-unverified"; return null; }
+    // compareDocumentPosition(FOLLOWING) alone also matches DESCENDANTS.
+    // Code copy/toggle controls inside the exact assistant body never prove
+    // reply completion. Require a fresh, external, bounded reply-level
+    // action after every structural block and before any later turn.
+    const headings = [...document.querySelectorAll("main h4,[role='main'] h4,#thread h4")];
+    const nextRole = headings.find(node => node !== current.rolelessHeading
+      && /^(?:You said|你说|你发送|ChatGPT said|ChatGPT\s*说)\s*[:：]$/i.test(normalize(node.innerText || node.textContent))
+      && turnFollows(current.rolelessHeading,node));
+    const action = responseFinishActions().find(button => {
+      if (active.baselineFinishActions?.has(button) || !button.isConnected
+          || scope.contains(button) || current.latest.contains(button)
+          || !turnFollows(scope,button) || (nextRole && !turnFollows(button,nextRole))) return false;
+      const label = String(button.getAttribute("aria-label") || "").trim();
+      const testId = String(button.getAttribute("data-testid") || "");
+      if (!/^(?:Copy|Copy response|Good response|Bad response|Regenerate|Try again|复制|复制回答|重新生成)$/i.test(label)
+          && !/^(?:copy-turn-action-button|good-response-turn-action-button|bad-response-turn-action-button|regenerate-turn-action-button)$/.test(testId)) return false;
+      const owner = replyScopeForFinishAction(scope,button);
+      if (!owner || !owner.contains(current.latest)) return false;
+      // No other structural body outside this exact native message may be
+      // skipped to reach a later toolbar. The sole role heading is allowed.
+      return [...owner.querySelectorAll("h1,h2,h3,h4,h5,h6,p,table,pre,blockquote")]
+        .filter(visible).every(block => scope.contains(block)
+          || block === current.rolelessHeading || block.contains(scope));
+    });
+    if (!action) { active.nativeStructuredAbortReason = "external-reply-action-unverified"; return null; }
+    active.nativeStructuredAbortReason = "verified-structured-candidate";
+    return {expected, action, scope, node:current.latest};
+  }
+
   function verifiedNativeIdentityAbortedShortCandidate(active,current,generating) {
     const text=normalize(String(current?.text||""));
+    const structured = current?.reason === "fresh-roleless-compact-div-v248";
+    if (structured) active.nativeStructuredAbortReason = "base-gates-unverified";
     const terminalText=normalize(String(active?.networkTerminalText||""));
     const observed=normalize(String(active?.networkObservedText||""));
     const streamId=String(active?.networkTerminalStreamId||"");
@@ -1754,7 +1982,7 @@
         || !active?.nativeMessageIdentityBound
         || active.nativeMessageIdentityReason!=="verified-native-message-id"
         || !scope?.isConnected
-        || current?.reason!=="fresh-roleless-short-answer-v245"
+        || (!structured && current?.reason!=="fresh-roleless-short-answer-v245")
         || !current?.isNew || !current.latest?.isConnected || !visible(current.latest)
         || !(scope===current.latest || scope.contains?.(current.latest))
         || !active.networkStreamSeen || !streamId
@@ -1768,8 +1996,8 @@
         || text.length<3 || text.length>220
         || terminalText.length<3 || terminalText.length>180
         || observed.length<3 || observed.length>180
-        || !shortRolelessSourceOverlap(text,terminalText)
-        || !shortRolelessSourceOverlap(text,observed)
+        || (!structured && !shortRolelessSourceOverlap(text,terminalText))
+        || (!structured && !shortRolelessSourceOverlap(text,observed))
         || transientText(text) || internalToolPayload(text)
         || (active.promptNormalized && text.length>20
           && text.includes(active.promptNormalized.slice(0,100)))) return null;
@@ -1777,8 +2005,17 @@
     if(!identity?.ok || identity.node!==scope || identity.candidate_count!==1) return null;
     const scopeText=normalize(scope.innerText||scope.textContent||"");
     if(!scopeText || !scopeText.includes(text)) return null;
+    const proof = structured ? verifiedNativeCompactStructuredCandidate(active,current,scope) : null;
+    if (structured && (!proof || errorAt <= terminalAt || terminalAt < active.submitStartedAt
+        || Number(active.networkObservedAt || 0) < active.submitStartedAt
+        || !structuredNativeSourceCovers(proof.expected,active.networkTerminalText)
+        || !structuredNativeSourceCovers(proof.expected,active.networkObservedText))) {
+      if (proof) active.nativeStructuredAbortReason = "same-stream-structure-unverified";
+      return null;
+    }
     return {node:current.latest,scope,text,terminalText,observed,streamId,
-      terminalSource,error,reason:"verified-native-message-id-aborted-sse-v291"};
+      terminalSource,error,structured:proof,
+      reason:proof ? "verified-native-message-id-structured-aborted-sse-v291" : "verified-native-message-id-aborted-sse-v291"};
   }
 
   // v246: The redesigned roleless page puts a COMPLETE rich assistant DIV
@@ -3293,6 +3530,8 @@
     let abortedRenderedCandidateSince = null;
     let lastAbortedRenderedCaptureAt = 0;
     let nativeIdentityAbortCandidate = "";
+    let nativeIdentityAbortStructuredProof=null;
+    let nativeIdentityAbortStructuredAck=null;
     let nativeIdentityAbortCandidateSince = null;
     let lastNativeIdentityAbortCaptureAt = 0;
     let lastNativeIdentityFinalCaptureAttemptAt = 0;
@@ -3827,21 +4066,34 @@
           const scope=nativeIdentityAbort.scope;
           const identity=globalThis.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__
             ?.resolveRequest?.(active,nativeIdentityAbort.node,document,visible);
-          const validCapture=normalizedCapture.length>=3 && normalizedCapture.length<=220
-            && normalizedCapture===normalize(nativeIdentityAbort.text)
-            && shortRolelessSourceOverlap(normalizedCapture,nativeIdentityAbort.terminalText)
-            && shortRolelessSourceOverlap(normalizedCapture,nativeIdentityAbort.observed)
+          const structure = nativeIdentityAbort.structured;
+          const refreshedStructure = structure
+            ? verifiedNativeIdentityAbortedShortCandidate(active,current,generating)?.structured : null;
+          const validCapture=(structure
+            ? structuredNativeCaptureMatches(structure,capturedText)
+              && refreshedStructure?.scope===scope && refreshedStructure?.action===structure.action
+              && refreshedStructure?.expected.markdown===structure.expected.markdown
+            : normalizedCapture.length>=3 && normalizedCapture.length<=220
+              && normalizedCapture===normalize(nativeIdentityAbort.text)
+              && shortRolelessSourceOverlap(normalizedCapture,nativeIdentityAbort.terminalText)
+              && shortRolelessSourceOverlap(normalizedCapture,nativeIdentityAbort.observed))
             && scope?.isConnected && scope.contains?.(nativeIdentityAbort.node)
             && identity?.ok && identity.node===scope && identity.candidate_count===1
             && !generating && !upstreamStillWorking() && !promptStillPresent(active);
           if(!validCapture) {
+            if (structure) active.nativeStructuredAbortReason = "structured-markdown-or-live-proof-mismatch";
+            nativeIdentityAbortStructuredAck=null;
             nativeIdentityAbortCandidate="";
             nativeIdentityAbortCandidateSince=null;
-          } else if(capturedText!==nativeIdentityAbortCandidate) {
+          } else if(capturedText!==nativeIdentityAbortCandidate
+              || (structure && (nativeIdentityAbortStructuredProof?.scope!==scope
+                || nativeIdentityAbortStructuredProof?.action!==structure.action))) {
             nativeIdentityAbortCandidate=capturedText;
+            nativeIdentityAbortStructuredProof=structure;
+            nativeIdentityAbortStructuredAck=null;
             nativeIdentityAbortCandidateSince=abortedReplyMonotonicNow();
           } else if(abortedReplyStableSince(nativeIdentityAbortCandidateSince,
-              {shortTextVerified:true})) {
+              {shortTextVerified:!structure})) {
             const bounded=assistantOnlyReplyText(active,capturedText);
             if(bounded.pending) {
               await diagnostic(active,"native-id-aborted-terminal-await-boundary",{
@@ -3852,9 +4104,10 @@
               continue;
             }
             const finalText=String(bounded.text||"").trim();
-            if(finalText.length<3 || finalText.length>220
-                || !shortRolelessSourceOverlap(finalText,nativeIdentityAbort.terminalText)
-                || !shortRolelessSourceOverlap(finalText,nativeIdentityAbort.observed)
+            if((structure ? !structuredNativeCaptureMatches(structure,finalText)
+                : finalText.length<3 || finalText.length>220
+                  || !shortRolelessSourceOverlap(finalText,nativeIdentityAbort.terminalText)
+                  || !shortRolelessSourceOverlap(finalText,nativeIdentityAbort.observed))
                 || internalToolPayload(finalText) || transientText(finalText)) {
               nativeIdentityAbortCandidate="";
               nativeIdentityAbortCandidateSince=null;
@@ -3862,7 +4115,10 @@
             }
             if(!(active.nativeFinalCaptureCommitted===true
                 && active.nativeChunkComplete===true
-                && !String(active.nativeTransportAckError||""))) {
+                && !String(active.nativeTransportAckError||"")
+                && (!structure || structuredNativeAckMatches(active,structure,nativeIdentityAbortStructuredAck)))) {
+              if (structure && active.nativeTransferInFlight?.final) continue;
+              const previousRevision=Number(active.nativeRevision||0);
               if(Date.now()-lastNativeIdentityFinalCaptureAttemptAt<nativeIdentityAbortFinalCaptureRetryMs) continue;
               lastNativeIdentityFinalCaptureAttemptAt=Date.now();
               let finalCaptureSettled=false;
@@ -3870,6 +4126,13 @@
                 native.capture(active,true).then(()=>{finalCaptureSettled=true;}),
                 delay(nativeIdentityAbortFinalCaptureTimeoutMs),
               ]);
+              if (structure && finalCaptureSettled && active.nativeFinalCaptureCommitted===true
+                  && active.nativeChunkComplete===true && !active.nativeTransportAckError
+                  && Number(active.nativeRevision||0)>previousRevision) {
+                nativeIdentityAbortStructuredAck={scope,action:structure.action,
+                  markdown:structure.expected.markdown,requestId:active.requestId,
+                  streamId:nativeIdentityAbort.streamId,revision:active.nativeRevision,hash:active.nativeLastHash};
+              }
               if(!finalCaptureSettled) {
                 await diagnostic(active,"native-id-aborted-terminal-final-capture-timeout",{
                   response_recovery_revision:291,
@@ -3881,7 +4144,9 @@
             }
             if(active.nativeFinalCaptureCommitted!==true
                 || active.nativeChunkComplete!==true
-                || String(active.nativeTransportAckError||"")) {
+                || String(active.nativeTransportAckError||"")
+                || (structure && !structuredNativeAckMatches(active,structure,nativeIdentityAbortStructuredAck))) {
+              if (structure) active.nativeStructuredAbortReason = "structured-final-ack-unverified";
               await diagnostic(active,"native-id-aborted-terminal-await-final-ack",{
                 response_recovery_revision:291,
                 response_recovery_native_identity_bound:true,
@@ -3895,7 +4160,13 @@
             const finalCaptureText=String(finalCapture?.text||"").trim();
             const finalIdentity=globalThis.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__
               ?.resolveRequest?.(active,nativeIdentityAbort.node,document,visible);
-            if(normalize(finalCaptureText)!==normalizedCapture
+            const freshStructure = structure
+              ? verifiedNativeIdentityAbortedShortCandidate(active,current,generating)?.structured : null;
+            if((structure ? !structuredNativeCaptureMatches(structure,finalCaptureText)
+                    || !structuredNativeAckMatches(active,structure,nativeIdentityAbortStructuredAck)
+                    || freshStructure?.scope!==scope || freshStructure?.action!==structure.action
+                    || freshStructure?.expected.markdown!==structure.expected.markdown
+                  : normalize(finalCaptureText)!==normalizedCapture)
                 || !scope?.isConnected || !scope.contains?.(nativeIdentityAbort.node)
                 || !finalIdentity?.ok || finalIdentity.node!==scope
                 || finalIdentity.candidate_count!==1
@@ -3918,7 +4189,10 @@
               diagnostics:{
                 response_terminal_source:"verified-aborted-sse-native-message-id-v291",
                 response_terminal_dom_reconciled:true,
-                response_integrity_evidence:"explicit-sse-terminal+unique-native-message-id+4.5s-stable+committed-final-snapshot-ack",
+                response_integrity_evidence:structure
+                  ? "explicit-sse-terminal+unique-native-message-id+ordered-structured-markdown+external-reply-action+stable+committed-final-snapshot-ack"
+                  : "explicit-sse-terminal+unique-native-message-id+4.5s-stable+committed-final-snapshot-ack",
+                response_terminal_structured_native_v1:Boolean(structure),
                 response_terminal_final_chars:finalText.length,
                 response_terminal_network_chars:nativeIdentityAbort.terminalText.length,
                 response_terminal_stable_ms:abortedReplyStableElapsedMs(nativeIdentityAbortCandidateSince),
@@ -3943,6 +4217,8 @@
           });
         }
       } else if(!nativeIdentityAbort) {
+        nativeIdentityAbortStructuredProof=null;
+        nativeIdentityAbortStructuredAck=null;
         nativeIdentityAbortCandidate="";
         nativeIdentityAbortCandidateSince=null;
       }
@@ -4249,6 +4525,7 @@
               && active.networkTerminalStreamId === active.networkUnverifiedStreamId
               && active.nativeVerifiedReplyScope?.isConnected),
             native_identity_abort_candidate_seen: Boolean(nativeIdentityAbortCandidate),
+            native_structured_abort_gate: String(active.nativeStructuredAbortReason || "").slice(0,60),
             native_identity_abort_candidate_stable_ms: nativeIdentityAbortCandidateSince === null
               ? 0 : Math.max(0, abortedReplyMonotonicNow() - nativeIdentityAbortCandidateSince),
             native_identity_abort_final_capture_attempted: Number(lastNativeIdentityFinalCaptureAttemptAt || 0) > 0,

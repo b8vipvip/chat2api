@@ -132,15 +132,15 @@ def test_workflow_dispatch_ci_isolated_from_main_push_concurrency():
     assert "cancel-in-progress: true" in workflow
 
 
-def test_reconcile_reuses_exact_sha_success_after_main_has_advanced():
+def test_reconcile_reuses_exact_sha_run_after_main_has_advanced():
     workflow = (ROOT / ".github" / "workflows" / "gptauto-reconcile.yml").read_text(encoding="utf-8")
     plan = workflow.split("- name: Resolve and dispatch canonical post-merge validation gate", 1)[1]
     plan = plan.split("- name: Wait for terminal post-merge validation gates", 1)[0]
-    existing_success = plan.index("existing_success=")
-    reuse_branch = plan.index('if [[ -n "$existing_success" ]]; then')
+    select_reusable = plan.index('validation_run_id="$(reusable_id')
+    reuse_branch = plan.index('if [[ -n "$validation_run_id" ]]; then')
     branch_tip_guard = plan.index("current_main=")
-    assert existing_success < reuse_branch < branch_tip_guard
-    assert "no exact-SHA success exists" in plan
+    assert select_reusable < reuse_branch < branch_tip_guard
+    assert "no reusable exact-SHA validation exists" in plan
 
 
 def test_reconcile_has_one_terminal_evidence_path():

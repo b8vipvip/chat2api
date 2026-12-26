@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -138,7 +139,7 @@ def github_ci_succeeded(repo: str, sha: str, checks: tuple[str, ...]) -> bool:
     """Compatibility wrapper; only exact-SHA completed successes pass."""
     try:
         return github_ci_status(repo, sha, checks)[0] == "success"
-    except (OSError, ValueError, TimeoutError):
+    except (OSError, ValueError, TimeoutError, http.client.HTTPException):
         return False
 
 
@@ -156,9 +157,10 @@ def wait_for_github_ci_result(repo: str, sha: str, checks: tuple[str, ...],
         try:
             status, detail, failed_check = github_ci_status(repo, sha, checks)
             consecutive_api_errors = 0
-        except (OSError, ValueError, TimeoutError) as error:
+        except (OSError, ValueError, TimeoutError, http.client.HTTPException) as error:
             consecutive_api_errors += 1
-            detail = "GitHub Actions API unavailable (" + str(consecutive_api_errors) + "/3): " + str(error)[:240]
+            detail = ("GitHub Actions API unavailable (" + str(consecutive_api_errors)
+                      + "/3): " + type(error).__name__ + ": " + str(error)[:240])
             if consecutive_api_errors >= 3:
                 print("GPTAuto exact-SHA CI unavailable: " + detail,
                       file=sys.stderr, flush=True)

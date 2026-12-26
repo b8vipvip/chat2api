@@ -41,9 +41,129 @@ slot_lock() {
   flock -x 9
 }
 
+# Keep this check inside the same flock as profile/unit creation. Python's
+# controller-side probe alone cannot exclude artifacts appearing while this
+# helper waits for a concurrent lifecycle operation to release the lock.
+slot_provision_guard() {
+  /usr/bin/python3 -I - "$1" "$SLOT" "$SERVER_URL" "$PROFILE_DIR" "$DISPLAY_NUM" "$CDP_PORT" "$CHROME_UNIT" "$XVFB_UNIT" <<'PROVISION_GUARD_PY'
+import json
+from pathlib import Path
+import stat
+import subprocess
+import sys
+
+mode, raw_slot, worker_id, profile, display, raw_port, chrome_unit, xvfb_unit = sys.argv[1:]
+slot, port = int(raw_slot), int(raw_port)
+
+def fail(reason):
+    print("slot_provision_guard:" + reason, file=sys.stderr)
+    raise SystemExit(9)
+
+if (mode not in {"new", "owned"} or not 2 <= slot <= 32
+        or not worker_id.startswith("wrk_") or len(worker_id) > 120):
+    fail("invalid_provision_identity")
+# All other arguments are constructed above from the fixed Slot mapping.
+# Refuse ambiguity even if a root caller accidentally passes mismatched data.
+if (profile != f"/home/chat2api/.config/chat2api-chrome-worker-{slot:02d}"
+        or display != str(98 + slot) or port != 9221 + slot
+        or chrome_unit != f"chat2api-chrome-slot{slot}.service"
+        or xvfb_unit != f"chat2api-xvfb-slot{slot}.service"):
+    fail("slot_mapping_mismatch")
+
+registry = Path("/var/lib/chat2api-worker/controller/workers.json")
+try:
+    info = registry.lstat()
+except FileNotFoundError:
+    payload = {"workers": []}
+except OSError:
+    fail("registry_unverified")
+else:
+    if not stat.S_ISREG(info.st_mode):
+        fail("registry_not_regular")
+    try:
+        payload = json.loads(registry.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        # A registry observed and then lost during the read is not first boot.
+        fail("registry_unverified")
+if not isinstance(payload, dict) or not isinstance(payload.get("workers"), list):
+    fail("registry_schema_invalid")
+ids, slots = set(), set()
+match = None
+for row in payload["workers"]:
+    if (not isinstance(row, dict) or not isinstance(row.get("worker_id"), str)
+            or not row["worker_id"].startswith("wrk_")
+            or type(row.get("worker_slot")) is not int or not 2 <= row["worker_slot"] <= 32
+            or row["worker_id"] in ids or row["worker_slot"] in slots):
+        fail("registry_identity_invalid")
+    ids.add(row["worker_id"])
+    slots.add(row["worker_slot"])
+    if row["worker_id"] == worker_id and row["worker_slot"] == slot:
+        match = row
+if mode == "owned":
+    if match is None:
+        fail("exact_registry_owner_unverified")
+    sys.exit(0)
+if worker_id in ids or slot in slots:
+    fail("new_slot_ownership_changed")
+
+units = (chrome_unit, xvfb_unit)
+paths = [
+    ("profile", Path(profile)),
+    ("display_socket", Path("/tmp/.X11-unix") / ("X" + display)),
+    ("display_lock", Path("/tmp") / (".X" + display + "-lock")),
+]
+for unit in units:
+    paths.append(("unit_file", Path("/etc/systemd/system") / unit))
+    paths.append(("unit_wants", Path("/etc/systemd/system/multi-user.target.wants") / unit))
+for label, path in paths:
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        fail(label + "_unverified")
+    else:
+        fail(label + "_present")
+
+def probe(args, reason):
+    try:
+        result = subprocess.run(args, capture_output=True, text=True, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        fail(reason)
+    if result.returncode != 0 or result.stderr.strip():
+        fail(reason)
+    return result.stdout
+
+for unit in units:
+    output = probe(["systemctl", "show", "--property=LoadState", "--property=ActiveState", unit],
+                   "unit_state_unverified")
+    states = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+    if not states.get("LoadState") or not states.get("ActiveState"):
+        fail("unit_state_unverified")
+    if states["LoadState"] != "not-found" or states["ActiveState"] not in {"inactive", "failed"}:
+        fail("unit_still_present_or_active")
+
+output = probe(["ps", "-ww", "-u", "chat2api", "-o", "args="], "process_state_unverified")
+for line in output.splitlines():
+    args = line.split()
+    if not args:
+        continue
+    uses_profile = "--user-data-dir=" + profile in args or any(
+        left == "--user-data-dir" and right == profile for left, right in zip(args, args[1:]))
+    uses_display = Path(args[0]).name == "Xvfb" and ":" + display in args[1:]
+    if uses_profile or uses_display:
+        fail("worker_process_present")
+if probe(["ss", "-ltnH", f"sport = :{port}"], "cdp_port_unverified").strip():
+    fail("cdp_listener_present")
+PROVISION_GUARD_PY
+}
+
 provision() {
   slot_lock
   (( SLOT >= 2 )) || { echo "slot 1 is provisioned by bootstrap" >&2; exit 2; }
+  # The fourth positional argument is an exact Worker identity for provision
+  # actions (used as SERVER_URL only by uninstall-device).
+  slot_provision_guard "$1"
   [[ -x /home/chat2api/.cache/chat2api-chrome-for-testing/chrome ]] || { echo "Chrome for Testing is not ready" >&2; exit 1; }
   [[ -f "$WORKER_DIR/scripts/linux_worker_slot_chrome_launcher.sh" ]] || { echo "slot Chrome launcher missing" >&2; exit 1; }
   if ss -ltnH "sport = :${CDP_PORT}" 2>/dev/null | grep -q . && ! systemctl is-active --quiet "$CHROME_UNIT"; then
@@ -705,7 +825,8 @@ case "$ACTION" in
   uninstall-device) uninstall_device ;;
   cleanup-device) cleanup_device ;;
   preview-cleanup|cleanup-cache-job) cleanup_device ;;
-  provision) provision ;;
+  provision) provision owned ;;
+  provision-new) provision new ;;
   initialize) initialize ;;
   restart-chrome) restart_chrome ;;
   restart-xvfb) restart_xvfb ;;

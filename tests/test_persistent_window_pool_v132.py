@@ -188,7 +188,7 @@ def test_admin_copy_describes_persistent_windows_without_legacy_helper_copy() ->
 def test_worker_extension_bundle_advertises_pool_contract() -> None:
     manifest = json.loads(text("chrome_extension/manifest.json"))
     source = text("chrome_extension/conversation_persistent_pool_v132.js")
-    assert manifest["version"] == "0.22.414"
+    assert manifest["version"] == "0.22.415"
     assert "async function ownsTab(tabId)" in source
     assert "state.ownsTab = ownsTab" in source
     assert "persistent prewarmed" in manifest["description"]
