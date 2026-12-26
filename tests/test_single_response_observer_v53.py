@@ -33,16 +33,16 @@ def test_runtime_contract_exposes_request_v6_plus_network_evidence():
     preflight = (EXT / "background_runtime_preflight_v48.js").read_text(encoding="utf-8")
     contract = (EXT / "content_runtime_contract_v48.js").read_text(encoding="utf-8")
     marker = (EXT / "content_bundle_marker_v48.js").read_text(encoding="utf-8")
-    assert 'CHROME_BRIDGE_BUNDLE_VERSION = "0.22.428"' in runtime
+    assert 'CHROME_BRIDGE_BUNDLE_VERSION = "0.22.429"' in runtime
     assert '"network_response_recovery": True' in runtime
-    assert 'const REQUIRED_BUNDLE = "0.22.428"' in preflight
+    assert 'const REQUIRED_BUNDLE = "0.22.429"' in preflight
     assert '"content_network_stream_recovery_v55.js"' in preflight
     assert '"content_request_v6.js"' in preflight
-    assert 'const REQUIRED_BUNDLE = "0.22.428"' in contract
+    assert 'const REQUIRED_BUNDLE = "0.22.429"' in contract
     assert 'request_v6' in contract
     assert 'network_stream_recovery_v55' in contract
     assert 'semanticHelper?.timer == null' in contract
-    assert 'bundle: "0.22.428"' in marker
+    assert 'bundle: "0.22.429"' in marker
 
 def test_native_rich_sidecar_does_not_replace_request_v6_terminal():
     manifest = json.loads((EXT / "manifest.json").read_text(encoding="utf-8"))
@@ -355,3 +355,19 @@ def test_structured_hidden_wrapper_detail_is_only_exact_observed_shape():
     dispatch = {}
     _merge_request_v6_dispatch_diagnostics(dispatch, diag)
     assert key not in dispatch
+
+
+def test_native_inert_hidden_widget_decoration_has_exact_local_proof():
+    request = (EXT / "content_request_v6.js").read_text(encoding="utf-8")
+    start = request.index("      let inertHiddenDecoration=null;")
+    end = request.index("        const control=node.closest(\"button\")", start)
+    helper = request[start:end]
+    for guard in (
+        "if (codeHeader)", "hiddenChildren.length===1", 'tag(hidden)==="DIV"',
+        "hidden.parentElement===widget", "scope.contains(hidden) && candidate.contains(hidden)",
+        'hidden.getAttribute("hidden")===""', "hidden.getAttributeNames().length===1",
+        'hidden.getAttributeNames()[0]==="hidden"', 'hidden.childNodes.length===0 && hidden.textContent===""',
+        "widgetVisible(widget)", "rect?.width===0 && rect?.height===0",
+        'getComputedStyle(hidden).display==="none"', "node===inertHiddenDecoration",
+    ):
+        assert guard in helper
