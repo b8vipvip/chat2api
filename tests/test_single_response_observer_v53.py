@@ -144,3 +144,64 @@ def test_native_exact_codemirror_widget_has_no_independent_terminal_authority():
         assert forbidden not in helper
     subprocess.run(["node", str(ROOT / "tests/native_widget_structured_code_v1.mjs")],
                    cwd=ROOT, check=True, timeout=30)
+
+
+def test_structured_coverage_gate_is_fixed_same_stream_error_diagnostic_only():
+    from app.broker import _merge_request_v6_dispatch_diagnostics, _worker_terminal_error_provenance
+
+    reasons = (
+        "structured-coverage-scope",
+        "structured-coverage-widget-geometry",
+        "structured-coverage-widget-owner",
+        "structured-coverage-widget-editor-identity",
+        "structured-coverage-widget-editor-shape",
+        "structured-coverage-widget-language",
+        "structured-coverage-widget-line-shape",
+        "structured-coverage-widget-line-content",
+        "structured-coverage-widget-copy-text",
+        "structured-coverage-widget-control-owner",
+        "structured-coverage-widget-control-label",
+        "structured-coverage-widget-control-visibility",
+        "structured-coverage-widget-icon-shape",
+        "structured-coverage-widget-icon-attributes",
+        "structured-coverage-widget-icon-reference",
+        "structured-coverage-widget-toolbar",
+        "structured-coverage-bounds",
+        "structured-coverage-widget-wrapper-structure",
+        "structured-coverage-widget-wrapper-attributes",
+        "structured-coverage-widget-language-badge",
+        "structured-coverage-widget-uncovered-text",
+        "structured-coverage-widget-unsupported",
+        "structured-coverage-semantic-unsupported",
+        "structured-coverage-block-scope",
+        "structured-coverage-uncovered-text",
+        "structured-coverage-unowned-control",
+        "structured-coverage-legacy-code",
+        "structured-coverage-table-shape",
+        "structured-coverage-prose-shape",
+    )
+    for gate in reasons:
+        assert len(gate) <= 60
+        diagnostics = {
+            "native_structured_abort_gate": gate,
+            "native_boundary_candidate_kind": "fresh-roleless-compact-div-v248",
+            "network_stream_id": "same",
+            "network_unverified_stream_id": "same",
+            "network_terminal_stream_id": "same",
+        }
+        event = {"type": "chat.error", "error_code": "network_stream_unverified_terminal",
+                 "diagnostics": diagnostics}
+        assert _worker_terminal_error_provenance(event)["native_structured_abort_gate"] == gate
+        for patch in (
+            {"network_stream_id": "other"}, {"network_terminal_stream_id": "old"},
+            {"network_unverified_stream_id": ""}, {"native_boundary_candidate_kind": "fresh-roleless-short-answer-v245"},
+            {"native_structured_abort_gate": "structured-coverage-private-user-text"},
+            {"native_structured_abort_gate": {"secret": "private"}},
+        ):
+            bad = {**event, "diagnostics": {**diagnostics, **patch}}
+            assert "native_structured_abort_gate" not in _worker_terminal_error_provenance(bad)
+        for patch in ({"type": "chat.completed"}, {"error_code": "unrelated"}):
+            assert "native_structured_abort_gate" not in _worker_terminal_error_provenance({**event, **patch})
+        dispatch = {}
+        _merge_request_v6_dispatch_diagnostics(dispatch, diagnostics)
+        assert "native_structured_abort_gate" not in dispatch
