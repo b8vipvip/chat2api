@@ -259,6 +259,16 @@ def test_delegated_admin_browser_navigation_permissions_csrf_and_revocation(tmp_
                 assert playground_response.value.ok
                 assert not page_errors
 
+                # Playground is outside the Web 用户端 navigation group; its
+                # hashchange deliberately collapses that group. Restore the
+                # visible navigation state established by _login via the real
+                # summary control before exercising invitation management.
+                root_page.wait_for_function(
+                    "() => location.hash === '#playground' && !document.getElementById('web-user-nav-group').open"
+                )
+                web_group = root_page.locator("#web-user-nav-group")
+                web_group.locator("summary").click()
+                root_page.locator('[data-view="registration-invitations"]').wait_for(state="visible")
                 _check_mobile_invitation_registration(browser, root_page, base_url)
 
                 accounts = {
