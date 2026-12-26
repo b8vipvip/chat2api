@@ -42,7 +42,13 @@ def test_window_manager_polling_exists_only_while_its_view_is_active() -> None:
     assert 'new AbortController()' in source
     assert 'function stopPolling()' in source
     assert 'function schedulePoll(' in source
-    assert 'if (!isActive() || document.hidden) return;' in source
+    schedule = source[source.index("  function schedulePoll("):source.index("  function installView(")]
+    assert schedule.count('if (!hasWindowAccess() || !isActive() || document.hidden) return;') == 2
+    assert 'const epoch = state.refreshEpoch;' in schedule
+    assert 'if (epoch === state.refreshEpoch && isActive() && !document.hidden) schedulePoll(POLL_MS);' in schedule
+    refresh = source[source.index("  async function refresh("):source.index("  async function capture(")]
+    assert 'if (!hasWindowAccess() || !isActive() || document.hidden) return null;' in refresh
+    assert 'const isCurrent = () => hasWindowAccess() && state.refreshEpoch === epoch && isActive() && !document.hidden;' in refresh
     assert 'signal:controller.signal' in source.replace(" ", "")
     assert 'if (location.hash !== "#window-manager") location.hash = "window-manager";' in source
     assert 'view !== "window-manager") stopPolling()' in source
