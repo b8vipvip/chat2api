@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import time
@@ -35,22 +36,42 @@ PUBLIC_MANIFEST = f"https://github.com/{REPOSITORY}/releases/download/{TAG}/imag
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def public_get(url, *, limit=1024 * 1024):
-    # Fixed public URLs only; do not use gh token, curlrc, auth, cookies or
-    # registry credentials. HTTPS redirects are needed for GitHub CDN assets.
-    if url not in (PUBLIC_API + "/releases/tags/" + TAG,
-                   PUBLIC_API + "/commits/" + TAG, PUBLIC_MANIFEST):
+def public_get(url, *, limit=1024 * 1024, metadata_token=""):
+    # The ephemeral repository token may be used ONLY for fixed api.github.com
+    # metadata GETs, never for redirects, asset downloads or the Docker daemon.
+    metadata = url in (PUBLIC_API + "/releases/tags/" + TAG, PUBLIC_API + "/commits/" + TAG)
+    if not metadata and url != PUBLIC_MANIFEST:
         raise ValueError("unexpected public evidence URL")
-    accept = "application/octet-stream" if url == PUBLIC_MANIFEST else "application/vnd.github+json"
-    result = subprocess.run(
-        ["curl", "--disable", "--noproxy", "*", "--proto", "=https",
-         "--proto-redir", "=https", "--location", "--silent", "--show-error",
-         "--fail", "--connect-timeout", "10", "--max-time", "45",
-         "--max-filesize", str(limit), "-H", "Accept: " + accept, url],
-        check=True, timeout=50, capture_output=True,
-    )
-    return result.stdout
-
+    args = ["curl", "--disable", "--noproxy", "*", "--proto", "=https",
+            "--proto-redir", "=https", "--silent", "--show-error",
+            "--fail", "--connect-timeout", "10", "--max-time", "45",
+            "--max-filesize", str(limit)]
+    config = b""
+    if metadata:
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", metadata_token):
+            raise ValueError("missing/invalid scoped GitHub metadata token")
+        # Header enters curl via stdin config, not process arguments/traceback.
+        # Never follow a redirect for authenticated metadata.
+        config = f'header = "Authorization: Bearer {metadata_token}"\n'.encode()
+        args += ["--config", "-", "-H", "Accept: application/vnd.github+json"]
+    else:
+        args += ["--location", "-H", "Accept: application/octet-stream"]
+    marker = b"\n__HTTP__"
+    args += ["--write-out", "\\n__HTTP__%{http_code}:%header{x-ratelimit-remaining}\\n", url]
+    result = subprocess.run(args, input=config, check=False, timeout=50, capture_output=True)
+    body, separator, trailer = result.stdout.rpartition(marker)
+    matched = re.fullmatch(rb"([0-9]{3}):([0-9]*)\n", trailer) if separator else None
+    status = matched.group(1).decode() if matched else "unknown"
+    remaining = matched.group(2).decode() if matched else ""
+    if result.returncode or status != "200":
+        # Never include curl config, response body or raw stderr in logs.
+        detail = f"HTTP {status}, curl exit {result.returncode}"
+        if remaining:
+            detail += f", rate remaining {remaining}"
+        raise ValueError(f"official {'metadata' if metadata else 'asset'} GET failed: {detail}")
+    if metadata:
+        print(f"Official release metadata HTTP {status}, rate remaining {remaining or 'unreported'}", flush=True)
+    return body
 
 def verify_public_manifest(get=public_get):
     release = strict_json(get(PUBLIC_API + "/releases/tags/" + TAG))
@@ -99,7 +120,12 @@ def main():
     if not config or not Path(config).is_dir() or any(Path(config).iterdir()):
         raise ValueError("acceptance requires a fresh empty Docker configuration")
     check_production_helper()
-    payload, references = verify_public_manifest()
+    # Pop token before any Docker command or asset request; only the fixed
+    # metadata client closure retains it in process memory.
+    metadata_token = os.environ.pop("GITHUB_API_METADATA_TOKEN", "")
+    def metadata_get(url, **kwargs):
+        return public_get(url, metadata_token=metadata_token if url != PUBLIC_MANIFEST else "", **kwargs)
+    payload, references = verify_public_manifest(metadata_get)
     # This also enforces the exact default local Unix socket and rejects
     # explicit Docker host/context/TLS/API overrides via production code.
     engine_pull_command(references["chat2api"])
@@ -151,7 +177,7 @@ def main():
         if inspect_verified_image(name, reference, SOURCE_SHA) != verified[name]:
             raise ValueError(f"{name} identity changed after verified Engine pull")
     # Confirm the public identity did not change while the two bounded pulls ran.
-    final_payload, final_references = verify_public_manifest()
+    final_payload, final_references = verify_public_manifest(metadata_get)
     if final_payload != payload or final_references != references:
         raise ValueError("official release manifest changed during hosted acceptance")
     print(json.dumps({"source": SOURCE_SHA, "release": TAG, "manifest": ASSET_SHA,
