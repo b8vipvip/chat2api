@@ -108,6 +108,21 @@ function makeFixture(variant="good"){
   if(variant==="foreign-editable")outer.append(new El("div",{contenteditable:"true"},["secret"]));
   if(variant==="nested-line")content.append(new El("div",{},[new El("div",{class:"cm-line"},["old"])]));
   if(variant==="hidden-line")line.attrs.hidden="";
+  if(variant==="conflicting-label")run.attrs.title="private title";
+  if(variant==="form-association")run.attrs.form="private form";
+  if(variant==="formaction")run.attrs.formaction="private action";
+  if(variant==="aria-controls")run.attrs["aria-controls"]="private id";
+  if(variant==="aria-labelledby")run.attrs["aria-labelledby"]="private id";
+  if(variant==="aria-describedby")run.attrs["aria-describedby"]="private id";
+  if(variant==="aria-haspopup")run.attrs["aria-haspopup"]="true";
+  if(variant==="bad-type")run.attrs.type="submit";
+  if(variant==="bad-role")run.attrs.role="menuitem";
+  if(variant==="bad-pressed")run.attrs["aria-pressed"]="false";
+  if(variant==="bad-wrap-pressed")wrap.attrs["aria-pressed"]="mixed";
+  if(variant==="run-text")run.append(new Text("Run"));
+  if(variant==="copy-text")copy.append(new Text("private text"));
+  if(variant==="missing-copy")chrome.childNodes.splice(chrome.childNodes.indexOf(copy),1);
+  if(variant==="missing-multiple")chrome.childNodes.splice(1,2);
   if(variant==="unknown-control")run.attrs["aria-label"]="Open history";
   if(variant==="unlabelled-control")delete run.attrs["aria-label"];
   if(variant==="extra-body")outer.append(new El("p",{},["foreign body"]));
@@ -188,8 +203,23 @@ const rejectionReasons={
   "foreign-editable":"widget-wrapper-structure",
   "nested-line":"widget-line-shape",
   "hidden-line":"widget-line-shape",
-  "unknown-control":"widget-control-label",
-  "unlabelled-control":"widget-control-label",
+  "unknown-control":"control-unknown-label",
+  "unlabelled-control":"control-no-label",
+  "conflicting-label":"control-run-label-conflict",
+  "form-association":"control-run-form-association",
+  "formaction":"control-run-form-association",
+  "aria-controls":"control-run-aria-controls",
+  "aria-labelledby":"control-run-aria-labelledby",
+  "aria-describedby":"control-run-aria-describedby",
+  "aria-haspopup":"control-run-aria-haspopup",
+  "bad-type":"control-run-type",
+  "bad-role":"control-run-role",
+  "bad-pressed":"control-run-pressed",
+  "bad-wrap-pressed":"control-wrap-pressed",
+  "run-text":"control-run-text-mismatch",
+  "copy-text":"control-copy-text-mismatch",
+  "missing-copy":"control-missing-copy",
+  "missing-multiple":"control-missing-multiple",
   "extra-body":"widget-wrapper-structure",
   "extra-text":"widget-uncovered-text",
   "outside-widget":"semantic-unsupported",
@@ -199,12 +229,12 @@ const rejectionReasons={
   "icon-query":"widget-icon-reference",
   "svg-handler":"widget-icon-attributes",
   "wrong-svg-hidden":"widget-icon-shape",
-  "foreign-svg":"widget-control-label",
+  "foreign-svg":"control-run-text-mismatch",
   "foreign-link":"widget-wrapper-structure",
   "unknown-media":"widget-wrapper-structure",
   "misnested":"widget-owner",
   "bad-hidden":"widget-control-visibility",
-  "duplicate-control":"widget-control-label",
+  "duplicate-control":"control-run-duplicate",
   "wrong-toolbar-role":"widget-toolbar",
   "wrong-toolbar-marker":"widget-toolbar",
   "foreign-role":"widget-wrapper-structure",

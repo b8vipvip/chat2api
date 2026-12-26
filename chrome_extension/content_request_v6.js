@@ -1847,26 +1847,39 @@
       const ticks="\x60".repeat(Math.max(3,...[...body.matchAll(/\x60+/g)].map(hit=>hit[0].length+1)));
       const markdown=ticks+language+"\n"+body+"\n"+ticks;
       const controls=new Map();
+      const controlKinds=new Map([["Enable word wrap","wrap"],["Copy code","copy"],
+        ["Run code","run"],["Scroll to bottom","scroll"]]);
       for (const button of widget.querySelectorAll("button")) {
         if (tag(button)!=="BUTTON" || !outer.contains(button) || editor.contains(button)
             || button.parentElement?.closest("button,[role='button']")) return rejectCoverage("structured-coverage-widget-control-owner");
         const aria=button.getAttribute("aria-label"), title=button.getAttribute("title");
         const label=aria||title;
-        if (!namedControls.has(label) || (aria!==null && aria!==label) || (title!==null && title!==label)
-            || controls.has(label) || button.getAttribute("form")!==null
-            || button.getAttribute("formaction")!==null || button.getAttribute("aria-controls")!==null
-            || button.getAttribute("aria-labelledby")!==null || button.getAttribute("aria-describedby")!==null
-            || button.getAttribute("aria-haspopup")!==null
-            || (button.getAttribute("type")!==null && button.getAttribute("type")!=="button")
-            || (button.getAttribute("role")!==null && button.getAttribute("role")!=="button")
-            || (button.getAttribute("aria-pressed")!==null
-                && (label!=="Enable word wrap" || !/^(true|false)$/.test(button.getAttribute("aria-pressed")))))
-          return rejectCoverage("structured-coverage-widget-control-label");
+        if (!label) return rejectCoverage("structured-coverage-control-no-label");
+        if (!namedControls.has(label)) return rejectCoverage("structured-coverage-control-unknown-label");
+        // Classify only positively known control kinds and fixed attribute
+        // categories; never emit the live label, visible text or attr value.
+        const kind=controlKinds.get(label);
+        const rejectControl=cause=>rejectCoverage("structured-coverage-control-"+kind+"-"+cause);
+        if ((aria!==null && aria!==label) || (title!==null && title!==label))
+          return rejectControl("label-conflict");
+        if (controls.has(label)) return rejectControl("duplicate");
+        if (button.getAttribute("form")!==null || button.getAttribute("formaction")!==null)
+          return rejectControl("form-association");
+        for (const relation of ["aria-controls","aria-labelledby","aria-describedby","aria-haspopup"]) {
+          if (button.getAttribute(relation)!==null) return rejectControl(relation);
+        }
+        if (button.getAttribute("type")!==null && button.getAttribute("type")!=="button")
+          return rejectControl("type");
+        if (button.getAttribute("role")!==null && button.getAttribute("role")!=="button")
+          return rejectControl("role");
+        if (button.getAttribute("aria-pressed")!==null
+            && (label!=="Enable word wrap" || !/^(true|false)$/.test(button.getAttribute("aria-pressed"))))
+          return rejectControl("pressed");
         if (label==="Scroll to bottom") {
           if (button.getAttribute("aria-hidden")!=="true" || button.getAttribute("tabindex")!=="-1") return rejectCoverage("structured-coverage-widget-control-visibility");
         } else if (!widgetVisible(button)) return rejectCoverage("structured-coverage-widget-control-visibility");
         const buttonText=normalize(button.textContent);
-        if (buttonText && buttonText!==label) return rejectCoverage("structured-coverage-widget-control-label");
+        if (buttonText && buttonText!==label) return rejectControl("text-mismatch");
         const nested=[...button.querySelectorAll("*")];
         const svgs=nested.filter(node=>tag(node)==="SVG");
         const uses=nested.filter(node=>tag(node)==="USE");
@@ -1893,7 +1906,11 @@
         if (!sprite || sprite[1]!==namedControls.get(label)) return rejectCoverage("structured-coverage-widget-icon-reference");
         controls.set(label,button);
       }
-      if (controls.size!==namedControls.size) return rejectCoverage("structured-coverage-widget-control-label");
+      if (controls.size!==namedControls.size) {
+        const missing=[...controlKinds].filter(([label])=>!controls.has(label)).map(([,kind])=>kind);
+        return rejectCoverage(missing.length===1 ? "structured-coverage-control-missing-"+missing[0]
+          : "structured-coverage-control-missing-multiple");
+      }
       const toolbar=exactOne(widget,"[data-code-block-controls]");
       if (tag(toolbar)!=="DIV" || !widgetVisible(toolbar)
           || !outer.contains(toolbar) || editor.contains(toolbar)
