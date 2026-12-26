@@ -29,6 +29,7 @@ class El {
   get textContent(){return this.childNodes.map(n=>n.textContent).join("");}
   get innerText(){return this.childNodes.map(n=>n.textContent).join(" ");}
   get nextElementSibling(){const a=this.parentElement?.children||[];return a[a.indexOf(this)+1]||null;}
+  getAttributeNames(){return Object.keys(this.attrs);}
   getAttribute(key){return this.attrs[key]??null;}
   contains(target){for(let n=target;n;n=n.parentElement)if(n===this)return true;return false;}
   matches(selector){
@@ -56,7 +57,7 @@ class El {
 }
 
 const markdown="# **Check**\n\n| Name | Value |\n| --- | --- |\n| A | 7 |\n\n```python\nprint(7)\n```\n\n> Verified\n\nEND-TEST-17";
-function fixture({outside=true,early=false,foreign=false,old=false,network=markdown,terminal=markdown,markAt=140,errorAt=150,extra=false,badgeLabel="Python",unrelatedInline=false}={}){
+function fixture({nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={},scopeStyle={},outside=true,early=false,foreign=false,old=false,network=markdown,terminal=markdown,markAt=140,errorAt=150,extra=false,badgeLabel="Python",unrelatedInline=false}={}){
   const id="2115ac8a-f0a0-4d81-a392-a8e02bbc9971";
   const user=new El("h4",{"data-conversation-role":"user"},["You said:"]);
   const heading=new El("h4",{"data-conversation-role":"assistant"},["ChatGPT said:"]);
@@ -76,8 +77,11 @@ function fixture({outside=true,early=false,foreign=false,old=false,network=markd
       ...(unrelatedInline?[new El("span",{},["unrelated inline text"])]:[])]),quote,tail]);
   const scope=new El("div",{"data-chatgpt-selection-message-id":id},
     [new El("div",{"data-markdown-text-style":"assistant-message"},[dil])]);
+  scope.style=scopeStyle;
+  const selected=nested?new El("div",wrapperAttrs,[scope,...(wrapperExtra?[wrapperExtra]:[])]):scope;
+  if(nested)selected.style=wrapperStyle;
   const wrap=new El("article",{"data-chatgpt-search-message-ids":id},
-    early?[heading,outerCopy,scope]:outside?[heading,scope,outerCopy]:[heading,scope]);
+    early?[heading,outerCopy,selected]:outside?[heading,selected,outerCopy]:[heading,selected]);
   const main=new El("main",{},[new El("article",{},[user]),wrap]);
   if (extra) wrap.append(new El("p",{},["uncovered late block"]));
   if (foreign) {
@@ -94,7 +98,8 @@ function fixture({outside=true,early=false,foreign=false,old=false,network=markd
     Node:{TEXT_NODE:3,ELEMENT_NODE:1},Element:El,
     document:{querySelectorAll:s=>s.includes("main h4")?main.querySelectorAll("h4"):main.querySelectorAll(s)},
     normalize:x=>String(x||"").replace(/\s+/g," ").trim(),
-    visible:()=>true,upstreamStillWorking:()=>false,promptStillPresent:()=>false,
+    getComputedStyle:node=>({visibility:"visible",display:"block",opacity:"1",contentVisibility:"visible",...node.style}),
+    visible:node=>node?.getAttribute?.("hidden")===null,upstreamStillWorking:()=>false,promptStillPresent:()=>false,
     transientText:()=>false,internalToolPayload:()=>false,
     turnFollows:(a,b)=>flatten().indexOf(a)<flatten().indexOf(b),
     responseFinishActions:()=>[innerCopy,innerOther,...(outside||early?[outerCopy]:[])],
@@ -114,7 +119,7 @@ function fixture({outside=true,early=false,foreign=false,old=false,network=markd
     baselineRolelessHeadings:new Set(),baselineFinishActions:new Set(),
     nativeMessageIdentityBound:true,nativeMessageIdentityReason:"verified-native-message-id",
     nativeVerifiedReplyScope:scope,options:{},promptNormalized:"an independent long request prompt"};
-  const current={reason:"fresh-roleless-compact-div-v248",latest:scope,isNew:true,text:scope.innerText,
+  const current={reason:"fresh-roleless-compact-div-v248",latest:selected,isNew:true,text:selected.innerText,
     rolelessHeading:heading,rolelessUserHeading:user,rolelessRoot:main};
   return {ctx,active,current,outerCopy,scope,tail,verify:()=>ctx.verify(active,current,false)};
 }
@@ -229,3 +234,33 @@ assert.equal(nearHardDeadline.deadlineAt,now+1000);
 assert.equal(good.ctx.pendingSettlement(nearHardDeadline,proof,proof.structured,markdown,now+1000),false);
 assert.ok(source.includes("!structuredSettlementPending && unverifiedNetworkFailureReady"));
 console.log("Native compact structured abort proof: ordered full scope, actual identity, external actions, stale ACK and bounded stability guards passed");
+
+const nestedProjectionFixture=fixture({nested:true}), nestedProof=nestedProjectionFixture.verify();
+assert.ok(nestedProof?.structured,"pure nested wrapper retains exact structured proof");
+assert.equal(nestedProof.node,nestedProjectionFixture.scope);
+assert.equal(nestedProof.structured.expected.markdown,markdown);
+for(const opts of [
+ {nested:true,wrapperExtra:new El("div",{},["outside text"])},
+ {nested:true,wrapperExtra:new El("button",{},["outside button"])},
+ {nested:true,wrapperExtra:new El("pre",{},["outside code"])},
+ {nested:true,wrapperAttrs:{"data-chatgpt-selection-message-id":"foreign"}},
+ {nested:true,wrapperAttrs:{hidden:""}},
+ // Computed styles, not attributes: the existing visible() fixture can
+ // still see these boxes. The new exact projection must reject them.
+ {nested:true,wrapperStyle:{opacity:"0"}},
+ {nested:true,wrapperStyle:{visibility:"collapse"}},
+ {nested:true,wrapperStyle:{contentVisibility:"hidden"}},
+ {nested:true,wrapperStyle:{display:"none"}},
+ {nested:true,scopeStyle:{opacity:"0"}},
+ {nested:true,scopeStyle:{visibility:"collapse"}},
+ {nested:true,foreign:true},{nested:true,old:true},{nested:true,outside:false},
+ {nested:true,terminal:markdown.replace("print(7)","print(8)")}
+]) assert.equal(fixture(opts).verify(),null);
+nestedProjectionFixture.active.networkUnverifiedStreamId="old";
+assert.equal(nestedProjectionFixture.verify(),null,"different stream must reject the same wrapper");
+nestedProjectionFixture.active.networkUnverifiedStreamId="stream";
+nestedProjectionFixture.active.baselineRolelessHeadings.add(nestedProjectionFixture.current.rolelessHeading);
+assert.equal(nestedProjectionFixture.verify(),null,"old heading must reject the same wrapper");
+nestedProjectionFixture.active.baselineRolelessHeadings.clear();
+nestedProjectionFixture.scope.parentElement.childNodes=[];
+assert.equal(nestedProjectionFixture.verify(),null,"scope removed from wrapper invalidates proof");

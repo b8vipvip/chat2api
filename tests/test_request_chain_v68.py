@@ -606,3 +606,31 @@ def test_structured_native_abort_remains_inside_existing_v291_terminal_owner():
     ):
         assert guard in recheck
     assert "continue;" in recheck
+
+
+def test_native_scope_projection_never_captures_outer_wrapper_or_bypasses_terminal_contract():
+    request = read("chrome_extension/content_request_v6.js")
+    start = request.index("  function isPureNativeSelectionWrapper(")
+    end = request.index("  function verifiedNativeIdentityAbortedShortCandidate(", start)
+    geometry = request[start:end]
+    for guard in (
+        "heading.nextElementSibling!==candidate", "wrapper.tagName!==\"DIV\"",
+        "wrapper.getAttributeNames()", "wrapper.childNodes",
+        "projectionVisible(wrapper)", "Number.isFinite(opacity) && opacity>0",
+        "active.baselineRolelessHeadings.has(heading)",
+        "scope.closest", "candidate.closest", "depth<16",
+    ):
+        assert guard in geometry
+    proof = request[end:request.index("  // v246:", end)]
+    assert "identity.heading!==current.rolelessHeading" in proof
+    assert "node:projection?scope:current.latest" in proof
+    assert "structuredNativeSourceCovers(proof.expected,active.networkTerminalText)" in proof
+    assert "structuredNativeSourceCovers(proof.expected,active.networkObservedText)" in proof
+    checkpoint = request[request.index("  function exactNativeFailureCheckpoint("):start]
+    assert "recheck.heading !== current.rolelessHeading" in checkpoint
+    assert "!isPureNativeSelectionWrapper(active,current,scope)" in checkpoint
+    assert 'type:"chat.completed"' not in geometry + proof + checkpoint
+    # Source-driven Node fixtures execute exact ownership behavior, including
+    # nested projection with modern wrappers, stale/new streams and final ACK.
+    for suite in ("native_compact_structured_abort_v291.mjs", "native_provisional_checkpoint_v1.mjs"):
+        subprocess.run(["node", "tests/" + suite], cwd=ROOT, check=True, timeout=30)

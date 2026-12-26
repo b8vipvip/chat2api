@@ -119,6 +119,7 @@ def _status_payload(app: FastAPI) -> dict[str, Any]:
         "error_detail": str(raw.get("error_detail") or "")[:1200],
         "failed_check": str(raw.get("failed_check") or "")[:240],
         "ci_status": str(raw.get("ci_status") or ""),
+        "use_engine_progress": str(raw.get("operation") or "update") == "update" and raw.get("use_engine_progress") is True,
         "prepared_image_source": _image_source(raw.get("prepared_image_source")),
         "deployed_image_source": _image_source(raw.get("deployed_image_source")) if status == "succeeded" else "",
         "updater_installed": bool(marker.get("installed")),
@@ -270,18 +271,23 @@ def install_server_update_patch(app: FastAPI) -> FastAPI:
         if not sessions or not sessions.authenticate(request.cookies.get(SESSION_COOKIE)):
             raise HTTPException(401, "Administrator session required")
 
-    def queue_host_operation(action: str, fields: dict[str, Any], *, use_build_cache: bool = True) -> JSONResponse:
+    def queue_host_operation(action: str, fields: dict[str, Any], *, use_build_cache: bool = True,
+                             use_engine_progress: bool = False) -> JSONResponse:
         data_dir = _data_dir(app)
         data_dir.mkdir(parents=True, exist_ok=True)
         # The terminal holds this lock before fetching main, when the old
         # status can still read "succeeded". Never block the ASGI loop on it.
         try:
             with private_file_lock(data_dir / ".admin-update-bootstrap.lock", blocking=False):
-                return enqueue(data_dir, action, fields, use_build_cache)
+                return enqueue(data_dir, action, fields, use_build_cache, use_engine_progress)
         except BlockingIOError:
             raise HTTPException(409, "主机更新助手正在执行任务，请等待本次任务完成")
 
-    def enqueue(data_dir: Path, action: str, fields: dict[str, Any], use_build_cache: bool):
+    def enqueue(data_dir: Path, action: str, fields: dict[str, Any], use_build_cache: bool,
+                use_engine_progress: bool):
+        # This flag is scoped to a normal update with release-image preference;
+        # it never enables registry pulls for restore/rollback or no-cache builds.
+        engine_progress = action == "update" and use_build_cache and use_engine_progress is True
         with private_file_lock(data_dir / ".server_update.lockfile"):
             marker = _read_json(data_dir / UPDATER_MARKER_NAME)
             if not marker.get("installed"):
@@ -299,6 +305,7 @@ def install_server_update_patch(app: FastAPI) -> FastAPI:
                 "started_at":now,"updated_at":now,"completed_at":"",
                 "error_detail":"","failed_check":"",
                 "ci_status":"pending" if action in {"update","restore"} else "not_required",
+                "use_engine_progress":engine_progress,
                 "rollback_result":"not_required","rollback_succeeded":False,
             })
             request_payload = {
@@ -306,9 +313,11 @@ def install_server_update_patch(app: FastAPI) -> FastAPI:
                 "branch":"main","action":action,**fields,
             }
             if action in {"update","restore"}: request_payload["use_build_cache"] = use_build_cache
+            if action == "update": request_payload["use_engine_progress"] = engine_progress
             _write_json_atomic(data_dir / UPDATE_REQUEST_NAME,request_payload)
         response_payload={"ok":True,"request_id":request_id,"status":"queued","operation":action}
         if action in {"update","restore"}: response_payload["use_build_cache"]=use_build_cache
+        if action == "update": response_payload["use_engine_progress"] = engine_progress
         return JSONResponse(response_payload,status_code=202)
 
     @app.get("/api/admin/server-update")
@@ -362,7 +371,14 @@ def install_server_update_patch(app: FastAPI) -> FastAPI:
         try: body = await request.json()
         except Exception: body = {}
         if not isinstance(body,dict): body={}
-        return queue_host_operation("update",{},use_build_cache=body.get("use_build_cache") is not False)
+        use_engine_progress = body.get("use_engine_progress", False)
+        if type(use_engine_progress) is not bool:
+            raise HTTPException(400, "use_engine_progress must be a JSON boolean")
+        use_build_cache = body.get("use_build_cache") is not False
+        if use_engine_progress and not use_build_cache:
+            raise HTTPException(400, "Engine progress requires release-image preference (use_build_cache=true)")
+        return queue_host_operation("update", {}, use_build_cache=use_build_cache,
+                                    use_engine_progress=use_engine_progress)
 
     @app.post("/api/admin/server-update/pin")
     async def server_update_pin(request: Request) -> JSONResponse:
@@ -387,6 +403,8 @@ def install_server_update_patch(app: FastAPI) -> FastAPI:
         except Exception: body={}
         if not isinstance(body,dict): body={}
         if body.get("confirm") is not True: raise HTTPException(400,"恢复操作需要明确确认")
+        if "use_engine_progress" in body and body["use_engine_progress"] is not False:
+            raise HTTPException(400, "Engine progress is only available for normal updates")
         pin_id=str(body.get("pin_id") or "")
         if not PIN_ID_PATTERN.fullmatch(pin_id): raise HTTPException(400,"无效的定版 ID")
         selected=next((item for item in _pinned_releases(_data_dir(app)) if item["id"]==pin_id),None)

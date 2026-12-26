@@ -1,5 +1,15 @@
 # chat2api 版本契约
 
+## v0.22.419
+
+- #1210 对经准确唯一live message ID验证的roleless compact富回复，只有fresh H4紧邻的纯DIV祖先链、严格可见的精确selection与无额外文本/元素/身份，才允许投影至该selection；不捕获外层，保持stream/source/外部回复级操作、稳定和最终ACK硬门禁，未验证检查点再次核实heading/geometry。实际 .418 单表格正式归档通过，组合rich AbortError作用域拒绝待本版真实复验。
+- #1193/#1220 Worker控制器 WebSocket 换连接时，按准确socket绑定生命周期命令waiter及心跳/result；旧连接只失败自己的命令，不能撤销新连接会话或污染新状态。握手后复验凭据，有界关闭旧连接，发送不确定不自动重发。保留原权限/清理保护。
+- #974 DOT桌面子进程保存拒绝既支持严格旧版422形状也支持准确有界诊断形状；真实IPC拒绝保留活跃桌面、手工保存与自动保存状态，不错误关闭/提交rootfs，不把异常当成功。
+- #1241 保留专用托管实际Engine不可变拉取验收：正式 .418 的API/renderer两摘要真实匿名拉取及严格inspect均已在GitHub托管通过；实际生产链路仍需独立确认，默认CLI策略不变。
+- #1241 已认证管理员正常更新可显式JSON布尔use_engine_progress，遗漏/false默认CLI，true仅配合缓存/Release优先，恢复/回滚不启用；严格私有队列与准确目标、仅不可变manifest助手子进程环境、原240/900与失败安全回退不变。部署本版后方可在后继正式升级选择该选项；当前.418不支持，状态是请求选项而非实际拉取成功证据。
+- Server runtime、Chrome Bridge、Worker Bundle / manifest 同步升级至 0.22.419；Python package 0.7.4、Linux Worker Agent 0.3.19、Realtime Voice 协议保持。
+- 正式发布需通过准确联合及主线CI/镜像、真实健康与回滚预检；真实富内容、正文归档、Worker生命周期、生产云电脑和更新器仍须逐项独立取证。
+
 ## v0.22.418
 
 - #1210 对已证明exact live assistant唯一身份、同次stream与严格局部单PRE/CODE包装所拥有的明确代码UI控件，只忽略可信控件的惰性标签；未知/外部/隐藏/嵌套/额外语义仍拒绝，不点击或执行内容，保留完整正文覆盖、兼容前缀和未验证状态，不改变正式终态证明。
@@ -200,9 +210,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.418`
-- Chrome Bridge：`0.22.418`
-- Chrome Bundle / manifest：`0.22.418`
+- Server runtime / console：`0.22.419`
+- Chrome Bridge：`0.22.419`
+- Chrome Bundle / manifest：`0.22.419`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
@@ -234,14 +244,14 @@ GET /version
   "contract_version": 1,
   "server": {
     "package_version": "0.7.4",
-    "runtime_version": "0.22.418",
-    "expected_runtime_version": "0.22.418",
+    "runtime_version": "0.22.419",
+    "expected_runtime_version": "0.22.419",
     "entrypoint": "app.entry:app",
     "runtime_aligned": true
   },
   "chrome_bridge": {
-    "version": "0.22.418",
-    "bundle_version": "0.22.418",
+    "version": "0.22.419",
+    "bundle_version": "0.22.419",
     "multimodal_revision": 85
   },
   "protocols": {
