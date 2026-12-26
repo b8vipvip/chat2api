@@ -115,7 +115,9 @@ def test_release_workflow_creates_one_release_per_runtime_version() -> None:
     assert "workflow_dispatch:" in workflow
     assert "contents: write" in workflow
     assert 'tag=v{server}' in workflow
-    assert 'gh release view "$TAG"' in workflow
+    assert 'gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100"' in workflow
+    assert 'python scripts/chat2api_release_state.py inspect "$work/releases.json" "$TAG" > "$work/plan.json"' in workflow
+    assert 'action="$(jq -r \'.action\' "$work/plan.json")"' in workflow
     assert 'gh release create "$TAG"' in workflow
     assert '--target "$SOURCE_SHA"' in workflow
     assert '--generate-notes' in workflow
