@@ -50,7 +50,7 @@ class El {
 }
 
 
-function fixture({unsafe=null,old=false,wrongStream=false,wrongScope=false,prompt=null,uncovered=false,tableVariant=null}={}){
+function fixture({unsafe=null,old=false,wrongStream=false,wrongScope=false,prompt=null,uncovered=false,tableVariant=null,codeVariant=null}={}){
   const id="2115ac8a-f0a0-4d81-a392-a8e02bbc9971";
   const user=new El("h4",{"data-conversation-role":"user"},["You said:"]);
   const heading=new El("h4",{"data-conversation-role":"assistant"},["ChatGPT said:"]);
@@ -71,6 +71,39 @@ function fixture({unsafe=null,old=false,wrongStream=false,wrongScope=false,promp
   if(tableVariant==="escape")table.children[1].children[0].append(new Text("|\\tail"));
   const tail=new El("p",{},["END-TABLE-17"]);
   const dil=new El("div",{"data-dil-message-id":id},[table,tail]);
+  if(codeVariant) {
+    const code=new El("code",{class:"language-python"},["print(7)"]);
+    const pre=new El("pre",{},[code]);
+    const wrapButton=new El("button",{"aria-label":"Enable word wrap","aria-pressed":"false"},[]);
+    const run=new El("button",{"aria-label":"Run code"},["Run code"]);
+    const scroll=new El("button",{title:"Scroll to bottom"},[]);
+    const bar=new El("div",{},[wrapButton,run]);
+    const codeWrap=new El("div",{},[bar,new El("div",{},[pre,scroll])]);
+    if(codeVariant==="duplicate-label")scroll.attrs.title="Run code";
+    if(codeVariant==="form-associated")run.attrs.form="other-form";
+    if(codeVariant==="submit")run.attrs.type="submit";
+    if(codeVariant==="role-wrapper")codeWrap.attrs.role="group";
+    if(codeVariant==="foreign-wrapper")codeWrap.attrs["data-dil-message-id"]="old";
+    if(codeVariant==="unknown")run.attrs["aria-label"]="Delete code";
+    if(codeVariant==="text-only")delete run.attrs["aria-label"];
+    if(codeVariant==="contradict")run.attrs.title="Open private conversation";
+    if(codeVariant==="arbitrary-label")run.append(new El("span",{},["private data"]));
+    if(codeVariant==="inside-pre"){bar.childNodes.pop();code.append(run);}
+    if(codeVariant==="second-pre")codeWrap.append(new El("pre",{},[new El("code",{},["old"])]));
+    if(codeVariant==="outside")dil.append(new El("button",{"aria-label":"Run code"},[]));
+    if(codeVariant==="hidden")run.attrs.invisible="true";
+    if(codeVariant==="unknown-link")bar.append(new El("a",{href:"https://example.invalid"},["private"]));
+    if(codeVariant==="unknown-media")bar.append(new El("img",{src:"secret"}));
+    if(codeVariant==="nested-action")run.append(new El("input",{}));
+    if(codeVariant==="stray-text")bar.append(new Text("unverified text"));
+    if(codeVariant==="table-in-wrapper")codeWrap.append(new El("table",{},[new El("tr",{},[new El("td",{},["wrong scope"])])]));
+    if(codeVariant==="external-quote")codeWrap.append(new El("blockquote",{},["wrong scope"]));
+    if(codeVariant==="badge")bar.append(new El("span",{},["python"]));
+    dil.childNodes.splice(dil.childNodes.indexOf(tail),1);
+    dil.append(codeWrap);
+    dil.append(new El("blockquote",{},["Exact quote"]));
+    dil.append(tail);
+  }
   if(unsafe)dil.append(unsafe);
   if(uncovered)dil.append(new El("div",{},["uncovered text"]));
   const scope=new El("div",{"data-chatgpt-selection-message-id":id},
@@ -120,4 +153,13 @@ for(const opts of [
   assert.equal(f.checkpoint(),null);
   assert.notEqual(f.active.nativeProvisionalCheckpointGate,"checkpoint-captured");
 }
+const codeLocal=fixture({codeVariant:"valid"});
+assert.equal(codeLocal.checkpoint()?.text,
+  "| Name | Value |\n| --- | --- |\n| A | 7 |\n| B | 8 |\nprint(7)\nExact quote\nEND-TABLE-17");
+assert.equal(codeLocal.active.nativeProvisionalCheckpointGate,"checkpoint-captured");
+for (const codeVariant of ["unknown","text-only","contradict","arbitrary-label","inside-pre",
+  "second-pre","outside","hidden","unknown-link","unknown-media","nested-action","stray-text",
+  "table-in-wrapper","external-quote","badge","duplicate-label","form-associated","submit",
+  "role-wrapper","foreign-wrapper"])
+  assert.equal(fixture({codeVariant}).checkpoint(),null,codeVariant);
 console.log("Native provisional checkpoint: exact live ID, inert table text and fail-closed scope passed");
