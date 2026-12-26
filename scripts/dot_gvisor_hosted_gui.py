@@ -49,7 +49,87 @@ print(json.dumps(rows))
 """
 
 
-GUI_DIAGNOSTIC = """import json,os,shutil,subprocess,time
+XLIB_DIAGNOSTIC = """import ctypes as c,json
+x=c.CDLL('libX11.so.6')
+D=c.c_void_p; W=c.c_ulong; U=c.c_uint; I=c.c_int
+def sig(name,args,ret):
+    f=getattr(x,name);f.argtypes=args;f.restype=ret;return f
+open_display=sig('XOpenDisplay',[c.c_char_p],D)
+close_display=sig('XCloseDisplay',[D],I)
+root_window=sig('XDefaultRootWindow',[D],W)
+free=sig('XFree',[D],I)
+query_tree=sig('XQueryTree',[D,W,c.POINTER(W),c.POINTER(W),c.POINTER(c.POINTER(W)),c.POINTER(U)],I)
+fetch_name=sig('XFetchName',[D,W,c.POINTER(D)],I)
+class Attributes(c.Structure):
+    _fields_=[('x',I),('y',I),('width',I),('height',I),('border_width',I),('depth',I),
+              ('visual',D),('root',W),('class_',I),('bit_gravity',I),('win_gravity',I),
+              ('backing_store',I),('backing_planes',W),('backing_pixel',W),('save_under',I),
+              ('colormap',W),('map_installed',I),('map_state',I),('all_event_masks',c.c_long),
+              ('your_event_mask',c.c_long),('do_not_propagate_mask',c.c_long),
+              ('override_redirect',I),('screen',D)]
+attributes=sig('XGetWindowAttributes',[D,W,c.POINTER(Attributes)],I)
+list_fonts=sig('XListFonts',[D,c.c_char_p,I,c.POINTER(I)],c.POINTER(c.c_char_p))
+free_fonts=sig('XFreeFontNames',[c.POINTER(c.c_char_p)],I)
+get_font_path=sig('XGetFontPath',[D,c.POINTER(I)],c.POINTER(c.c_char_p))
+free_font_path=sig('XFreeFontPath',[c.POINTER(c.c_char_p)],I)
+intern=sig('XInternAtom',[D,c.c_char_p,I],W)
+property_=sig('XGetWindowProperty',[D,W,W,c.c_long,c.c_long,I,W,c.POINTER(W),c.POINTER(I),
+                                    c.POINTER(W),c.POINTER(W),c.POINTER(D)],I)
+focus=sig('XGetInputFocus',[D,c.POINTER(W),c.POINTER(I)],I)
+display=open_display(None)
+if not display: raise RuntimeError('XOpenDisplay failed')
+root=root_window(display)
+rows=[]
+def visit(window,depth):
+    if depth>2 or len(rows)>=32:return
+    rt=W();parent=W();children=c.POINTER(W)();count=U()
+    if not query_tree(display,window,c.byref(rt),c.byref(parent),c.byref(children),c.byref(count)):return
+    try:
+        for child in [children[i] for i in range(min(count.value,32))]:
+            a=Attributes();name_ptr=D();title=''
+            if fetch_name(display,child,c.byref(name_ptr)) and name_ptr:
+                title=c.string_at(name_ptr, min(160,len(c.string_at(name_ptr)))).decode('utf-8','replace')
+                free(name_ptr)
+            if attributes(display,child,c.byref(a)):
+                rows.append({'id':child,'parent':window,'title':title,'map_state':a.map_state,
+                             'geometry':[a.x,a.y,a.width,a.height]})
+            if len(rows)>=32:break
+            visit(child,depth+1)
+    finally:
+        if children:free(c.cast(children,D))
+def prop(name):
+    atom=intern(display,name.encode(),1)
+    if not atom:return {'absent_atom':True}
+    actual=W();fmt=I();count=W();after=W();data=D()
+    rc=property_(display,root,atom,0,4,0,0,c.byref(actual),c.byref(fmt),
+                 c.byref(count),c.byref(after),c.byref(data))
+    values=[]
+    try:
+        if data and fmt.value==32:
+            values=[c.cast(data,c.POINTER(W))[i] for i in range(min(count.value,4))]
+        return {'rc':rc,'format':fmt.value,'count':count.value,'values':values}
+    finally:
+        if data:free(data)
+def fonts(pattern):
+    count=I();result=list_fonts(display,pattern.encode(),8,c.byref(count))
+    try:return [result[i].decode('ascii','replace')[:160] for i in range(min(count.value,8))]
+    finally:
+        if result:free_fonts(result)
+try:
+    visit(root,0)
+    count=I();paths=get_font_path(display,c.byref(count))
+    try:font_paths=[paths[i].decode('utf-8','replace')[:200] for i in range(min(count.value,12))]
+    finally:
+        if paths:free_font_path(paths)
+    focused=W();revert=I();focus(display,c.byref(focused),c.byref(revert))
+    print(json.dumps({'root':root,'windows':rows,'focus':focused.value,
+        'wm_check':prop('_NET_SUPPORTING_WM_CHECK'),'active':prop('_NET_ACTIVE_WINDOW'),
+        'fixed':fonts('fixed'),'helvetica':fonts('-*-helvetica-*-*-*-*-*-*-*-*-*-*-*-*'),
+        'font_paths':font_paths}))
+finally:close_display(display)
+"""
+
+GUI_DIAGNOSTIC = """import json,os,shutil,subprocess,time,sys
 allowed={'Xvfb','Xorg','openbox','xcalc','python3','timeout','docker-init'}
 processes=[]
 for item in os.listdir('/proc'):
@@ -58,7 +138,17 @@ for item in os.listdir('/proc'):
         comm=open('/proc/'+item+'/comm',encoding='utf-8').read().strip()
         if comm not in allowed: continue
         status=dict(line.split(':',1) for line in open('/proc/'+item+'/status',encoding='ascii') if ':' in line)
-        processes.append({'pid':int(item),'comm':comm,'state':status.get('State','').strip()[:32]})
+        fd_types={}
+        try:
+            for fd in os.listdir('/proc/'+item+'/fd')[:64]:
+                target=os.readlink('/proc/'+item+'/fd/'+fd)
+                kind='socket' if target.startswith('socket:') else 'pipe' if target.startswith('pipe:') else 'other'
+                fd_types[kind]=fd_types.get(kind,0)+1
+        except OSError:pass
+        try:wchan=open('/proc/'+item+'/wchan').read().strip()[:64]
+        except OSError:wchan=''
+        processes.append({'pid':int(item),'comm':comm,'state':status.get('State','').strip()[:32],
+                          'wchan':wchan,'fd_types':fd_types})
     except OSError: continue
 deadline=time.monotonic()+18
 def command(argv,limit=1200):
@@ -78,19 +168,20 @@ for window in visible.get('stdout','').splitlines()[:12]:
         windows.append({'id':window,'name':command(['xdotool','getwindowname',window],160),
                         'geometry':command(['xdotool','getwindowgeometry','--shell',window],240),
                         'pid':command(['xdotool','getwindowpid',window],40)})
-out={'uid':os.getuid(),'gid':os.getgid(),'display':os.environ.get('DISPLAY'),
+xlib_report=command([sys.executable,'-I','-B','-c',sys.argv[1]],4000)
+out={'xlib':xlib_report,'uid':os.getuid(),'gid':os.getgid(),'display':os.environ.get('DISPLAY'),
      'known_processes':processes[:32],'active':active,'visible':visible,'windows':windows,
      'root_wm':command(['xprop','-root','_NET_SUPPORTING_WM_CHECK','_NET_ACTIVE_WINDOW']),
      'fixed_font':command(['xlsfonts','-fn','fixed'],500),
      'helvetica_fonts':command(['xlsfonts','-fn','-*-helvetica-*-*-*-*-*-*-*-*-*-*-*-*'],500),
      'packages':command(['dpkg-query','-W','xfonts-base','xfonts-75dpi','xfonts-100dpi','x11-apps','xvfb','openbox']),
      'xcalc_path':shutil.which('xcalc')}
-# If the original allowlisted app has already exited, re-run precisely that
-# executable under the same synthetic container UID and X display to capture
-# bounded launch diagnostics. This does not change the failed test outcome.
-if not any(p['comm']=='xcalc' and not p['state'].startswith('Z') for p in processes):
+# Direct synthetic launch diagnostics even when original processes remain
+# asleep. Each is terminated by its own Popen handle; the failed gate
+# remains failed and no app output is persisted outside bounded test logs.
+def launch_diagnostic(argv):
     try:
-        p=subprocess.Popen(['xcalc'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+        p=subprocess.Popen(argv,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
                            stderr=subprocess.PIPE,cwd='/home/dot/workspace')
         was_alive=False
         try:
@@ -101,11 +192,13 @@ if not any(p['comm']=='xcalc' and not p['state'].startswith('Z') for p in proces
             try: _,err=p.communicate(timeout=2)
             except subprocess.TimeoutExpired:
                 p.kill();_,err=p.communicate(timeout=2)
-        out['direct_xcalc']={'alive_after_2s':was_alive,'rc':p.returncode,
-                             'stderr':err.decode('utf-8','replace')[:1600]}
+        return {'alive_after_2s':was_alive,'rc':p.returncode,
+                'stderr':err.decode('utf-8','replace')[:1600]}
     except (OSError,subprocess.SubprocessError) as exc:
-        out['direct_xcalc']={'error_type':type(exc).__name__}
-print(json.dumps({'direct_xcalc':out.pop('direct_xcalc',None),**out}))
+        return {'error_type':type(exc).__name__}
+out['direct_xcalc']=launch_diagnostic(['xcalc'])
+out['direct_openbox']=launch_diagnostic(['openbox','--sm-disable'])
+print(json.dumps({'direct_xcalc':out.pop('direct_xcalc',None),'direct_openbox':out.pop('direct_openbox',None),**out}))
 """
 
 def docker(*args):
@@ -244,9 +337,9 @@ def main():
                         ["docker","exec","--user","65532:65532","--env","DISPLAY=:97",
                          "--env","HOME=/home/dot/workspace","--env","XDG_CONFIG_HOME=/home/dot/.config",
                          "--env","XDG_RUNTIME_DIR=/home/dot/runtime","--env","XDG_CACHE_HOME=/home/dot/cache",
-                         live,"python3","-I","-B","-c",GUI_DIAGNOSTIC],
-                        capture_output=True,text=True,timeout=35)
-                    print("Synthetic live GUI diagnostic:",report.stdout[:10000],
+                         live,"python3","-I","-B","-c",GUI_DIAGNOSTIC,XLIB_DIAGNOSTIC],
+                        capture_output=True,text=True,timeout=45)
+                    print("Synthetic live GUI diagnostic:",report.stdout[:14000],
                           "rc=",report.returncode,"stderr=",report.stderr[:1000],flush=True)
                 except Exception as diagnostic_error:
                     print("Synthetic GUI diagnostic incomplete:",type(diagnostic_error).__name__,flush=True)

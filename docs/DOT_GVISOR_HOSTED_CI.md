@@ -128,3 +128,12 @@ window titles, same-UID known process and visible X11 window metadata,
 window-manager/bitmap-font/package status, and direct allowlisted xcalc
 launch stderr/exit status when the original process has exited. This is
 diagnosis, not a retry or replacement acceptance condition.
+
+The deeper diagnostic uses installed libX11 directly (no diagnostic package
+installation) to inspect the actual root child tree/map state, focus,
+window-manager properties and font path/fixed/Helvetica availability.
+It captures bounded same-UID synthetic xcalc and Openbox stderr even if the
+original processes remain alive, terminates only those temporary diagnostic
+children, and records process wait states and FD types (not contents).
+The original calculator assertion is unchanged and remains failed if no
+real changed window frame appears.
