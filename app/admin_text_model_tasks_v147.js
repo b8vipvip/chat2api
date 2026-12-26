@@ -5,8 +5,9 @@
   globalThis[KEY]={revision:147};
   const el=id=>document.getElementById(id);
   const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-  const get=async path=>api(path);
+  const get=async (path,options={})=>api(path,options);
   let busy=false;
+  let pendingRead=null, readEpoch=0;
   function build(){
     const view=el("view-text-models");
     if(!view)return;
@@ -269,24 +270,77 @@
     const overview=el("modelOverviewV147");
     if(overview)overview.textContent=`模型 ${rows.length} · 在线 Worker ${workers.filter(x=>x.online).length} · 已登录就绪 ${live.size} · 同步/验证任务 ${hist.length}`;
   }
+  function canReadTasks(){
+    return Boolean(el("view-text-models")?.classList.contains("active")
+      && el("modelTasksV147") && !document.hidden
+      && (!window.chat2apiAdminStartup || document.documentElement.dataset.adminV17Authenticated==="true"));
+  }
+  function cancelTaskRead(){
+    const previous=pendingRead;
+    readEpoch++;
+    pendingRead=null;
+    if(previous)previous.controller.abort();
+  }
   async function refresh(showError=false){
-    if(!el("view-text-models")||!el("modelTasksV147"))return;
-    try{
-      const [models,tasks]=await Promise.all([get("/api/admin/text-models"),get("/api/admin/text-model-tasks")]);
-      render(models,tasks);
-    }catch(error){
-      if(showError&&el("modelOverviewV147"))el("modelOverviewV147").textContent=
-        "无法读取模型任务："+String(error.message||error);
+    if(!canReadTasks())return;
+    if(pendingRead){
+      const previous=pendingRead;
+      if(!showError)return previous.promise;
+      // Explicit refresh after a mutation must not be satisfied by a read
+      // started before that mutation. Join one trailing read instead.
+      previous.superseded=true;
+      if(!previous.followup)previous.followup=previous.promise.then(()=>{
+        if(previous.epoch===readEpoch&&canReadTasks())return refresh(true);
+      });
+      return previous.followup;
     }
+    const request={epoch:readEpoch,controller:new AbortController(),superseded:false,followup:null,promise:null};
+    pendingRead=request;
+    const current=()=>pendingRead===request&&request.epoch===readEpoch&&canReadTasks()&&!request.superseded;
+    request.promise=(async()=>{
+      try{
+        const options={signal:request.controller.signal};
+        const [models,tasks]=await Promise.all([get("/api/admin/text-models",options),get("/api/admin/text-model-tasks",options)]);
+        if(current())render(models,tasks);
+      }catch(error){
+        if(current()&&showError&&el("modelOverviewV147"))el("modelOverviewV147").textContent=
+          "无法读取模型任务："+String(error.message||error);
+        // If one GET failed, retire its sibling too; do not accumulate
+        // unfinished reads under a subsequent interval.
+        request.controller.abort();
+      }finally{
+        if(pendingRead===request)pendingRead=null;
+      }
+    })();
+    return request.promise;
+  }
+  function syncTaskReadLifecycle(){
+    if(!canReadTasks()){cancelTaskRead();return;}
+    void refresh(!pendingRead);
   }
   function start(){
     const attempt=()=>{
       build();
-      if(el("modelTasksV147"))refresh(true);
+      if(el("modelTasksV147"))syncTaskReadLifecycle();
       else setTimeout(attempt,120);
     };
     setTimeout(attempt,30);
-    setInterval(()=>{if(el("view-text-models")?.classList.contains("active"))refresh(false)},2500);
+    setInterval(()=>{
+      if(canReadTasks())void refresh(false);
+      else if(pendingRead)cancelTaskRead();
+    },2500);
+    // Invalidate before the normal nav click changes the hash; a response
+    // already queued from the prior visit cannot repaint a rapid re-entry.
+    document.addEventListener("click",event=>{
+      const button=event.target?.closest?.(".nav button[data-view]");
+      if(button&&button.dataset.view!=="text-models")cancelTaskRead();
+    },true);
+    window.addEventListener("hashchange",syncTaskReadLifecycle);
+    document.addEventListener("visibilitychange",syncTaskReadLifecycle);
+    window.addEventListener("chat2api-admin-session-changed",event=>{
+      if(!event.detail?.authenticated)cancelTaskRead();
+      else syncTaskReadLifecycle();
+    });
   }
   if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",start);
   else start();
