@@ -1,12 +1,20 @@
 """Validate release image metadata before any production container mutation."""
 import json
+import os
 import re
-import sys
+import selectors
+import signal
 import subprocess
+import sys
+import time
 
 REPOSITORY = "b8vipvip/chat2api"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
+PULL_IDLE_SECONDS = 240
+PULL_MAX_SECONDS = 900
+LAYER_PROGRESS = re.compile(rb"([0-9a-f]{12}): (Download complete|Pull complete)")
+LAYER_STAGE = {b"Download complete": 1, b"Pull complete": 2}
 
 
 def validate_manifest(payload, commit, release):
@@ -36,15 +44,86 @@ def validate_manifest(payload, commit, release):
         refs[service] = expected
     return refs
 
+def pull_with_progress(args, *, idle_timeout=PULL_IDLE_SECONDS, max_timeout=PULL_MAX_SECONDS):
+    """Bound a Linux Docker CLI pull by inactivity and an absolute deadline.
+
+    The CLI emits completed layer milestones in non-interactive mode. Only a
+    new, strictly advancing milestone renews the idle budget; repeated status,
+    retry chatter and partial lines cannot keep a stuck pull alive.
+    """
+    start = time.monotonic()
+    hard_deadline = start + max_timeout
+    idle_deadline = start + idle_timeout
+    stages = {}
+    pending = b""
+    discard_line = False
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          bufsize=0, start_new_session=True) as process:
+        def remaining():
+            now = time.monotonic()
+            deadline = min(hard_deadline, idle_deadline)
+            if now >= deadline:
+                kind = "absolute" if hard_deadline <= idle_deadline else "idle"
+                print(f"Docker pull {kind} deadline reached after {now - start:.1f}s",
+                      file=sys.stderr, flush=True)
+                raise subprocess.TimeoutExpired(
+                    args, max_timeout if kind == "absolute" else idle_timeout)
+            return deadline - now
+
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                while True:
+                    if not selector.select(remaining()):
+                        continue
+                    chunk = os.read(process.stdout.fileno(), 65536)
+                    remaining()
+                    if not chunk:
+                        break
+                    sys.stderr.write(chunk.decode("utf-8", errors="replace"))
+                    sys.stderr.flush()
+                    # Only complete newline-delimited status records count.
+                    # Cap pending record memory and skip oversized records.
+                    lines = chunk.split(b"\n")
+                    for index, part in enumerate(lines):
+                        complete = index < len(lines) - 1
+                        if not discard_line:
+                            pending += part
+                            if len(pending) > 4096:
+                                pending = b""
+                                discard_line = True
+                        if complete:
+                            if not discard_line:
+                                match = LAYER_PROGRESS.fullmatch(pending.rstrip(b"\r"))
+                                if match:
+                                    layer, milestone = match.groups()
+                                    stage = LAYER_STAGE[milestone]
+                                    if stage > stages.get(layer, 0):
+                                        remaining()
+                                        stages[layer] = stage
+                                        idle_deadline = time.monotonic() + idle_timeout
+                            pending = b""
+                            discard_line = False
+            returncode = process.wait(timeout=remaining())
+        except BaseException:
+            # The Docker CLI may have spawned helpers. Kill the dedicated
+            # process group and reap the CLI before allowing fallback.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            raise
+        if returncode:
+            raise subprocess.CalledProcessError(returncode, args)
 
 
-def pull_verified_images(payload, commit, release, run=subprocess.run):
+def pull_verified_images(payload, commit, release, run=subprocess.run, pull=pull_with_progress):
     """Pull both immutable references without changing Compose or running containers."""
     refs = validate_manifest(payload, commit, release)
     verified = {}
     for service, reference in refs.items():
-        run(["docker", "pull", "--platform", "linux/amd64", reference],
-            check=True, timeout=240, stdout=sys.stderr)
+        pull(["docker", "pull", "--platform", "linux/amd64", reference])
         result = run(["docker", "image", "inspect", reference],
                      check=True, timeout=30, capture_output=True, text=True)
         records = json.loads(result.stdout)

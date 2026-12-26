@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import io
+import subprocess
+import sys
 
 import pytest
 
@@ -82,6 +84,7 @@ def test_save_container_commits_then_streams_authenticated_docker_archive(tmp_pa
 
     process = FakeProcess()
     monkeypatch.setattr(lifecycle.subprocess, "Popen", lambda *args, **kwargs: process)
+    monkeypatch.setattr(lifecycle, "_ArchivePipe", lambda stream, *_: stream)
 
     def write_snapshot(directory, source, key, owner, task, base_image, before_publish=None):
         seen["archive"] = source.read()
@@ -131,6 +134,7 @@ def test_restore_loads_only_after_authenticated_snapshot_stream(tmp_path, monkey
 
     process = FakeProcess()
     monkeypatch.setattr(lifecycle.subprocess, "Popen", lambda *args, **kwargs: process)
+    monkeypatch.setattr(lifecycle, "_ArchivePipe", lambda stream, *_: stream)
     def restore_snapshot(directory, destination, key, owner, task, base):
         destination.write(b"verified archive")
         return {"image_tag": TAG}
@@ -162,6 +166,7 @@ def test_restore_does_not_load_when_snapshot_authentication_fails(tmp_path, monk
 
     process = FakeProcess()
     monkeypatch.setattr(lifecycle.subprocess, "Popen", lambda *args, **kwargs: (calls.append(args[0]) or process))
+    monkeypatch.setattr(lifecycle, "_ArchivePipe", lambda stream, *_: stream)
     def fail(*args, **kwargs):
         raise checkpoint.SnapshotCorrupt("authentication failed")
     monkeypatch.setattr(checkpoint, "restore_snapshot", fail)
@@ -240,3 +245,77 @@ def test_remove_owned_image_propagates_image_remove_failure(monkeypatch):
     with pytest.raises(lifecycle.RootfsLifecycleError, match="could not be removed"):
         lifecycle.remove_owned_image(OWNER, TASK)
     assert len(calls) == 2
+
+
+def test_save_timeout_bounds_archive_read_and_preserves_last_snapshot(tmp_path, monkeypatch):
+    directory = tmp_path / "private"
+    directory.mkdir(mode=0o700)
+    key = b"k" * 32
+    checkpoint.write_snapshot(directory, io.BytesIO(b"previous archive"), key, OWNER, TASK, BASE)
+    target, backup = checkpoint.snapshot_paths(directory, OWNER, TASK)
+    before = target.read_bytes()
+    monkeypatch.setattr(lifecycle, "inspect_desktop_container", lambda name: {
+        "name": name, "owner": OWNER, "task": TASK, "base_image": BASE,
+    })
+    monkeypatch.setattr(lifecycle, "_run_text", lambda argv, **kwargs: "sha256:" + "f" * 64)
+    monkeypatch.setattr(lifecycle, "_verify_image", lambda *args: image_row())
+    monkeypatch.setattr(lifecycle, "_ARCHIVE_TIMEOUT_SECONDS", 0.2, raising=False)
+    popen = subprocess.Popen
+    processes = []
+    def spawn(argv, **kwargs):
+        assert argv == ["docker", "save", TAG]
+        # A finite stall makes the pre-fix regression fail without hanging CI.
+        process = popen([sys.executable, "-c", "import sys,time; time.sleep(1); sys.stdout.buffer.write(b'late archive')"], **kwargs)
+        processes.append(process)
+        return process
+    monkeypatch.setattr(lifecycle.subprocess, "Popen", spawn)
+    with pytest.raises(lifecycle.RootfsLifecycleError, match="save archive timed out"):
+        lifecycle.save_container_rootfs(NAME, directory, key, OWNER, TASK, BASE)
+    assert target.read_bytes() == before
+    assert not backup.exists()
+    assert processes[0].poll() is not None
+
+
+def test_restore_timeout_bounds_archive_write_and_reaps_process(tmp_path, monkeypatch):
+    directory = tmp_path / "private"
+    directory.mkdir(mode=0o700)
+    key = b"k" * 32
+    checkpoint.write_snapshot(directory, io.BytesIO(b"x" * (1024 * 1024)), key, OWNER, TASK, BASE)
+    target, _ = checkpoint.snapshot_paths(directory, OWNER, TASK)
+    before = target.read_bytes()
+    monkeypatch.setattr(lifecycle, "_ARCHIVE_TIMEOUT_SECONDS", 0.2, raising=False)
+    popen = subprocess.Popen
+    processes = []
+    def spawn(argv, **kwargs):
+        assert argv == ["docker", "load"]
+        process = popen([sys.executable, "-c", "import sys,time; time.sleep(1); sys.stdin.buffer.read()"], **kwargs)
+        processes.append(process)
+        return process
+    monkeypatch.setattr(lifecycle.subprocess, "Popen", spawn)
+    verified = []
+    monkeypatch.setattr(lifecycle, "_verify_image", lambda *args: verified.append(args) or image_row())
+    with pytest.raises(lifecycle.RootfsLifecycleError, match="load archive timed out"):
+        lifecycle.restore_image(directory, key, OWNER, TASK, BASE)
+    assert not verified
+    assert target.read_bytes() == before
+    assert processes[0].poll() is not None
+
+
+def test_load_discards_noisy_stdout_without_deadlocking_archive_input(tmp_path, monkeypatch):
+    directory = tmp_path / "private"
+    directory.mkdir(mode=0o700)
+    key = b"k" * 32
+    checkpoint.write_snapshot(directory, io.BytesIO(b"x" * (1024 * 1024)), key, OWNER, TASK, BASE)
+    monkeypatch.setattr(lifecycle, "_ARCHIVE_TIMEOUT_SECONDS", 5, raising=False)
+    popen = subprocess.Popen
+    def spawn(argv, **kwargs):
+        # The alarm bounds the old implementation's reciprocal pipe deadlock.
+        code = (
+            "import signal,sys; signal.alarm(2); "
+            "sys.stdout.buffer.write(b'o' * (1024 * 1024)); sys.stdout.buffer.flush(); "
+            "assert sys.stdin.buffer.read() == b'x' * (1024 * 1024)"
+        )
+        return popen([sys.executable, "-c", code], **kwargs)
+    monkeypatch.setattr(lifecycle.subprocess, "Popen", spawn)
+    monkeypatch.setattr(lifecycle, "_verify_image", lambda *args: image_row())
+    assert lifecycle.restore_image(directory, key, OWNER, TASK, BASE) == TAG

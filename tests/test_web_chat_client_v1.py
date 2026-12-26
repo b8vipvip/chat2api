@@ -1059,3 +1059,90 @@ def test_github_scope_downgrade_ui_requires_confirmed_remote_revocation() -> Non
     assert 'require_provider_revocation:requireRevocation' in source
     assert '["revoked","already_revoked"].includes(disconnected.provider_revocation)' in source
     assert "已保留原连接" in source
+
+
+def test_mode1_http_owner_cancel_during_capacity_wait_persists_terminal(tmp_path: Path, monkeypatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    app = create_app(Settings(CHAT2API_DATA_DIR=str(tmp_path)))
+    install_control_plane_v1(app)
+    install_user_console_v104_patch(app)
+    app.state.tenant_memberships = TenantMembershipStore(tmp_path)
+    install_model_entitlements(app)
+    install_web_chat_features_v1(app)
+    shared, _ = asyncio.run(app.state.api_keys.create("web-chat-capacity-cancel"))
+    app.state.control_plane.update_client({"web_chat_enabled": True, "api_key_id": shared["key_id"]})
+    app.state.worker_text_model_management_v146_snapshot = lambda: {
+        "data": [{"id": "gpt-5.6-sol", "enabled": True, "custom": False}],
+        "disabled": [], "default_model": "gpt-5.6-sol",
+    }
+    app.state.registry.online_client_ids = lambda: ["idle-worker"]
+    app.state.registry.chatgpt_routing_ready = lambda client_id: True
+    app.state.registry.rate_limit_remaining_seconds = lambda client_id: 0.0
+    entered, exited = Event(), Event()
+    dispatched = []
+
+    async def reserve(request_id: str, client_id: str):
+        entered.set()
+        try:
+            await asyncio.wait_for(asyncio.Event().wait(), timeout=10)
+        finally:
+            exited.set()
+
+    async def dispatch(client_id: str, **kwargs):
+        dispatched.append(client_id)
+        raise AssertionError("cancelled queued request must never reach Worker")
+
+    monkeypatch.setattr(app.state.chat_request_service, "reserve", reserve)
+    monkeypatch.setattr(app.state.chat_request_service, "dispatch", dispatch)
+    origin = {"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"}
+    request_id = "req_capacity_cancel_12345678"
+
+    with TestClient(app) as client, ThreadPoolExecutor(max_workers=1) as pool:
+        registered = client.post("/api/user/register", json={
+            "email": "capacity-cancel@example.com",
+            "password": "web-chat-password-123",
+        })
+        assert registered.status_code == 200, registered.text
+        session = client.get("/api/user/chat/session")
+        assert session.status_code == 200, session.text
+        key_id = session.json()["key_id"]
+        pending = pool.submit(
+            client.post, "/api/user/chat/completions",
+            headers={**origin, "X-Chat2API-User-Key-ID": key_id,
+                     "X-Chat2API-Request-ID": request_id},
+            json={"model": "default", "messages": [{"role": "user", "content": "cancel regression"}],
+                  "stream": True},
+        )
+        try:
+            assert entered.wait(5), "request did not reach capacity wait"
+            row = app.state.telemetry.get(request_id)
+            assert row["status"] == "queued"
+            assert row["diagnostics"]["request_admission_stage"] == "waiting-capacity"
+            response = client.post(f"/api/user/chat/requests/{request_id}/cancel", headers=origin)
+            assert response.status_code == 200, response.text
+            assert response.json()["status"] == "cancelled"
+            assert response.json()["terminal"] is True
+            assert exited.wait(1)
+            assert pending.result(timeout=5).status_code == 409
+        finally:
+            # Capacity wait has a hard test deadline even on the unfixed baseline.
+            if not pending.done():
+                pending.result(timeout=12)
+        row = app.state.telemetry.get(request_id)
+        assert row["status"] == "cancelled"
+        assert row["diagnostics"]["request_admission_stage"] == "cancelled-before-worker-dispatch"
+        assert row["diagnostics"]["request_admission_failure_stage"] == "waiting-capacity"
+        assert row["completion_chars"] == 0
+        assert request_id not in app.state.web_chat_cancel_events
+        assert request_id not in app.state.broker.requests
+        assert dispatched == []
+        recovered = client.get(f"/api/user/chat/requests/{request_id}/recovery")
+        assert recovered.status_code == 200, recovered.text
+        assert recovered.json()["status"] == "cancelled"
+        assert recovered.json()["terminal"] is True
+        repeated = client.post(f"/api/user/chat/requests/{request_id}/cancel", headers=origin)
+        assert repeated.status_code == 200, repeated.text
+        assert repeated.json()["already_terminal"] is True
+        assert app.state.telemetry.get(request_id)["status"] == "cancelled"

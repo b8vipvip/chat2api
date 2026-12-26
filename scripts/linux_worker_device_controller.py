@@ -40,7 +40,7 @@ try:
 except Exception:  # Keep older or partially upgraded Worker bundles diagnosable.
     collect_host_resources = None
 
-AGENT_VERSION = "0.3.17"
+AGENT_VERSION = "0.3.18"
 CONFIG = Path(os.environ.get("CHAT2API_WORKER_CONFIG", "/etc/chat2api-worker/worker.json"))
 REGISTRY = Path(os.environ.get("CHAT2API_DEVICE_WORKERS", "/var/lib/chat2api-worker/controller/workers.json"))
 CONTROLLER_HELPER = Path(os.environ.get("CHAT2API_DEVICE_CONTROLLER_HELPER", "/usr/local/sbin/chat2api-device-controller"))
@@ -780,86 +780,144 @@ async def _binding_loop(config: dict[str, Any], target: dict[str, Any]) -> None:
         await asyncio.sleep(12.0 if result.get("ok") else BINDING_RETRY_SECONDS)
 
 
+async def _run_command_thread(config, target, command_name, arguments):
+    # Cancelling the asyncio waiter does not stop a running host operation.
+    # Keep the operation alive until it finishes so the caller's ownership
+    # fence cannot be released while a thread is still using the slot.
+    work = asyncio.create_task(asyncio.to_thread(_execute, config, target, command_name, arguments))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        await work
+        raise
+
+
+class _CommandDispatcher:
+    """One command ownership fence for the device, not for a websocket."""
+
+    def __init__(self, config, primary_id):
+        self.config = config
+        self.primary_id = primary_id
+        self.lock = asyncio.Lock()
+        self.active_diagnostic = None
+        self.diagnostic_cancellations: set[asyncio.Task] = set()
+
+    async def _execute_message(self, message, session_closed):
+        target_id = str(message.get("target_worker_id") or self.primary_id)
+        command_name = str(message.get("command") or "")
+        arguments = dict(message.get("arguments") or {})
+        job_id = str(arguments.get("job_id") or "")
+
+        # Cancellation must be able to interrupt its own in-flight collect.
+        # It may bypass the lock ONLY while that collect owns this exact
+        # worker/job, and the collect retains the fence until cancels drain.
+        if command_name == "resource_diagnostic_cancel" and (job_id
+                and self.active_diagnostic is not None
+                and self.active_diagnostic[:2] == (target_id, job_id)
+                and not session_closed.is_set()):
+            target = _target(self.config, target_id)
+            if target and int(target["worker_slot"]) == self.active_diagnostic[2]:
+                cancel = asyncio.create_task(_run_command_thread(
+                    self.config, target, command_name, arguments))
+                self.diagnostic_cancellations.add(cancel)
+                return await asyncio.shield(cancel)
+
+        async with self.lock:
+            # Old commands queued on a lost websocket have no authority to
+            # start on its successor. Re-read slot ownership under the lock.
+            if session_closed.is_set():
+                return None
+            target = _target(self.config, target_id)
+            if not target:
+                return {"ok": False, "error": "unknown_target_worker"}
+            if command_name == "resource_diagnostic_collect" and job_id:
+                self.active_diagnostic = (target_id, job_id, int(target["worker_slot"]))
+            try:
+                return await _run_command_thread(self.config, target, command_name, arguments)
+            finally:
+                self.active_diagnostic = None
+                if self.diagnostic_cancellations:
+                    cancellations = tuple(self.diagnostic_cancellations)
+                    self.diagnostic_cancellations.clear()
+                    await asyncio.gather(*cancellations, return_exceptions=True)
+
+    async def dispatch(self, message, ws, send_lock, session_closed):
+        try:
+            result = await self._execute_message(message, session_closed)
+        except Exception as exc:
+            result = {"ok": False, "error": "worker_command_failed",
+                      "detail": type(exc).__name__[:80]}
+        if result is None or session_closed.is_set():
+            return
+        try:
+            async with send_lock:
+                if session_closed.is_set():
+                    return
+                await ws.send(json.dumps({
+                    "type": "command.result",
+                    "request_id": message.get("request_id"),
+                    "result": result,
+                }))
+        except Exception:
+            pass
+
+
 async def main() -> None:
     config = json.loads(CONFIG.read_text(encoding="utf-8"))
     primary_id = str(config["worker_id"])
     headers = {"X-Worker-ID": primary_id, "X-Worker-Token": str(config["worker_token"])}
     delay = 2
+    dispatcher = _CommandDispatcher(config, primary_id)
+    command_tasks: set[asyncio.Task] = set()
     while True:
         binding_tasks: dict[str, asyncio.Task] = {}
+        session_closed = asyncio.Event()
         try:
             async with websockets.connect(config["websocket_url"], additional_headers=headers, ping_interval=20) as ws:
                 delay = 2
                 next_heartbeat = 0.0
-                command_lock = asyncio.Lock()
                 send_lock = asyncio.Lock()
-                command_tasks: set[asyncio.Task] = set()
-                while True:
-                    targets = [{"worker_id": primary_id, "worker_slot": 1, "device_name": str(config.get("extension_name") or "")}, *_registry_rows()]
-                    for target in targets:
-                        worker_id = str(target["worker_id"])
-                        if worker_id not in binding_tasks or binding_tasks[worker_id].done():
-                            binding_tasks[worker_id] = asyncio.create_task(_binding_loop(config, target))
-                    for worker_id, task in list(binding_tasks.items()):
-                        if worker_id not in {str(item["worker_id"]) for item in targets}:
-                            task.cancel()
-                            binding_tasks.pop(worker_id, None)
+                try:
+                    while True:
+                        targets = [{"worker_id": primary_id, "worker_slot": 1, "device_name": str(config.get("extension_name") or "")}, *_registry_rows()]
+                        for target in targets:
+                            worker_id = str(target["worker_id"])
+                            if worker_id not in binding_tasks or binding_tasks[worker_id].done():
+                                binding_tasks[worker_id] = asyncio.create_task(_binding_loop(config, target))
+                        for worker_id, task in list(binding_tasks.items()):
+                            if worker_id not in {str(item["worker_id"]) for item in targets}:
+                                task.cancel()
+                                binding_tasks.pop(worker_id, None)
 
-                    now = time.monotonic()
-                    if now >= next_heartbeat:
-                        async with send_lock:
-                            primary_health = _health(1)
-                            device_resources = (primary_health.get("metadata") or {}).get("host_resources")
-                            await ws.send(json.dumps({"type": "heartbeat", "data": primary_health}))
-                            for child in _registry_rows():
-                                child_health = _health(int(child["worker_slot"]))
-                                if isinstance(device_resources, dict):
-                                    child_health.setdefault("metadata", {})["host_resources"] = device_resources
-                                await ws.send(json.dumps({"type": "worker.heartbeat", "worker_id": child["worker_id"], "data": child_health}))
-                        next_heartbeat = now + HEARTBEAT_SECONDS
-
-                    timeout = max(0.05, next_heartbeat - time.monotonic())
-                    try:
-                        raw = await asyncio.wait_for(ws.recv(), timeout=timeout)
-                    except asyncio.TimeoutError:
-                        continue
-                    message = json.loads(raw)
-                    if message.get("type") != "command":
-                        continue
-                    async def dispatch_command(command_message):
-                        target_id = str(command_message.get("target_worker_id") or primary_id)
-                        command_name = str(command_message.get("command") or "")
-                        target = _target(config, target_id)
-                        if not target:
-                            result = {"ok": False, "error": "unknown_target_worker"}
-                        else:
-                            try:
-                                if command_name == "resource_diagnostic_cancel":
-                                    result = await asyncio.to_thread(
-                                        _execute, config, target, command_name,
-                                        dict(command_message.get("arguments") or {}),
-                                    )
-                                else:
-                                    async with command_lock:
-                                        result = await asyncio.to_thread(
-                                            _execute, config, target, command_name,
-                                            dict(command_message.get("arguments") or {}),
-                                        )
-                            except Exception as exc:
-                                result = {"ok": False, "error": "worker_command_failed",
-                                          "detail": type(exc).__name__[:80]}
-                        try:
+                        now = time.monotonic()
+                        if now >= next_heartbeat:
                             async with send_lock:
-                                await ws.send(json.dumps({
-                                    "type": "command.result",
-                                    "request_id": command_message.get("request_id"),
-                                    "result": result,
-                                }))
-                        except Exception:
-                            pass
-                    task = asyncio.create_task(dispatch_command(message))
-                    command_tasks.add(task)
-                    task.add_done_callback(command_tasks.discard)
+                                primary_health = _health(1)
+                                device_resources = (primary_health.get("metadata") or {}).get("host_resources")
+                                await ws.send(json.dumps({"type": "heartbeat", "data": primary_health}))
+                                for child in _registry_rows():
+                                    child_health = _health(int(child["worker_slot"]))
+                                    if isinstance(device_resources, dict):
+                                        child_health.setdefault("metadata", {})["host_resources"] = device_resources
+                                    await ws.send(json.dumps({"type": "worker.heartbeat", "worker_id": child["worker_id"], "data": child_health}))
+                            next_heartbeat = now + HEARTBEAT_SECONDS
+
+                        timeout = max(0.05, next_heartbeat - time.monotonic())
+                        try:
+                            raw = await asyncio.wait_for(ws.recv(), timeout=timeout)
+                        except asyncio.TimeoutError:
+                            continue
+                        message = json.loads(raw)
+                        if message.get("type") != "command":
+                            continue
+                        task = asyncio.create_task(dispatcher.dispatch(message, ws, send_lock, session_closed))
+                        command_tasks.add(task)
+                        task.add_done_callback(command_tasks.discard)
+                finally:
+                    # Fence queued commands before leaving this connection,
+                    # not after the reconnect delay. Running host operations
+                    # keep the process-wide lock until their thread returns.
+                    session_closed.set()
         except Exception as exc:
             details = _websocket_failure_details(exc, str(config.get("websocket_url") or ""))
             details["retry_delay_seconds"] = delay
@@ -868,6 +926,7 @@ async def main() -> None:
             await asyncio.sleep(delay)
             delay = min(delay * 2, 60)
         finally:
+            session_closed.set()
             for task in binding_tasks.values():
                 task.cancel()
             for task in binding_tasks.values():
