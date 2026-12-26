@@ -68,6 +68,12 @@ def post(opener, origin, path, payload=None, token=None):
         return json.loads(raw)
 
 
+def check_device_claim(opener, origin, endpoint, claim, token):
+    receipt=post(opener,origin,endpoint+"/check",{"claim":claim},token)
+    if not isinstance(receipt,dict) or receipt.get("ok") is not True:
+        raise ValueError("Device claim check did not acknowledge authorization")
+
+
 def default_config_path():
     if os.name=="nt":
         base=Path(os.environ.get("APPDATA") or (Path.home()/"AppData"/"Roaming"))
@@ -451,6 +457,20 @@ def execute_local_job(job, check, upload, *, allow_input=False):
                     return "denied","",""
                 if action=="click_once":
                     pyautogui.moveTo(px,py,duration=0.1)
+                    # Moving can open a hover menu, change the target or outlive
+                    # authorization. Revalidate the same claim and frame after
+                    # this side effect, before sending the irreversible click.
+                    try:
+                        check()
+                        _,moved_hash,moved_size=capture_frame()
+                        if (moved_hash!=expected or tuple(moved_size)!=tuple(screen_size)
+                                or tuple(pyautogui.size())!=tuple(screen_size)
+                                or tuple(pyautogui.position())!=(px,py)):
+                            print("Pointer moved, but the local screen or target changed; click was not sent.")
+                            return "denied","",""
+                    except Exception:
+                        print("Pointer moved, but authorization or screen verification failed; click was not sent.")
+                        return "failed","",""
                     pyautogui.click()
                 else:
                     pyautogui.press(key)
@@ -598,7 +618,7 @@ def main():
                     started=time.monotonic()
                     endpoint=target+"/jobs/"+job_id
                     def check():
-                        post(opener,origin,endpoint+"/check",{"claim":claim},token)
+                        check_device_claim(opener,origin,endpoint,claim,token)
                     def upload(sequence,data):
                         post(opener,origin,endpoint+"/preview",{"claim":claim,"sequence":sequence,"data":data},token)
                     status,data,frame_sha256=execute_local_job(job,check,upload,allow_input=args.allow_input)

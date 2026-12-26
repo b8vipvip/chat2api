@@ -36,7 +36,7 @@ def test_frame_coordinate_mapping_accounts_for_letterbox():
 def test_agent_click_requires_local_confirmation_and_unchanged_frame(monkeypatch):
     digest="a"*64
     calls=[]
-    fake=SimpleNamespace(FAILSAFE=False,size=lambda:(1920,1080),
+    fake=SimpleNamespace(FAILSAFE=False,size=lambda:(1920,1080),position=lambda:(960,540),
         moveTo=lambda x,y,**kwargs:calls.append(("move",x,y)),
         click=lambda:calls.append(("click",)))
     monkeypatch.setitem(sys.modules,"pyautogui",fake)
@@ -51,17 +51,18 @@ def test_agent_click_requires_local_confirmation_and_unchanged_frame(monkeypatch
         lambda:checks.append(True),lambda *_:None,allow_input=True)
     assert (status,data,frame)==("completed","encoded",digest)
     assert calls==[("move",960,540),("click",)]
-    assert len(checks)==4 and fake.FAILSAFE is True
+    assert len(checks)==5 and fake.FAILSAFE is True
 
 
 def test_agent_click_returns_fresh_post_action_frame_for_next_step(monkeypatch):
     frames=iter([
         ("before","a"*64,(1920,1080)),
         ("before-again","a"*64,(1920,1080)),
+        ("after-move","a"*64,(1920,1080)),
         ("after","b"*64,(1920,1080)),
     ])
     calls=[]
-    fake=SimpleNamespace(FAILSAFE=False,size=lambda:(1920,1080),
+    fake=SimpleNamespace(FAILSAFE=False,size=lambda:(1920,1080),position=lambda:(960,540),
         moveTo=lambda x,y,**kwargs:calls.append(("move",x,y)),
         click=lambda:calls.append(("click",)))
     monkeypatch.setitem(sys.modules,"pyautogui",fake)
@@ -76,13 +77,13 @@ def test_agent_click_returns_fresh_post_action_frame_for_next_step(monkeypatch):
         lambda:checks.append(True),lambda *_:None,allow_input=True)
     assert (status,data,digest)==("completed","after","b"*64)
     assert calls==[("move",960,540),("click",)]
-    assert len(checks)==4
+    assert len(checks)==5
 
 
 def test_agent_click_aborts_if_frame_changes_before_input(monkeypatch):
     digests=iter(["a"*64,"b"*64])
     calls=[]
-    fake=SimpleNamespace(FAILSAFE=False,size=lambda:(1920,1080),
+    fake=SimpleNamespace(FAILSAFE=False,size=lambda:(1920,1080),position=lambda:(960,540),
         moveTo=lambda *args,**kwargs:calls.append(("move",)),
         click=lambda:calls.append(("click",)))
     monkeypatch.setitem(sys.modules,"pyautogui",fake)
@@ -211,7 +212,7 @@ def test_agent_input_failure_reports_uncertain_outcome(monkeypatch,capsys):
     def click():
         calls.append("click")
         raise RuntimeError("response lost after input")
-    fake=SimpleNamespace(FAILSAFE=False,size=lambda:(1920,1080),
+    fake=SimpleNamespace(FAILSAFE=False,size=lambda:(1920,1080),position=lambda:(960,540),
         moveTo=lambda *args,**kwargs:calls.append("move"),click=click)
     monkeypatch.setitem(sys.modules,"pyautogui",fake)
     monkeypatch.setattr(client,"capture_frame",lambda:("encoded",digest,(1920,1080)))
@@ -371,3 +372,52 @@ def test_windows_dot_client_build_embeds_current_release_version():
     assert "prodvers=(0, 22, 312, 0)" in version
     assert 'StringStruct("ProductVersion", "0.22.312")' in version
     assert 'StringStruct("OriginalFilename", "Chat2API-Dot-LocalClient.exe")' in version
+
+@pytest.mark.parametrize("fault", ["hover", "revoked", "geometry", "pointer"])
+def test_agent_click_rechecks_binding_after_pointer_move(monkeypatch, capsys, fault):
+    """A move may trigger a hover UI or lose the authorization before click."""
+    digest="a"*64
+    calls=[]
+    moved=False
+    def move(*args, **kwargs):
+        nonlocal moved
+        moved=True
+        calls.append("move")
+    def capture():
+        return ("encoded","b"*64 if moved and fault=="hover" else digest,
+                (1280,720) if moved and fault=="geometry" else (1920,1080))
+    def check():
+        if moved and fault=="revoked":
+            raise ValueError("claim revoked")
+    fake=SimpleNamespace(FAILSAFE=False,size=lambda:(1920,1080),moveTo=move,
+                         position=lambda:(800,500) if fault=="pointer" else (960,540),
+                         click=lambda:calls.append("click"))
+    monkeypatch.setitem(sys.modules,"pyautogui",fake)
+    monkeypatch.setattr(client,"capture_frame",capture)
+    monkeypatch.setattr(client.time,"sleep",lambda _:None)
+    answers=iter(["YES","YES"])
+    monkeypatch.setattr("builtins.input",lambda _:next(answers))
+    result=client.execute_local_job(
+        {"action":"click_once","share_with_model":True,
+         "arguments":{"x":400,"y":225,"frame_sha256":digest}},
+        check,lambda *_:None,allow_input=True)
+    assert result==(("failed" if fault=="revoked" else "denied"),"","")
+    assert calls==["move"]
+    assert "click was not sent" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("receipt", [None, [], {}, {"ok":False}, {"ok":1}, {"ok":"true"}])
+def test_claim_check_requires_explicit_true_receipt(monkeypatch, receipt):
+    monkeypatch.setattr(client,"post",lambda *args, **kwargs:receipt)
+    with pytest.raises(ValueError,match="claim"):
+        client.check_device_claim(None,"https://example.invalid","/job","claim","token")
+
+
+def test_claim_check_accepts_exact_authority_receipt(monkeypatch):
+    calls=[]
+    def post(*args):
+        calls.append(args)
+        return {"ok":True}
+    monkeypatch.setattr(client,"post",post)
+    client.check_device_claim("opener","https://example.invalid","/job","claim","token")
+    assert calls==[("opener","https://example.invalid","/job/check",{"claim":"claim"},"token")]
