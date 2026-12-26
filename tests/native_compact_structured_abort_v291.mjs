@@ -175,6 +175,12 @@ assert.ok(layoutEquivalent.verify()?.structured, "table delimiter and blank-line
 const staleAction=fixture();
 staleAction.active.baselineFinishActions.add(staleAction.outerCopy);
 assert.equal(staleAction.verify(),null);
+const uncovered=fixture({unrelatedInline:true});
+assert.equal(uncovered.verify(),null);
+assert.equal(uncovered.active.nativeStructuredAbortReason,"structured-coverage-uncovered-text");
+const sourceMismatch=fixture({terminal:markdown.replace("print(7)","print(8)")});
+assert.equal(sourceMismatch.verify(),null);
+assert.equal(sourceMismatch.active.nativeStructuredAbortReason,"same-stream-structure-unverified");
 const noToolbar=fixture({outside:false});
 assert.equal(noToolbar.verify(),null);
 assert.equal(noToolbar.active.nativeStructuredAbortReason,"external-reply-action-unverified");

@@ -17,8 +17,10 @@
     refreshEpoch: 0,
     truthFresh: false,
     refreshFailed: false,
+    started: false,
   };
   globalThis[KEY] = state;
+  let sessionStamp = null;
 
   const POLL_MS = 2500;
   const FETCH_TIMEOUT_MS = 8000;
@@ -56,6 +58,56 @@
     return Boolean(document.getElementById("view-window-manager")?.classList.contains("active"));
   }
 
+  function hasWindowAccess() { return sessionStamp !== null; }
+
+  function syncWindowNavigation() {
+    const button = document.querySelector('.nav button[data-view="window-manager"]');
+    if (button) {
+      button.hidden = !hasWindowAccess();
+      button.disabled = !hasWindowAccess();
+    }
+    const refreshButton = document.getElementById("wmRefresh");
+    if (refreshButton) refreshButton.disabled = !hasWindowAccess();
+  }
+
+  function clearSessionSnapshot() {
+    state.active = [];
+    state.closed = [];
+    state.workers = [];
+    state.truth = null;
+    state.signature = "";
+    state.truthFresh = false;
+    state.refreshFailed = false;
+    const dialog = document.getElementById("wmScreenshotDialog");
+    if (dialog?.open) dialog.close();
+    document.getElementById("wmScreenshotImage")?.removeAttribute("src");
+    for (const id of ["wmScreenshotTitle", "wmScreenshotMeta"]) {
+      const item = document.getElementById(id);
+      if (item) item.textContent = "";
+    }
+    if (state.started) render();
+  }
+
+  function acceptSession(session) {
+    const stamp = session?.authenticated === true && session.role === "super_admin"
+      && typeof session.username === "string" && session.username
+      ? session.username : null;
+    const changed = stamp !== sessionStamp;
+    if (changed) {
+      sessionStamp = stamp;
+      stopPolling();
+      clearSessionSnapshot();
+    }
+    if (state.started) {
+      syncWindowNavigation();
+      if (changed && hasWindowAccess() && location.hash === "#window-manager") showWindowManager();
+    }
+  }
+
+  // Use the same server-authenticated session events as the rest of the admin
+  // console; this UI gate never replaces the backend cookie/RBAC checks.
+  window.addEventListener("chat2api-admin-session-changed", event => acceptSession(event.detail));
+
   function stopPolling() {
     if (state.timer !== null) { clearTimeout(state.timer); state.timer = null; }
     // Invalidate callbacks before abort: a queued response/body completion
@@ -74,10 +126,10 @@
   function schedulePoll(delay = POLL_MS) {
     if (state.timer !== null) clearTimeout(state.timer);
     state.timer = null;
-    if (!isActive() || document.hidden) return;
+    if (!hasWindowAccess() || !isActive() || document.hidden) return;
     state.timer = setTimeout(async () => {
       state.timer = null;
-      if (!isActive() || document.hidden) return;
+      if (!hasWindowAccess() || !isActive() || document.hidden) return;
       const epoch = state.refreshEpoch;
       await refresh(false);
       if (epoch === state.refreshEpoch && isActive() && !document.hidden) schedulePoll(POLL_MS);
@@ -117,7 +169,10 @@
           <div class="scroll"><table><thead><tr><th>窗口标识</th><th>设备名称</th><th>请求ID</th><th>开启时间</th><th>状态</th><th>截图当前界面</th><th>查看</th></tr></thead><tbody id="wmClosedBody"></tbody></table></div>
         </div>`;
       content.appendChild(section);
-      section.querySelector("#wmRefresh")?.addEventListener("click", () => refresh(true).finally(() => schedulePoll(POLL_MS)));
+      section.querySelector("#wmRefresh")?.addEventListener("click", () => {
+        const epoch = state.refreshEpoch;
+        refresh(true).finally(() => { if (epoch === state.refreshEpoch) schedulePoll(POLL_MS); });
+      });
     }
     ensureScreenshotDialog();
     return true;
@@ -133,7 +188,7 @@
   }
 
   function showWindowManager() {
-    if (!installView()) return;
+    if (!hasWindowAccess() || !installView()) return;
     document.querySelectorAll(".view").forEach(view => view.classList.toggle("active", view.id === "view-window-manager"));
     document.querySelectorAll(".nav button").forEach(button => button.classList.toggle("active", button.dataset.view === "window-manager"));
     const title = document.getElementById("pageTitle");
@@ -155,7 +210,7 @@
     const hasShot = String(row.screenshot_data_url || "").startsWith("data:image/");
     const device = String(row.device_name || row.device_code_id || clientId || "-");
     const req = String(row.request_id || "-");
-    const canCapture = state.truthFresh && !closed && row.worker_online !== false && row.live_verified !== false && clientId && Number.isInteger(windowId);
+    const canCapture = hasWindowAccess() && state.truthFresh && !closed && row.worker_online !== false && row.live_verified !== false && clientId && Number.isInteger(windowId);
     const leased = row.status === "leased" || row.status === "in_use";
     const title = [
       `window_id=${windowId}`,
@@ -189,6 +244,11 @@
   function renderTruthStatus() {
     const box = document.getElementById("wmTruthStatus");
     if (!box) return;
+    if (!hasWindowAccess()) {
+      box.className = "warnText";
+      box.textContent = "请登录有权限的管理员账号后核验窗口状态。";
+      return;
+    }
     if (!state.truthFresh) {
       box.className = "warnText";
       box.textContent = state.refreshFailed
@@ -252,11 +312,11 @@
   }
 
   async function refresh(force = false) {
-    if (!isActive() || document.hidden) return null;
+    if (!hasWindowAccess() || !isActive() || document.hidden) return null;
     if (state.refreshPromise) return state.refreshPromise;
     const epoch = state.refreshEpoch;
     const controller = new AbortController();
-    const isCurrent = () => state.refreshEpoch === epoch && isActive() && !document.hidden;
+    const isCurrent = () => hasWindowAccess() && state.refreshEpoch === epoch && isActive() && !document.hidden;
     const markFailure = () => {
       if (!isCurrent()) return;
       // Keep the previous read-only snapshot, but do not present its proof
@@ -274,6 +334,10 @@
       try {
         const response = await fetch("/api/admin/window-manager", {credentials:"same-origin", cache:"no-store", signal:controller.signal});
         if (!response.ok) {
+          if (isCurrent() && (response.status === 401 || response.status === 403)) {
+            acceptSession(null);
+            return null;
+          }
           markFailure();
           if (force) console.warn("window manager refresh failed", response.status);
           return null;
@@ -319,14 +383,18 @@
   }
 
   async function capture(row, button) {
-    if (!state.truthFresh || !row?.client_id || !Number.isInteger(Number(row.window_id))) return;
+    if (!hasWindowAccess() || !state.truthFresh || !row?.client_id || !Number.isInteger(Number(row.window_id))) return;
     const epoch = state.refreshEpoch;
-    const isCurrent = () => epoch === state.refreshEpoch && isActive() && !document.hidden;
+    const isCurrent = () => hasWindowAccess() && epoch === state.refreshEpoch && isActive() && !document.hidden;
     const original = button?.textContent || "截图";
     if (button) { button.disabled = true; button.textContent = "截图中…"; }
     try {
       const response = await fetch(`/api/admin/window-manager/${encodeURIComponent(row.client_id)}/${encodeURIComponent(row.window_id)}/capture`, {method:"POST", credentials:"same-origin", cache:"no-store"});
       if (!response.ok) {
+        if (isCurrent() && (response.status === 401 || response.status === 403)) {
+          acceptSession(null);
+          return;
+        }
         let detail = `HTTP ${response.status}`;
         try { detail = (await response.json()).detail || detail; } catch (_) {}
         throw new Error(detail);
@@ -351,6 +419,7 @@
   }
 
   function viewScreenshot(row) {
+    if (!hasWindowAccess()) return;
     const dialog = document.getElementById("wmScreenshotDialog");
     const image = document.getElementById("wmScreenshotImage");
     const title = document.getElementById("wmScreenshotTitle");
@@ -382,7 +451,14 @@
   function start() {
     if (!installView()) { setTimeout(start, 100); return; }
     installNavigationLifecycle();
-    if ((location.hash || "").slice(1) === "window-manager") showWindowManager();
+    // If this deferred asset arrived after the session event, replay the
+    // control plane's already-resolved in-memory state (no extra network call).
+    const snapshot = window.chat2apiAdminSessionSnapshot?.();
+    if (snapshot) acceptSession(snapshot);
+    state.started = true;
+    syncWindowNavigation();
+    if (hasWindowAccess() && (location.hash || "").slice(1) === "window-manager") showWindowManager();
+    else if (isActive()) renderTruthStatus();
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, {once:true});

@@ -936,6 +936,13 @@
   });
 
 
+  // Late-loaded admin views can replay the same non-secret identity fields
+  // published by chat2api-admin-session-changed, without polling auth again.
+  window.chat2apiAdminSessionSnapshot = () => ({
+    authenticated: adminSession?.authenticated === true,
+    role: adminSession?.role || "",
+    username: adminSession?.username || "",
+  });
   window.__CHAT2API_CONTROL_PLANE_ADMIN_V1_READY__ = true;
   if (window.chat2apiAdminStartup) window.chat2apiAdminStartup.subscribe(refreshSession);
   else refreshSession();
