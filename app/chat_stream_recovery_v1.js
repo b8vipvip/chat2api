@@ -170,9 +170,11 @@
               status, terminal:true, active:false,
               ...(typeof payload.started_at === "string" ? {started_at:payload.started_at} : {}),
               ...(typeof payload.finished_at === "string" ? {finished_at:payload.finished_at} : {}),
-              ...(status === "stalled" && payload.partial_text_available === true
+              ...(payload.partial_text_available === true
                 && typeof payload.partial_text === "string"
-                ? {partial_text:payload.partial_text} : {}),
+                ? {partial_text:payload.partial_text, partial_text_unverified:payload.partial_text_unverified === true} : {}),
+              ...(payload.fallback_text_available === true && typeof payload.fallback_text === "string"
+                ? {fallback_text:payload.fallback_text, fallback_text_available:true} : {}),
               references:Array.isArray(payload.references) ? payload.references : [],
               last_event_id:Number.isSafeInteger(payload.last_event_id)
                 ? payload.last_event_id : 0,
@@ -287,7 +289,10 @@
             status,terminal:true,active:false,
             ...(typeof payload.started_at === "string" ? {started_at:payload.started_at} : {}),
             ...(typeof payload.finished_at === "string" ? {finished_at:payload.finished_at} : {}),
-            ...(typeof payload.partial_text === "string" ? {partial_text:payload.partial_text} : {}),
+            ...(typeof payload.partial_text === "string"
+              ? {partial_text:payload.partial_text, partial_text_unverified:payload.partial_text_unverified === true} : {}),
+            ...(payload.fallback_text_available === true && typeof payload.fallback_text === "string"
+              ? {fallback_text:payload.fallback_text, fallback_text_available:true} : {}),
             ...(typeof payload.response_text === "string" ? {response_text:payload.response_text} : {}),
             references:Array.isArray(payload.references) ? payload.references : [],
           };
@@ -297,7 +302,10 @@
             status,terminal:true,active:false,
             ...(typeof payload.started_at === "string" ? {started_at:payload.started_at} : {}),
             ...(typeof payload.finished_at === "string" ? {finished_at:payload.finished_at} : {}),
-            ...(typeof payload.partial_text === "string" ? {partial_text:payload.partial_text} : {}),
+            ...(typeof payload.partial_text === "string"
+              ? {partial_text:payload.partial_text, partial_text_unverified:payload.partial_text_unverified === true} : {}),
+            ...(payload.fallback_text_available === true && typeof payload.fallback_text === "string"
+              ? {fallback_text:payload.fallback_text, fallback_text_available:true} : {}),
             ...(typeof payload.response_text === "string" ? {response_text:payload.response_text} : {}),
           };
         }
