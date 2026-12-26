@@ -625,10 +625,29 @@ def main():
             # A stale save reply contains a workspace payload and is rejected
             # by desktop_command; require the next actual foreground frame.
             after_cancel=command("observe")
-            jpeg_frame(after_cancel)
+            after_frame=jpeg_frame(after_cancel)
             assert "workspace" not in after_cancel and "environment" not in after_cancel
-            assert after_cancel["data"][0]["active_window"]=="Calculator"
-            assert active_calculator(xlib_state(live,owner,task,image))
+            # Desktop.command preserves xdotool's trailing LF, whereas the
+            # direct XFetchName returns the actual title without it. Require
+            # exact agreement (allow this one delimiter only), and the same
+            # real active client identity that mapped before cancellation.
+            post_state=xlib_state(live,owner,task,image)
+            post_active=post_state.get("active_window")
+            pre_active=measured["final_active_window"]
+            raw_title=after_cancel["data"][0].get("active_window")
+            print("Post-cancellation actual foreground identity:",json.dumps({
+                "raw_title":raw_title[:160] if isinstance(raw_title,str) else None,
+                "frame_sha256":after_frame,"before":pre_active,"after":post_active,
+                "active_property":post_state.get("active"),
+                "no_workspace_payload":True,
+            }),flush=True)
+            assert active_calculator(post_state)
+            assert pre_active["title"]==post_active["title"]=="Calculator"
+            assert post_active["id"]==pre_active["id"]
+            assert post_active["wm_class"]==pre_active["wm_class"]==["xcalc","XCalc"]
+            assert post_active["geometry"]==pre_active["geometry"]
+            assert raw_title in (post_active["title"],post_active["title"]+"\n")
+            assert after_cancel["data"][0]["autosave_enabled"] is False
             print("PASS: real dispatched autosave revoked, owned reply drained; next Calculator observation valid; no workspace/rootfs commit",flush=True)
             active_name=runner.DESKTOP_SESSIONS[owner]["name"]
             command("delete_task_state")
