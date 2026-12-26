@@ -3,6 +3,7 @@
 ## v0.22.415
 
 - #1210 失败、中断、取消或超时归档仅保留准确 owner journal 的兼容前缀为未验证 provisional，恢复/回放与 fallback 字段区分，保留错误终态、最终正文空值与跨账户隔离。
+- #1210 终态恢复的未验证正文仅作为独立纯文本预览、明确提示未确认完整；同源 GET 按原请求恢复，账户/存储范围/请求/会话一致才显示，安全缓存有界且在退出/删除时清理。
 - #1210 富结构原生回复的 v291 AbortError 终态复核要求同一请求唯一 Message ID、完整顺序 Markdown 与两份同流网络证据匹配、真实外部回复级完成动作、稳定期及新最终快照 ACK；代码块按钮/未对应正文/旧 ACK 不构成回复完成。现有 terminal owner 保持，不降低门槛。
 - #1241/#1220 精确 SHA CI 传输不完整（含 HTTP IncompleteRead）依原有有限预算重试；无/非法终态明示 unavailable，不接受部分响应或降低最新 CI 门槛。
 - #1241 本地已有不可变 release digest 仅在完整 image identity/OCI revision/platform 校验通过才复用；缺失或不可信仍拉预期 digest 后完整验证，两镜像均通过方可切换。

@@ -897,8 +897,10 @@ test("stop during atomic queue submission cancels the confirmed server turn", as
 test("replay callbacks deliver new events before advancing the cursor", () => {
   const assistant={id:"message-1",requestId:"req_replay_1234",content:"",lastEventId:0};
   const conversation={id:"conversation-1",messages:[assistant]};
+  const recoveryState={user:{user_id:"owner-1"},storageKey:"owner-1-history",conversations:[conversation]};
   let handlers;
   const ctx=vm.createContext({
+    state:recoveryState,
     window:{Chat2APIStreamRecoveryV1:{create:options=>{handlers=options;return {};}}},
     consumeSseFrame:(frame,row)=>{
       const eventId=Number(frame.split("\n")[0].slice(4));
@@ -915,6 +917,19 @@ test("replay callbacks deliver new events before advancing the cursor", () => {
   const event={request_id:assistant.requestId,assistant_message_id:assistant.id,id:4,event:"delivery.delta",data:{delta:"answer"}};
   handlers.onEvent(event);
   handlers.onEvent(event);
+  assert.equal(assistant.content,"answer");
+  assert.equal(assistant.lastEventId,4);
+  // A callback still queued after an account switch must not advance the
+  // cursor or append the previous owner's content to the message.
+  recoveryState.user={user_id:"owner-2"};
+  recoveryState.storageKey="owner-2-history";
+  handlers.onEvent({...event,id:5,data:{delta:"stale owner"}});
+  assert.equal(assistant.content,"answer");
+  assert.equal(assistant.lastEventId,4);
+  recoveryState.user={user_id:"owner-1"};
+  recoveryState.storageKey="owner-1-history";
+  assistant.requestId="req_replacement_5678";
+  handlers.onEvent({...event,request_id:assistant.requestId,id:6,data:{delta:"stale request"}});
   assert.equal(assistant.content,"answer");
   assert.equal(assistant.lastEventId,4);
 });
