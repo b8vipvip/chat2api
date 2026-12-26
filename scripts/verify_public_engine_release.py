@@ -48,8 +48,12 @@ def public_get(url, *, limit=1024 * 1024, metadata_token=""):
             "--max-filesize", str(limit)]
     config = b""
     if metadata:
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", metadata_token):
-            raise ValueError("missing/invalid scoped GitHub metadata token")
+        if not metadata_token:
+            raise ValueError("missing scoped GitHub metadata token")
+        # RFC 6750 bearer b64token includes dot (JWT), tilde, plus, slash
+        # and optional padding. Reject any header/config injection characters.
+        if not re.fullmatch(r"[A-Za-z0-9._~+/=-]+", metadata_token):
+            raise ValueError("unsupported character in scoped GitHub metadata token")
         # Header enters curl via stdin config, not process arguments/traceback.
         # Never follow a redirect for authenticated metadata.
         config = f'header = "Authorization: Bearer {metadata_token}"\n'.encode()
