@@ -2171,19 +2171,21 @@ test("GitHub tool event labels normalize to card renderer names", () => {
 test("Actions Artifacts render filename, size, expiration and an actionable next page", async () => {
   const h = githubCardHarness();
   const parent = new GithubCardNode("section");
+  const expiresAt = "2027-01-01T00:00:00Z";
   h.api.renderGithubToolPreview(parent,"github.list_workflow_run_artifacts",JSON.stringify({
     results:[{
       repository:"acme/project",run_id:987654321,artifact_id:765,name:"windows-x64.zip",
       size_in_bytes:2097152,expired:false,created_at:"2026-12-04T01:00:00Z",
-      expires_at:"2027-01-01T00:00:00Z",url:"https://github.com/acme/project/actions/runs/987654321",
+      expires_at:expiresAt,url:"https://github.com/acme/project/actions/runs/987654321",
     }],
     pagination:{page:1,per_page:20,has_more:true,total_count:21},
   }),{arguments:JSON.stringify({repository:"acme/project",run_id:987654321,page:1})});
   assert.equal(parent.children.length,1);
   assert.match(parent.textContent,/windows-x64\.zip/);
   assert.match(parent.textContent,/2\.0 MB/);
-  assert.match(parent.textContent,/过期时间/);
-  assert.match(parent.textContent,/2027/);
+  // The card presents local browser time: this UTC New Year instant is
+  // still December 31 in western time zones. Verify the actual label/value.
+  assert.ok(parent.textContent.includes("过期时间 · " + new Date(expiresAt).toLocaleString()));
   const button=findGithubCardNode(parent,node=>node.className==="message-tool-github-action");
   assert.ok(button,"a visible load-more action must be rendered");
   await button.listeners.click();
