@@ -235,7 +235,7 @@ def test_fresh_running_upgrade_is_not_duplicated(tmp_path: Path) -> None:
 
 def test_runtime_and_entry_expose_auto_sync_contract() -> None:
     assert SERVER_RUNTIME_VERSION
-    assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.420"
+    assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.421"
     root = Path(__file__).resolve().parents[1]
     entry = root.joinpath("app", "entry.py").read_text(encoding="utf-8")
     runtime = root.joinpath("app", "runtime_contract.py").read_text(encoding="utf-8")
@@ -282,3 +282,26 @@ def test_worker_drain_timeout_is_deferred_and_retried_without_stuck_queued_state
     assert sync["state"] == "scheduled"
     assert store.data["workers"]["wrk_test"]["metadata"]["worker_upgrade"]["stage"] == "scheduled"
 
+
+
+def test_cleanup_helper_full_upgrade_when_extension_only_is_current_and_compare_unavailable(tmp_path: Path) -> None:
+    """A new Chrome manifest alone must not hide an old controller helper."""
+    coordinator, store, calls = _coordinator(
+        tmp_path, worker=_worker(agent="0.3.19", bundle=CHROME_BRIDGE_BUNDLE_VERSION), online=True,
+    )
+
+    async def unavailable(previous: str, target: str) -> dict:
+        assert previous == PREVIOUS and target == TARGET
+        return {"known": False, "required": False, "changed_paths": [],
+                "worker_changed_paths": [], "compare_error": "unavailable",
+                "truncated": False}
+
+    coordinator._compare_decision = unavailable
+    result = asyncio.run(coordinator.run_once())
+    assert result["decision_known"] is False
+    assert calls == [("wrk_test", "upgrade_worker")]
+    assert result["scheduled"] == 1
+    assert store.data["workers"]["wrk_test"]["metadata"]["server_update_sync"]["reason"] == "version-mismatch"
+    # On the next independent sync after the new Agent is observed, same
+    # current Bridge does not trigger another unnecessary refresh.
+    assert coordinator._needs_sync(_worker(agent=TARGET_AGENT_VERSION), TARGET, False) == (False, "up-to-date")

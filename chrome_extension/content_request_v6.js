@@ -1929,12 +1929,14 @@
       && candidate.streamId === window.streamId && now < window.deadlineAt
       && candidate.scope === proof.scope
       && candidate.structured.action === proof.action
+      && candidate.structured.responseBodyId === proof.responseBodyId
       && candidate.structured.expected.markdown === proof.expected.markdown
       && captured === proof.expected.markdown);
   }
 
   function structuredNativeAckMatches(active, proof, ack) {
     return Boolean(proof && ack && ack.scope===proof.scope && ack.action===proof.action
+      && ack.responseBodyId===proof.responseBodyId
       && ack.markdown===proof.expected.markdown && ack.requestId===active.requestId
       && ack.streamId===active.networkTerminalStreamId && ack.revision===active.nativeRevision
       && ack.hash===active.nativeLastHash && ack.hash);
@@ -2045,9 +2047,12 @@
     if (active.networkTerminalTransportErrorReason !== "network-observer-read-AbortError")
       return reject("checkpoint-abort-unverified");
     if (promptStillPresent(active) || active.cancelled) return reject("checkpoint-request-active");
+    const responseBodyId=projection?current.latest.getAttribute("data-response-body"):null;
     const identity = identify();
     if (!identity?.ok || identity.candidate_count !== 1 || identity.node !== scope
-        || (projection && identity.heading !== current.rolelessHeading))
+        || (projection && (identity.heading !== current.rolelessHeading
+          || (current.latest.getAttribute("data-response-body")!==null
+            && identity.id!==current.latest.getAttribute("data-response-body")))))
       return reject("checkpoint-live-identity-unverified");
     const unsafe = "a,button,input,textarea,select,form,nav,aside,header,footer,[role='dialog'],[role='button'],[contenteditable],img,picture,svg,canvas,video,audio,iframe,math,.katex,.cm-editor,.monaco-editor,[data-message-author-role='user'],[data-testid='user-message'],[data-conversation-role='user']";
     if (scope.closest?.(unsafe) || hasUntrustedReplyInput(scope))
@@ -2251,6 +2256,8 @@
     if (!recheck?.ok || recheck.candidate_count !== 1 || recheck.node !== scope
         || recheck.id !== identity.id || !scope.isConnected
         || (projection && (recheck.heading !== current.rolelessHeading
+          || current.latest.getAttribute("data-response-body")!==responseBodyId
+          || (responseBodyId!==null && recheck.id!==responseBodyId)
           || !isPureNativeSelectionWrapper(active,current,scope)))
         || streamId !== String(active.networkStreamResponseId || ""))
       return reject("checkpoint-final-identity-unverified");
@@ -2309,7 +2316,30 @@
       if(wrapperVisibility) return fail("wrapper-"+wrapperVisibility);
       if(typeof wrapper.getAttributeNames!=="function") return fail("wrapper-attrs-unavailable");
       const forbidden=wrapper.getAttributeNames().filter(name=>!["class","style","lang","dir"].includes(name));
-      if(forbidden.length) {
+      if(forbidden.length===1 && forbidden[0]==="data-response-body") {
+        // This is an observed ownership marker, not a presentation attribute.
+        // Accept only the fresh H4's immediate single-child outer container.
+        // The original exact live identity checks below independently verify
+        // the selected assistant ID before checkpoint or terminal proof.
+        const selectionId=scope.getAttribute?.("data-chatgpt-selection-message-id");
+        if(wrapper!==candidate || child!==scope || active.nativeVerifiedReplyScope!==scope
+            || typeof selectionId!=="string"
+            || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(selectionId)
+            || wrapper.getAttribute("data-response-body")!==selectionId
+            || typeof root.querySelectorAll!=="function"
+            || typeof wrapper.querySelectorAll!=="function")
+          return fail("response-body-unverified");
+        const bodyOwners=[...root.querySelectorAll("[data-response-body]")]
+          .filter(node=>node.getAttribute("data-response-body")===selectionId);
+        const selectionOwners=[...root.querySelectorAll("[data-chatgpt-selection-message-id]")]
+          .filter(node=>node.getAttribute("data-chatgpt-selection-message-id")===selectionId);
+        const nestedSelections=[...wrapper.querySelectorAll("[data-chatgpt-selection-message-id]")];
+        if(bodyOwners.length!==1 || bodyOwners[0]!==wrapper
+            || selectionOwners.length!==1 || selectionOwners[0]!==scope
+            || nestedSelections.length!==1 || nestedSelections[0]!==scope
+            || wrapper.querySelectorAll("[data-response-body]").length!==0)
+          return fail("response-body-unverified");
+      } else if(forbidden.length) {
         // Fixed names only: a single testid or role is distinguished from
         // identity-bearing, hidden/ARIA, or unclassified attributes.
         const kind = name => name==="data-testid" ? "testid"
@@ -2402,7 +2432,9 @@
       return reject("structured-text-integrity-unverified",8);
     const identity=identityHelper?.resolveRequest?.(active,current.latest,document,visible);
     if(!identity?.ok || identity.node!==scope || identity.candidate_count!==1
-        || (projection && identity.heading!==current.rolelessHeading))
+        || (projection && (identity.heading!==current.rolelessHeading
+          || (current.latest.getAttribute("data-response-body")!==null
+            && identity.id!==current.latest.getAttribute("data-response-body")))))
       return reject("structured-live-identity-unverified",9);
     const scopeText=normalize(scope.innerText||scope.textContent||"");
     if(!scopeText || !scopeText.includes(text))
@@ -2416,6 +2448,10 @@
         "same-stream-structure-unverified",15);
       return null;
     }
+    // In-memory proof identity only; never include this marker in diagnostics
+    // or transport events. Its exact identity must stay stable through ACK.
+    if (proof && projection && current.latest.getAttribute("data-response-body")!==null)
+      proof.responseBodyId=identity.id;
     return {node:projection?scope:current.latest,scope,text,terminalText,observed,streamId,
       terminalSource,error,structured:proof,
       reason:proof ? "verified-native-message-id-structured-aborted-sse-v291" : "verified-native-message-id-aborted-sse-v291"};
@@ -4481,6 +4517,7 @@
           const validCapture=(structure
             ? structuredNativeCaptureMatches(structure,capturedText)
               && refreshedStructure?.scope===scope && refreshedStructure?.action===structure.action
+              && refreshedStructure?.responseBodyId===structure.responseBodyId
               && refreshedStructure?.expected.markdown===structure.expected.markdown
             : normalizedCapture.length>=3 && normalizedCapture.length<=220
               && normalizedCapture===normalize(nativeIdentityAbort.text)
@@ -4498,7 +4535,8 @@
           } else if(capturedText!==nativeIdentityAbortCandidate
               || (structure && nativeIdentityAbortCandidateStreamId!==nativeIdentityAbort.streamId)
               || (structure && (nativeIdentityAbortStructuredProof?.scope!==scope
-                || nativeIdentityAbortStructuredProof?.action!==structure.action))) {
+                || nativeIdentityAbortStructuredProof?.action!==structure.action
+                || nativeIdentityAbortStructuredProof?.responseBodyId!==structure.responseBodyId))) {
             nativeIdentityAbortCandidate=capturedText;
             nativeIdentityAbortCandidateStreamId=nativeIdentityAbort.streamId;
             nativeIdentityAbortStructuredProof=structure;
@@ -4551,7 +4589,7 @@
                   && active.nativeChunkComplete===true && !active.nativeTransportAckError
                   && Number(active.nativeRevision||0)>previousRevision) {
                 nativeIdentityAbortStructuredAck={scope,action:structure.action,
-                  markdown:structure.expected.markdown,requestId:active.requestId,
+                  responseBodyId:structure.responseBodyId,markdown:structure.expected.markdown,requestId:active.requestId,
                   streamId:nativeIdentityAbort.streamId,revision:active.nativeRevision,hash:active.nativeLastHash};
               }
               if(!finalCaptureSettled) {
@@ -4589,6 +4627,7 @@
             if((structure ? !structuredNativeCaptureMatches(structure,finalCaptureText)
                     || !structuredNativeAckMatches(active,structure,nativeIdentityAbortStructuredAck)
                     || freshStructure?.scope!==scope || freshStructure?.action!==structure.action
+                    || freshStructure?.responseBodyId!==structure.responseBodyId
                     || freshStructure?.expected.markdown!==structure.expected.markdown
                   : normalize(finalCaptureText)!==normalizedCapture)
                 || !scope?.isConnected || !scope.contains?.(nativeIdentityAbort.node)

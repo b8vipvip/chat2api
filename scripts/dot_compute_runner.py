@@ -412,7 +412,7 @@ def cancel_desktop_autosave(session):
 
 
 def close_session(owner, *, sessions=None, lock_held=False, wait=True,
-                  save_rootfs=False, preserve_on_save_failure=False):
+                  save_rootfs=False, preserve_on_save_failure=False, preserve_container=False):
     sessions = SESSIONS if sessions is None else sessions
     session = sessions.get(owner)
     if session is None:
@@ -430,7 +430,7 @@ def close_session(owner, *, sessions=None, lock_held=False, wait=True,
                     raise TimeoutError("Desktop autosave did not stop")
                 return False
     try:
-        remove_container=True
+        remove_container=not preserve_container
         if (sessions is DESKTOP_SESSIONS and save_rootfs
                 and os.environ.get("DOT_DESKTOP_PERSISTENCE_ENABLED")=="1"
                 and not desktop_task_retired(owner,session["task"])):
@@ -1021,10 +1021,14 @@ def write_desktop_retirement_marker(directory,owner,task):
 
 def retire_session_if_needed(owner,session,*,lock_held=False):
     """Stop a local desktop whose task was deleted by another runner process."""
+    if DESKTOP_SESSIONS.get(owner) is not session:
+        return True
     try:
         retired=desktop_task_retired(owner,session["task"])
     except Exception:
         retired=True
+    if DESKTOP_SESSIONS.get(owner) is not session:
+        return True
     if not retired:
         return False
     session["autosave"]=False
@@ -1700,8 +1704,13 @@ def desktop_exchange(process, command, client, cancel_event=None):
     deadline=time.monotonic()+20
     offset=0
     output=bytearray()
+    # Cancellation can safely abandon an undispatched autosave. After the
+    # first byte, the child owns this request: drain exactly one response
+    # under the original deadline before releasing the shared IPC lock.
+    # Returning early would leave partial JSON or an unclaimed reply for
+    # the next foreground operation.
     while offset<len(wire):
-        if cancel_event is not None and cancel_event.is_set():
+        if offset==0 and cancel_event is not None and cancel_event.is_set():
             raise Cancelled()
         check_client(client)
         if process.poll() is not None or time.monotonic()>=deadline:
@@ -1711,23 +1720,19 @@ def desktop_exchange(process, command, client, cancel_event=None):
             if client is not None:
                 selector.register(client,selectors.EVENT_READ)
             ready=selector.select(.25)
-        if cancel_event is not None and cancel_event.is_set():
+        if offset==0 and cancel_event is not None and cancel_event.is_set():
             raise Cancelled()
         if any(key.fileobj is client for key,_ in ready):
             raise Cancelled()
         if ready:
             offset+=os.write(process.stdin.fileno(),wire[offset:])
     while time.monotonic()<deadline:
-        if cancel_event is not None and cancel_event.is_set():
-            raise Cancelled()
         check_client(client)
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout,selectors.EVENT_READ)
             if client is not None:
                 selector.register(client,selectors.EVENT_READ)
             ready=selector.select(.25)
-        if cancel_event is not None and cancel_event.is_set():
-            raise Cancelled()
         if any(key.fileobj is client for key,_ in ready):
             raise Cancelled()
         if not ready:
@@ -1746,6 +1751,8 @@ def desktop_exchange(process, command, client, cancel_event=None):
                 raise Rejected("Invalid desktop response framing")
             result=json.loads(line)
             if desktop_workspace_refusal(command,result):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise Cancelled()
                 raise WorkspaceRejected("Workspace rejected by desktop")
             if (not isinstance(result,dict) or result.get("ok") is not True
                     or not isinstance(result.get("data"),list) or len(result["data"])!=1
@@ -1755,6 +1762,8 @@ def desktop_exchange(process, command, client, cancel_event=None):
             frame=base64.b64decode(result["frame"],validate=True)
             if not frame.startswith(b"\xff\xd8") or len(frame)>30000:
                 raise Rejected("Invalid desktop frame")
+            if cancel_event is not None and cancel_event.is_set():
+                raise Cancelled()
             return result
     raise TimeoutError("Desktop IPC deadline")
 
@@ -1849,10 +1858,14 @@ def desktop_autosave_worker(owner,session,cancel_event):
             session["autosave_status"]="deferred"
         return
     try:
+        # Scheduled workers may start after their task was deleted and the
+        # owner received a replacement desktop. Never resolve retirement
+        # through the owner key while holding a stale session lock.
+        if DESKTOP_SESSIONS.get(owner) is not session:
+            return
         if retire_session_if_needed(owner,session,lock_held=True):
             return
-        if (cancel_event.is_set() or DESKTOP_SESSIONS.get(owner) is not session
-                or not session.get("autosave")):
+        if cancel_event.is_set() or not session.get("autosave"):
             return
         now=time.monotonic()
         if not desktop_autosave_enabled() or now>=session.get("autosave_until",0):
@@ -1880,10 +1893,14 @@ def desktop_autosave_worker(owner,session,cancel_event):
                 session["autosave_status"]="deferred"
             return
         except Exception:
-            # A broken or timed-out IPC stream must not be reused.
-            if not cancel_event.is_set():
+            # A broken or timed-out IPC stream must not be reused, even
+            # when the autosave was revoked. Revocation never authorizes a
+            # new export; retain an owned rootfs container for later recovery.
+            if DESKTOP_SESSIONS.get(owner) is session:
+                revoked=cancel_event.is_set()
                 close_session(owner,sessions=DESKTOP_SESSIONS,lock_held=True,
-                              save_rootfs=True,preserve_on_save_failure=True)
+                              save_rootfs=not revoked,preserve_on_save_failure=True,
+                              preserve_container=revoked and bool(session.get("rootfs")))
             return
         if retire_session_if_needed(owner,session,lock_held=True):
             return
@@ -2112,18 +2129,21 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         if len(SESSIONS)+len(DESKTOP_SESSIONS)>=MAX_SESSIONS:
             raise Rejected("Desktop capacity reached")
         name="dot-"+uuid.uuid4().hex
-        if desktop_rootfs_enabled():
+        rootfs=desktop_rootfs_enabled()
+        if rootfs:
             require_desktop_rootfs_runtime()
         cmd=desktop_sandbox_command(name,image_digest,owner,task,image_digest,rootfs_image)
         proc=start_session_process(cmd,name)
         session={"task":task,"name":name,"process":proc,"created":time.monotonic(),"last":time.monotonic(),
-                 "image":image_digest,"io_lock":threading.Lock(),"autosave_thread":None,"autosave_cancel":None}
+                 "image":image_digest,"rootfs":rootfs,"io_lock":threading.Lock(),"autosave_thread":None,"autosave_cancel":None}
         DESKTOP_SESSIONS[owner]=session
     try:
         # A foreground operation preempts autosave. The shared lock keeps the
         # child IPC stream and encrypted checkpoint transaction single-writer.
         cancel_desktop_autosave(session)
         with desktop_session_lock(session):
+            if DESKTOP_SESSIONS.get(owner) is not session:
+                raise SessionMissing("Desktop session ended during IPC recovery; start first")
             if retire_session_if_needed(owner,session,lock_held=True):
                 raise SessionMissing("Desktop task was deleted")
             if rootfs_image and restored is not None:
@@ -2191,8 +2211,9 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         session["last"]=time.monotonic()
         raise
     except BaseException:
-        close_session(owner,sessions=DESKTOP_SESSIONS,save_rootfs=True,
-                      preserve_on_save_failure=True)
+        if DESKTOP_SESSIONS.get(owner) is session:
+            close_session(owner,sessions=DESKTOP_SESSIONS,save_rootfs=True,
+                          preserve_on_save_failure=True)
         raise
 
 

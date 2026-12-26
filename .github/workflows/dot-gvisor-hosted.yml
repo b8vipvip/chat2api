@@ -6,6 +6,8 @@ on:
   pull_request:
     paths:
       - '.github/workflows/dot-gvisor-hosted.yml'
+      - 'scripts/dot_compute_runner.py'
+      - 'tests/test_dot_desktop_autosave_ipc.py'
       - 'scripts/dot_gvisor_hosted.sh'
       - 'scripts/dot_gvisor_hosted_rootfs.py'
       - 'scripts/dot_gvisor_hosted_gui.py'
