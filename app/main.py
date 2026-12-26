@@ -5327,6 +5327,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     )
                     active_state = broker.requests.get(request_id)
                     recovered_row = telemetry.get(request_id) or {}
+                    archived_replay = False
+                    replay_diagnostics = message.get("diagnostics")
+                    if (active_state is None and not recovered_row and message_type == "chat.completed"
+                            and isinstance(replay_diagnostics, dict)
+                            and replay_diagnostics.get("worker_transport_replayed") is True
+                            and replay_diagnostics.get("worker_transport_recovery") == "transport-outbox-v47"):
+                        archived_row = await asyncio.to_thread(telemetry._read_durable_restart_row, request_id)
+                        active_state = broker.requests.get(request_id)
+                        if (active_state is None and is_replayed_mode1_terminal(archived_row, message, client_id)
+                                and archived_row.get("status") == "recovering"):
+                            recovered_row = archived_row
+                            archived_replay = True
                     if active_state is None and is_replayed_mode1_terminal(
                         recovered_row, message, client_id,
                     ):
@@ -5341,6 +5353,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 continue
                             replay_finalizing.add(request_id)
                             try:
+                                if archived_replay:
+                                    # Point lookup yielded before the replay fence.
+                                    # Do not journal stale evidence if expiry or a
+                                    # new Broker owner won in that interval.
+                                    async with telemetry.lock:
+                                        latest = await asyncio.to_thread(telemetry._read_durable_restart_row, request_id)
+                                        stale_replay = latest != recovered_row or request_id in broker.requests
+                                    if stale_replay:
+                                        await websocket.send_json({
+                                            "type": "chat.terminal.ack", "request_id": request_id,
+                                            "terminal_type": message_type, "accepted": False,
+                                            "reason": "terminal_finalization_retryable",
+                                        })
+                                        continue
                                 # The journal intentionally keeps only a bounded
                                 # terminal summary, never the potentially multi-MiB
                                 # inline media payload. Archive the full Worker text
@@ -5397,6 +5423,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                     "terminal_type": message_type,
                                     "accepted": True,
                                     "recovered": True,
+                                })
+                                continue
+                            if archived_replay:
+                                # An evicted row is eligible only for the fenced
+                                # full finalizer, not the older provisional path.
+                                await websocket.send_json({
+                                    "type": "chat.terminal.ack", "request_id": request_id,
+                                    "terminal_type": message_type, "accepted": False,
+                                    "reason": "terminal_finalization_retryable",
                                 })
                                 continue
                         # Late replay after the recovery grace period, or a row
