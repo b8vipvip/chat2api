@@ -21,6 +21,7 @@ class Element {
   get children(){return this.childNodes.filter(child=>child instanceof Element);}
   get textContent(){return this.childNodes.map(child=>child.textContent).join("");}
   get innerText(){return this.textContent;}
+  getAttributeNames(){return Object.keys(this.attributes);}
   getAttribute(name){return Object.prototype.hasOwnProperty.call(this.attributes,name)?this.attributes[name]:null;}
   setAttribute(name,value){this.attributes[name]=String(value);}
   removeAttribute(name){delete this.attributes[name];}
@@ -61,10 +62,15 @@ function fixture(mode="good") {
   const lines=text.split("\n").map(line=>new Element("div",[line],{class:"cm-line"}));
   const content=new Element("div",lines,{class:"cm-content",contenteditable:"true",role:"textbox","aria-label":"Edit code","data-language":"python"});
   const editor=new Element("div",[content],{class:"cm-editor"});
-  const icon=new Element("svg",[new Element("use",[],{},SVG)],{},SVG);
-  const copy=new Element("button",[icon],{"aria-label":"Copy code"});
-  const toolbar=new Element("div",[copy]);
-  const inner=new Element("div",[toolbar,editor],{"data-code-block":"true","data-language":"python","data-markdown-copy":"","data-search-result-target":"","data-theme":"dark"});
+  const sprite="/cdn/assets/startup-v2/optimized/assets/icons-"+"a".repeat(32)+".svg#codex-icon-square-on-square-light-20";
+  const use=new Element("use",[],{href:sprite,fill:"currentColor"},SVG);
+  const icon=new Element("svg",[use],{"aria-hidden":"true",focusable:"false"},SVG);
+  const copy=new Element("button",[icon],{"aria-label":"Copy code",class:"native-icon","data-state":"closed",type:"button"});
+  const wrap=new Element("button",[],{"aria-label":"Enable word wrap","aria-pressed":"false"});
+  const run=new Element("button",[],{"aria-label":"Run code"});
+  const scroll=new Element("button",[],{"aria-label":"Scroll to bottom","aria-hidden":"true",tabindex:"-1"});
+  const toolbar=new Element("div",[wrap,copy,run],{"data-code-block-controls":"",role:"presentation",class:"toolbar"});
+  const inner=new Element("div",[toolbar,editor,scroll],{"data-code-block":"true","data-language":"python","data-markdown-copy":"","data-search-result-target":"","data-theme":"dark"});
   const outer=new Element("div",[inner],{"data-chatgpt-copy-code":text,"data-language":"python"});
   const widget=new Element("div",[outer],{"data-client-defined-widget":"code_block"});
   const root=new Element("div",[widget],{"data-chatgpt-selection-message-id":"11111111-1111-1111-1111-111111111111"});
@@ -85,6 +91,32 @@ function fixture(mode="good") {
   if(mode==="virtualized")editor.append(new Element("div",[],{class:"cm-gap"}));
   if(mode==="wrong-label")copy.attributes["aria-label"]="Copy";
   if(mode==="unsupported-icon")copy.append(new Element("span",["unexpected"]));
+  if(mode==="duplicate-copy")toolbar.append(new Element("button",[],{"aria-label":"Copy code"}));
+  if(mode==="duplicate-outside")outer.append(new Element("button",[],{"aria-label":"Copy code"}));
+  if(mode==="foreign-button")outer.append(new Element("button",[],{"aria-label":"Other"}));
+  if(mode==="foreign-role-button")outer.append(new Element("div",[],{role:"button","aria-label":"Copy code"}));
+  if(mode==="unknown-button-attr")copy.attributes.onclick="bad";
+  if(mode==="unknown-data-attr")copy.attributes["data-private"]="bad";
+  if(mode==="wrong-type")copy.attributes.type="submit";
+  if(mode==="unexpected-title")copy.attributes.title="Copy code";
+  if(mode==="wrong-toolbar-role")toolbar.attributes.role="group";
+  if(mode==="missing-toolbar-marker")delete toolbar.attributes["data-code-block-controls"];
+  if(mode==="wrong-toolbar-owner"){
+    toolbar.childNodes=toolbar.childNodes.filter(node=>node!==copy);
+    outer.append(copy);
+  }
+  if(mode==="unknown-svg-attr")icon.attributes.onclick="bad";
+  if(mode==="unknown-use-attr")use.attributes["xlink:href"]=sprite;
+  if(mode==="external-href")use.attributes.href="https://example.invalid/icon.svg#codex-icon-square-on-square-light-20";
+  if(mode==="malformed-href")use.attributes.href=sprite.replace("icons-","icons-../");
+  if(mode==="wrong-icon")use.attributes.href=sprite.replace("square-on-square","play");
+  if(mode==="missing-href")delete use.attributes.href;
+  if(mode==="unsafe-fill")use.attributes.fill="url(https://example.invalid/icon.svg)";
+  if(mode==="focusable-icon")icon.attributes.focusable="true";
+  if(mode==="incorrect-icon-hidden")icon.attributes["aria-hidden"]="false";
+  if(mode==="malformed-width")icon.attributes.width="url(https://example.invalid/)";
+  if(mode==="malformed-viewbox")icon.attributes.viewBox="0 0 -20 20";
+
   if(mode==="wrong-language")content.attributes["data-language"]="javascript";
   if(mode==="hidden")copy.style.opacity="0";
   if(mode==="foreign-pre"||mode==="unresolved")root.append(new Element("pre",["foreign source"]));
@@ -143,7 +175,10 @@ assert.ok(react.nodes.some(n=>n.text===longCode));
 assert.equal(react.copies.length,1);
 assert.equal(react.copies[0].control.text,longCode);
 for(const mode of ["wrong-marker","wrong-source","multiple-markers","multiple-blocks","multiple-editors","nested-widget","ancestor-widget","non-direct-marker",
-  "virtualized","wrong-label","unsupported-icon","wrong-language","hidden","foreign-pre","unresolved","wrong-scope","unbound"]){
+  "virtualized","wrong-label","unsupported-icon","wrong-language","hidden","foreign-pre","unresolved","wrong-scope","unbound",
+  "duplicate-copy","duplicate-outside","foreign-button","foreign-role-button","unknown-button-attr","unknown-data-attr","wrong-type","unexpected-title",
+  "wrong-toolbar-role","missing-toolbar-marker","wrong-toolbar-owner","unknown-svg-attr","unknown-use-attr","external-href","malformed-href",
+  "wrong-icon","missing-href","unsafe-fill","focusable-icon","incorrect-icon-hidden","malformed-width","malformed-viewbox"]){
   const result=await capture(mode);
   assert.equal(result.copies.length,0,mode+" must not borrow or fabricate Copy");
 }

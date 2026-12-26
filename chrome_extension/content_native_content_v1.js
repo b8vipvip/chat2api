@@ -576,8 +576,10 @@
         || widget.querySelectorAll("[data-client-defined-widget]").length
         || !widget.contains(button) || button.closest?.("[data-client-defined-widget]")!==widget
         || button.tagName?.toLowerCase()!=="button" || button.getAttribute("aria-label")!=="Copy code"
-        || (button.getAttribute("title")!==null && button.getAttribute("title")!=="Copy code")
-        || (button.getAttribute("type")!==null && button.getAttribute("type")!=="button")
+        || button.getAttribute("type")!=="button"
+        || typeof button.getAttributeNames!=="function"
+        || button.getAttributeNames().length!==4
+        || button.getAttributeNames().some(name=>!["aria-label","class","data-state","type"].includes(name))
         || button.getAttribute("form")!==null || button.getAttribute("formaction")!==null
         || button.getAttribute("aria-haspopup")!==null || button.getAttribute("aria-controls")!==null
         || button.closest?.("form,nav,aside,header,footer,[role='dialog'],[role='menu'],[data-message-author-role='user']"))
@@ -590,7 +592,30 @@
     const use=icon?.children?.length===1 ? icon.children[0] : null;
     if (icon?.tagName?.toLowerCase()!=="svg" || use?.tagName?.toLowerCase()!=="use"
         || icon.namespaceURI!=="http://www.w3.org/2000/svg" || use.namespaceURI!=="http://www.w3.org/2000/svg"
-        || !onlyElementChild(button,icon) || !onlyElementChild(icon,use) || use.childNodes?.length)
+        || !onlyElementChild(button,icon) || !onlyElementChild(icon,use) || use.childNodes?.length
+        || icon.getAttribute("aria-hidden")!=="true" || icon.getAttribute("focusable")!=="false"
+        || typeof icon.getAttributeNames!=="function" || typeof use.getAttributeNames!=="function"
+        || icon.getAttributeNames().some(name=>!["aria-hidden","class","focusable","height","viewBox","width","xmlns"].includes(name))
+        || use.getAttributeNames().some(name=>!["class","fill","href"].includes(name))
+        || (icon.getAttribute("xmlns")!==null && icon.getAttribute("xmlns")!=="http://www.w3.org/2000/svg")
+        || (use.getAttribute("fill")!==null && !/^(?:currentColor|none|inherit|black|white|#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8}))$/i.test(use.getAttribute("fill"))))
+      return "";
+    for(const name of ["width","height"]) {
+      const value=icon.getAttribute(name);
+      if(value!==null && (!/^(?:\d{1,4})(?:\.\d{1,4})?(?:px|em)?$/.test(value)
+          || !Number.isFinite(parseFloat(value)) || parseFloat(value)<=0 || parseFloat(value)>1000)) return "";
+    }
+    const viewBox=icon.getAttribute("viewBox");
+    if(viewBox!==null) {
+      if(!/^-?\d+(?:\.\d+)?(?:\s+-?\d+(?:\.\d+)?){3}$/.test(viewBox) || viewBox.length>64) return "";
+      const values=viewBox.split(/\s+/).map(Number);
+      if(values.some(value=>!Number.isFinite(value)||Math.abs(value)>1000) || values[2]<=0 || values[3]<=0) return "";
+    }
+    // Same exact relative startup sprite format as the existing structured
+    // proof. Match the real static fragment; never resolve or fetch a URL.
+    const href=use.getAttribute("href");
+    if (typeof href!=="string"
+        || !/^\/cdn\/assets\/startup-v2\/optimized\/assets\/icons-[a-f0-9]{16,64}\.svg#codex-icon-square-on-square-light-20$/.test(href))
       return "";
     const markers=[...widget.querySelectorAll("[data-chatgpt-copy-code]")];
     const blocks=[...widget.querySelectorAll("[data-code-block]")];
@@ -603,6 +628,34 @@
         || marker.parentElement!==widget || block.parentElement!==marker
         || !marker.contains(button)
         || !block.contains(editor) || !editor.matches?.(".cm-editor")) return "";
+    const toolbars=[...widget.querySelectorAll("[data-code-block-controls]")];
+    const toolbar=toolbars[0];
+    if(toolbars.length!==1 || toolbar.tagName?.toLowerCase()!=="div"
+        || toolbar.getAttribute("role")!=="presentation"
+        || typeof toolbar.getAttributeNames!=="function"
+        || toolbar.getAttributeNames().some(name=>!["class","data-code-block-controls","role"].includes(name))
+        || !marker.contains(toolbar) || editor.contains(toolbar)
+        || button.parentElement!==toolbar || toolbar.children.length!==3
+        || [...toolbar.childNodes].some(node=>node.nodeType===Node.TEXT_NODE && String(node.nodeValue||"").trim()))
+      return "";
+    const controls=new Map();
+    const expectedControls=new Set(["Enable word wrap","Copy code","Run code","Scroll to bottom"]);
+    for(const control of widget.querySelectorAll("button,[role='button']")) {
+      const aria=control.getAttribute("aria-label"),title=control.getAttribute("title"),label=aria||title;
+      if(control.tagName?.toLowerCase()!=="button" || !expectedControls.has(label)
+          || (aria!==null && aria!==label) || (title!==null && title!==label)
+          || controls.has(label) || !marker.contains(control) || editor.contains(control)
+          || control.parentElement?.closest("button,[role='button']")
+          || control.closest?.("[data-client-defined-widget]")!==widget)
+        return "";
+      controls.set(label,control);
+    }
+    if(controls.size!==expectedControls.size || controls.get("Copy code")!==button
+        || !["Enable word wrap","Copy code","Run code"].every(label=>controls.get(label)?.parentElement===toolbar)
+        || toolbar.contains(controls.get("Scroll to bottom"))
+        || controls.get("Scroll to bottom").getAttribute("aria-hidden")!=="true"
+        || controls.get("Scroll to bottom").getAttribute("tabindex")!=="-1")
+      return "";
     const language=marker.getAttribute("data-language");
     const content=editor.querySelectorAll(".cm-content");
     if (typeof language!=="string" || !/^[A-Za-z0-9_+.#-]{1,40}$/.test(language)
@@ -625,7 +678,7 @@
       }
       return false;
     };
-    if (![button,editor,content[0],marker,block,widget].every(strictlyVisible)) return "";
+    if (![button,editor,content[0],marker,block,widget,toolbar].every(strictlyVisible)) return "";
     const docs=active.nativeEditorDocs;
     if (!docs || docs.size!==active.nativeEditorStateCandidateCount
         || active.nativeEditorStateResolvedCount!==active.nativeEditorStateCandidateCount
