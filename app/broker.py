@@ -540,6 +540,15 @@ def _merge_request_v6_dispatch_diagnostics(
     update = dict(incoming)
     update.pop(evidence_key, None)
     update.pop(elapsed_key, None)
+    # Native snapshot receipt, disk persistence and terminal aggregate are
+    # server observations. Delayed Worker progress must not replace them.
+    for key in (
+        "native_snapshot_received_revision",
+        "native_snapshot_server_committed",
+        "native_snapshot_persisted",
+        "native_snapshot_terminal_complete",
+    ):
+        update.pop(key, None)
     # Only the scoped terminal-error path can publish this observation.
     update.pop("response_recovery_roleless_last_anchor_state_v1", None)
     update.pop("response_recovery_capture_scope_v1", None)
