@@ -62,3 +62,69 @@ def test_structured_abort_gate_diagnostic_is_exact_stream_bounded_and_terminal_o
     state = {}
     _merge_request_v6_dispatch_diagnostics(state, raw)
     assert "native_structured_abort_gate" not in state
+
+
+def test_projection_failure_categories_are_allowlisted_without_dom_payload():
+    from app.broker import _worker_terminal_error_provenance
+
+    categories = (
+        "candidate-kind",
+        "disconnected",
+        "containment",
+        "heading-disconnected",
+        "heading-sibling",
+        "heading-baseline",
+        "heading-visibility",
+        "heading-order",
+        "candidate-scope-root",
+        "heading-root",
+        "wrapper-disconnected",
+        "wrapper-tag",
+        "wrapper-attrs-unavailable",
+        "wrapper-attrs-testid",
+        "wrapper-attrs-role",
+        "wrapper-attrs-identity",
+        "wrapper-attrs-id",
+        "wrapper-attrs-hidden-or-aria",
+        "wrapper-attrs-other",
+        "wrapper-attrs-multiple",
+        "wrapper-child-membership",
+        "wrapper-extra-element",
+        "wrapper-extra-elements-multiple",
+        "wrapper-extra-element-identity",
+        "wrapper-extra-element-control",
+        "wrapper-extra-element-semantic",
+        "wrapper-extra-text",
+        "wrapper-extra-node",
+        "wrapper-depth",
+        "scope-not-visible",
+        "scope-visibility",
+        "scope-display",
+        "scope-content-visibility",
+        "scope-opacity",
+        "scope-style-unavailable",
+        "wrapper-not-visible",
+        "wrapper-visibility",
+        "wrapper-display",
+        "wrapper-content-visibility",
+        "wrapper-opacity",
+        "wrapper-style-unavailable",
+    )
+    raw = {
+        "native_boundary_candidate_kind": "fresh-roleless-compact-div-v248",
+        "network_stream_id": "s", "network_unverified_stream_id": "s", "network_terminal_stream_id": "s",
+    }
+    event = {"type": "chat.error", "error_code": "network_stream_unverified_terminal"}
+    for prefix, key in (("structured", "native_structured_abort_gate"),
+                        ("checkpoint", "native_provisional_checkpoint_gate")):
+        for category in categories:
+            reason = f"{prefix}-wrapper-projection-{category}"
+            patched = {**raw, key: reason}
+            assert _worker_terminal_error_provenance({**event, "diagnostics": patched})[key] == reason
+            for stream_key in ("network_terminal_stream_id", "network_unverified_stream_id"):
+                assert key not in _worker_terminal_error_provenance(
+                    {**event, "diagnostics": {**patched, stream_key: "old"}})
+            assert key not in _worker_terminal_error_provenance(
+                {**event, "diagnostics": {**patched, key: reason + "-PRIVATE"}})
+            assert key not in _worker_terminal_error_provenance(
+                {**event, "type": "chat.completed", "diagnostics": patched})

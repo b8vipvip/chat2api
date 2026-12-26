@@ -628,9 +628,12 @@ def test_native_scope_projection_never_captures_outer_wrapper_or_bypasses_termin
     assert "structuredNativeSourceCovers(proof.expected,active.networkObservedText)" in proof
     checkpoint = request[request.index("  function exactNativeFailureCheckpoint("):start]
     assert "recheck.heading !== current.rolelessHeading" in checkpoint
-    assert "!isPureNativeSelectionWrapper(active,current,scope)" in checkpoint
+    assert "&& isPureNativeSelectionWrapper(active,current,scope,reason=>" in checkpoint
+    assert '"checkpoint-wrapper-projection-"+(projectionFailure||"unverified")' in checkpoint
+    assert '"structured-wrapper-projection-"+(projectionFailure||"unverified")' in proof
     assert 'type:"chat.completed"' not in geometry + proof + checkpoint
     # Source-driven Node fixtures execute exact ownership behavior, including
     # nested projection with modern wrappers, stale/new streams and final ACK.
     for suite in ("native_compact_structured_abort_v291.mjs", "native_provisional_checkpoint_v1.mjs"):
         subprocess.run(["node", "tests/" + suite], cwd=ROOT, check=True, timeout=30)
+

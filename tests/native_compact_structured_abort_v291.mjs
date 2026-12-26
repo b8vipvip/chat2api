@@ -264,3 +264,26 @@ assert.equal(nestedProjectionFixture.verify(),null,"old heading must reject the 
 nestedProjectionFixture.active.baselineRolelessHeadings.clear();
 nestedProjectionFixture.scope.parentElement.childNodes=[];
 assert.equal(nestedProjectionFixture.verify(),null,"scope removed from wrapper invalidates proof");
+
+// Diagnostics-only: the same rejected projection has a fixed reason; no
+// attribute values, extra text, or DOM identity can appear in the gate.
+for(const [opts,reason] of [
+ [{wrapperAttrs:{"data-testid":"private fixture value"}},"wrapper-attrs-testid"],
+ [{wrapperAttrs:{role:"private fixture value"}},"wrapper-attrs-role"],
+ [{wrapperAttrs:{"data-chatgpt-selection-message-id":"private fixture id"}},"wrapper-attrs-identity"],
+ [{wrapperAttrs:{"data-private":"secret"}},"wrapper-attrs-other"],
+ [{wrapperAttrs:{"data-private":"secret",role:"group"}},"wrapper-attrs-multiple"],
+ [{wrapperExtra:new El("div",{},["private fixture content"])},"wrapper-extra-element"],
+ [{wrapperExtra:new El("button",{},["private fixture content"])},"wrapper-extra-element-control"],
+ [{wrapperExtra:new El("pre",{},["private fixture content"])},"wrapper-extra-element-semantic"],
+ [{wrapperExtra:new El("div",{"data-message-id":"private fixture id"})},"wrapper-extra-element-identity"],
+ [{wrapperExtra:new Text("private fixture text")},"wrapper-extra-text"],
+ [{wrapperStyle:{opacity:"0"}},"wrapper-opacity"],
+ [{wrapperStyle:{visibility:"collapse"}},"wrapper-visibility"],
+ [{wrapperStyle:{contentVisibility:"hidden"}},"wrapper-content-visibility"],
+ [{scopeStyle:{opacity:"0"}},"scope-opacity"],
+]) {
+ const f=fixture({nested:true,...opts});
+ assert.equal(f.verify(),null);
+ assert.equal(f.active.nativeStructuredAbortReason,"structured-wrapper-projection-"+reason);
+}
