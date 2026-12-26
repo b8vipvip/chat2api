@@ -121,3 +121,10 @@ changed GUI frame; a stale observed-frame click must be refused; the actual
 synthetic task teardown must remove its container. The probe uses only
 synthetic state and exact task-scoped cleanup and does not claim real
 production, remote user control, or full GUI save/restore acceptance.
+
+If the calculator gate fails, the harness retains the failure and collects
+only bounded synthetic-task diagnostics: observed frame hashes and active
+window titles, same-UID known process and visible X11 window metadata,
+window-manager/bitmap-font/package status, and direct allowlisted xcalc
+launch stderr/exit status when the original process has exited. This is
+diagnosis, not a retry or replacement acceptance condition.

@@ -49,6 +49,65 @@ print(json.dumps(rows))
 """
 
 
+GUI_DIAGNOSTIC = """import json,os,shutil,subprocess,time
+allowed={'Xvfb','Xorg','openbox','xcalc','python3','timeout','docker-init'}
+processes=[]
+for item in os.listdir('/proc'):
+    if not item.isdigit(): continue
+    try:
+        comm=open('/proc/'+item+'/comm',encoding='utf-8').read().strip()
+        if comm not in allowed: continue
+        status=dict(line.split(':',1) for line in open('/proc/'+item+'/status',encoding='ascii') if ':' in line)
+        processes.append({'pid':int(item),'comm':comm,'state':status.get('State','').strip()[:32]})
+    except OSError: continue
+deadline=time.monotonic()+18
+def command(argv,limit=1200):
+    remaining=deadline-time.monotonic()
+    if remaining<=0: return {'error_type':'DiagnosticBudgetExceeded'}
+    try:
+        value=subprocess.run(argv,stdin=subprocess.DEVNULL,capture_output=True,text=True,
+                             errors='replace',timeout=min(2,remaining))
+        return {'rc':value.returncode,'stdout':value.stdout[:limit],'stderr':value.stderr[:limit]}
+    except (OSError,subprocess.SubprocessError) as exc:
+        return {'error_type':type(exc).__name__}
+active=command(['xdotool','getactivewindow'])
+visible=command(['xdotool','search','--onlyvisible','--name','.'])
+windows=[]
+for window in visible.get('stdout','').splitlines()[:12]:
+    if window.isdigit():
+        windows.append({'id':window,'name':command(['xdotool','getwindowname',window],160),
+                        'geometry':command(['xdotool','getwindowgeometry','--shell',window],240),
+                        'pid':command(['xdotool','getwindowpid',window],40)})
+out={'uid':os.getuid(),'gid':os.getgid(),'display':os.environ.get('DISPLAY'),
+     'known_processes':processes[:32],'active':active,'visible':visible,'windows':windows,
+     'root_wm':command(['xprop','-root','_NET_SUPPORTING_WM_CHECK','_NET_ACTIVE_WINDOW']),
+     'fixed_font':command(['xlsfonts','-fn','fixed'],500),
+     'helvetica_fonts':command(['xlsfonts','-fn','-*-helvetica-*-*-*-*-*-*-*-*-*-*-*-*'],500),
+     'packages':command(['dpkg-query','-W','xfonts-base','xfonts-75dpi','xfonts-100dpi','x11-apps','xvfb','openbox']),
+     'xcalc_path':shutil.which('xcalc')}
+# If the original allowlisted app has already exited, re-run precisely that
+# executable under the same synthetic container UID and X display to capture
+# bounded launch diagnostics. This does not change the failed test outcome.
+if not any(p['comm']=='xcalc' and not p['state'].startswith('Z') for p in processes):
+    try:
+        p=subprocess.Popen(['xcalc'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                           stderr=subprocess.PIPE,cwd='/home/dot/workspace')
+        was_alive=False
+        try:
+            _,err=p.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            was_alive=True
+            p.terminate()
+            try: _,err=p.communicate(timeout=2)
+            except subprocess.TimeoutExpired:
+                p.kill();_,err=p.communicate(timeout=2)
+        out['direct_xcalc']={'alive_after_2s':was_alive,'rc':p.returncode,
+                             'stderr':err.decode('utf-8','replace')[:1600]}
+    except (OSError,subprocess.SubprocessError) as exc:
+        out['direct_xcalc']={'error_type':type(exc).__name__}
+print(json.dumps({'direct_xcalc':out.pop('direct_xcalc',None),**out}))
+"""
+
 def docker(*args):
     return subprocess.check_output(["docker",*args], text=True, timeout=30).strip()
 
@@ -166,14 +225,31 @@ def main():
             print("PASS: real runner IPC desktop start (800x450 JPEG)",flush=True)
             result=command("open_app",{"app":"calculator"})
             deadline=time.monotonic()+8
+            observations=[]
             while time.monotonic()<deadline:
                 frame=jpeg_frame(result)
-                title=result["data"][0]["active_window"].lower()
+                raw_title=result["data"][0]["active_window"][:160]
+                title=raw_title.lower()
+                observations.append({"frame_sha256":frame,"changed":frame!=initial,"title":raw_title})
                 if frame!=initial and ("xcalc" in title or "calculator" in title):
                     break
                 time.sleep(.2)
                 result=command("observe")
             else:
+                print("Calculator frame/active-window observations:",json.dumps(observations),flush=True)
+                try:
+                    live=runner.DESKTOP_SESSIONS[owner]["name"]
+                    runner.rootfs_runtime.require_container_runtime(live,owner,task,image)
+                    report=subprocess.run(
+                        ["docker","exec","--user","65532:65532","--env","DISPLAY=:97",
+                         "--env","HOME=/home/dot/workspace","--env","XDG_CONFIG_HOME=/home/dot/.config",
+                         "--env","XDG_RUNTIME_DIR=/home/dot/runtime","--env","XDG_CACHE_HOME=/home/dot/cache",
+                         live,"python3","-I","-B","-c",GUI_DIAGNOSTIC],
+                        capture_output=True,text=True,timeout=35)
+                    print("Synthetic live GUI diagnostic:",report.stdout[:10000],
+                          "rc=",report.returncode,"stderr=",report.stderr[:1000],flush=True)
+                except Exception as diagnostic_error:
+                    print("Synthetic GUI diagnostic incomplete:",type(diagnostic_error).__name__,flush=True)
                 raise AssertionError("Calculator did not present a real changed GUI frame")
             print("PASS: real calculator window and changed GUI frame",flush=True)
             stale=command("click",{"x":1,"y":1,"frame_sha256":"0"*64})
