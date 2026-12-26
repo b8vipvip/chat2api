@@ -1,5 +1,14 @@
 # chat2api 版本契约
 
+## v0.22.420
+
+- #974 Desktop私有tmpfs保持原0700、noexec/nosuid/nodev和资源限制，使用原unprivileged UID/GID65532，避免挂载覆盖目录属主造成真实启动拒绝；补充xfonts-base以提供实际8x13/X11字体，不把缺字体误称为窗口未映射唯一原因。
+- #974 Xvfb/Openbox启动就绪增加实际EWMH WM self property与root direct child校验、进程活性、连续至少500ms一致的真实根画面指纹；独立子进程每次有界、总5s，失败只清理本任务拥有进程，不映射窗口、不绕过WM、不扩大权限。实际旧/新字体和同镜像无barrier对照、direct active XID map/title/frame、真实过期输入拒绝与清理必须通过。
+- #974 保持package/direct runner的rootfs依赖身份一致，防止测试或包入口在scripts路径优先时误用裸模块，导致身份替代/cleanup验证的测试隔离失效；直接host入口仍用原sibling模块，runtime/owner/task/归档硬门禁不变。
+- 实际GitHub托管同镜像无barrier Calculator未映射/无变帧，新生产barrier真实窗口map_state2、变帧、过期frame拒绝、任务清理与四image隔离/代际加密rootfs恢复通过；不是共享生产runsc验收。
+- Server runtime、Chrome Bridge、Worker Bundle / manifest 同步升级至 0.22.420；Python package 0.7.4、Linux Worker Agent 0.3.19、Realtime Voice 协议保持。
+- 正式发布仍须通过准确联合及主线CI/镜像、根fs与GUI专项、真实健康与回滚预检；生产云电脑与富内容真实验收独立。
+
 ## v0.22.419
 
 - #1210 对经准确唯一live message ID验证的roleless compact富回复，只有fresh H4紧邻的纯DIV祖先链、严格可见的精确selection与无额外文本/元素/身份，才允许投影至该selection；不捕获外层，保持stream/source/外部回复级操作、稳定和最终ACK硬门禁，未验证检查点再次核实heading/geometry。实际 .418 单表格正式归档通过，组合rich AbortError作用域拒绝待本版真实复验。
@@ -210,9 +219,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.419`
-- Chrome Bridge：`0.22.419`
-- Chrome Bundle / manifest：`0.22.419`
+- Server runtime / console：`0.22.420`
+- Chrome Bridge：`0.22.420`
+- Chrome Bundle / manifest：`0.22.420`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
@@ -244,14 +253,14 @@ GET /version
   "contract_version": 1,
   "server": {
     "package_version": "0.7.4",
-    "runtime_version": "0.22.419",
-    "expected_runtime_version": "0.22.419",
+    "runtime_version": "0.22.420",
+    "expected_runtime_version": "0.22.420",
     "entrypoint": "app.entry:app",
     "runtime_aligned": true
   },
   "chrome_bridge": {
-    "version": "0.22.419",
-    "bundle_version": "0.22.419",
+    "version": "0.22.420",
+    "bundle_version": "0.22.420",
     "multimodal_revision": 85
   },
   "protocols": {
