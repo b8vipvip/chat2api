@@ -2080,6 +2080,73 @@
               || (node.getAttribute("aria-hidden")!==null && node.getAttribute("aria-hidden")!=="false")
               ? "unknown" : "generic-allowed";
         } catch (_) {}
+        // The only deeper diagnostic is for the exact previously observed
+        // direct hidden empty DIV shape. Keep rejecting it; an unknown
+        // attribute or hidden ancestor is not proof of inert decoration.
+        if (codeHeader && observation.tag==="div" && observation.box==="zero-both"
+            && observation.display==="none" && observation.ancestry==="hidden-or-aria"
+            && observation.children==="empty" && observation.attrs==="unknown"
+            && observation.class_kind==="absent" && observation.owner==="widget") {
+          const detail={hidden_origin:"unavailable",attr_shape:"unavailable",parent_ancestry:"unavailable"};
+          try {
+            const hiddenKind=element=>{
+              const hidden=element.getAttribute("hidden")!==null;
+              const aria=element.getAttribute("aria-hidden")==="true";
+              return hidden && aria ? "both" : hidden ? "hidden" : aria ? "aria" : "";
+            };
+            const self=hiddenKind(node);
+            detail.hidden_origin=self ? "self-"+self : "none";
+            if (!self) {
+              let depth=0;
+              for (let cursor=parent; cursor && scope.contains(cursor) && depth<64; cursor=cursor.parentElement,depth++) {
+                const kind=hiddenKind(cursor);
+                if (kind) {detail.hidden_origin="ancestor-"+kind;break;}
+                if (cursor===scope) break;
+              }
+            }
+          } catch (_) {}
+          try {
+            detail.parent_ancestry="scope";
+            let depth=0;
+            for (let cursor=parent; cursor && scope.contains(cursor) && depth<64; cursor=cursor.parentElement,depth++) {
+              const style=getComputedStyle(cursor);
+              if (cursor.matches("[hidden],[aria-hidden='true']")) {detail.parent_ancestry="hidden-or-aria";break;}
+              if (style.display==="none") {detail.parent_ancestry="display-none";break;}
+              if (style.visibility!=="visible") {detail.parent_ancestry="visibility";break;}
+              if (style.contentVisibility==="hidden") {detail.parent_ancestry="content-visibility";break;}
+              if (!Number.isFinite(Number(style.opacity)) || Number(style.opacity)<=0) {detail.parent_ancestry="opacity";break;}
+              if (cursor===scope) {detail.parent_ancestry="clear";break;}
+            }
+          } catch (_) {detail.parent_ancestry="unavailable";}
+          try {
+            const attrs=node.getAttributeNames();
+            const exact=names=>attrs.length===names.length && attrs.every(name=>names.includes(name));
+            const hidden=node.getAttribute("hidden"), aria=node.getAttribute("aria-hidden");
+            const knownHidden=hidden==="" || hidden==="hidden";
+            const knownAria=aria==="true";
+            const style=node.getAttribute("style");
+            const knownStyle=["display:none","display:none;","display: none","display: none;"].includes(style);
+            // Do not export arbitrary attribute names or values. Separate
+            // potential behavior/identity indicators from exactly known
+            // singleton/pair/triple spellings and all unknown combinations.
+            if (attrs.length>32) detail.attr_shape="over-budget";
+            else if (attrs.some(name=>/^on/i.test(name))) detail.attr_shape="forbidden-event";
+            else if (attrs.some(name=>["id","data-testid","data-message-id","data-message-author-role","data-conversation-role",
+              "data-chatgpt-selection-message-id","data-chatgpt-search-message-ids","data-dil-message-id","data-client-defined-widget"].includes(name)))
+              detail.attr_shape="forbidden-identity";
+            else if (attrs.some(name=>["role","contenteditable","tabindex","href","src","action","form","formaction","for",
+              "name","value","autofocus","draggable","aria-label","aria-labelledby","aria-describedby","aria-controls","aria-haspopup"].includes(name)))
+              detail.attr_shape="forbidden-interactive";
+            else if (exact(["hidden"])) detail.attr_shape=hidden==="" ? "hidden-only-empty" : hidden==="hidden" ? "hidden-only-keyword" : "hidden-only-other";
+            else if (exact(["aria-hidden"])) detail.attr_shape=knownAria ? "aria-only-true" : "aria-only-other";
+            else if (exact(["hidden","aria-hidden"])) detail.attr_shape=knownHidden && knownAria ? "hidden-aria-pair" : "hidden-aria-other";
+            else if (exact(["hidden","style"])) detail.attr_shape=knownHidden && knownStyle ? "hidden-style-pair" : "hidden-style-other";
+            else if (exact(["aria-hidden","style"])) detail.attr_shape=knownAria && knownStyle ? "aria-style-pair" : "aria-style-other";
+            else if (exact(["hidden","aria-hidden","style"])) detail.attr_shape=knownHidden && knownAria && knownStyle ? "hidden-aria-style" : "hidden-aria-style-other";
+            else detail.attr_shape=attrs.length===0 ? "none" : attrs.length===1 ? "other-single" : "other-multiple";
+          } catch (_) {}
+          observation.hidden_detail=detail;
+        }
         return observation;
       };
       const all=[...widget.querySelectorAll("*")];
@@ -2373,7 +2440,8 @@
     const observationGate=reason==="structured-coverage-widget-wrapper-node-not-visible"
       || reason==="structured-coverage-header-absent-wrapper-node-not-visible";
     if (sameRequestStream && previousStage===stage && active.nativeStructuredAbortReason===reason
-        && observationGate && active.nativeStructuredWrapperObservation && !observation) return;
+        && observationGate && active.nativeStructuredWrapperObservation
+        && (!observation || (active.nativeStructuredWrapperObservation.hidden_detail && !observation.hidden_detail))) return;
     active.nativeStructuredWrapperObservation=observationGate && observation ? observation : null;
     active.nativeStructuredAbortReasonRequestId = active.requestId;
     active.nativeStructuredAbortReasonStreamId = streamId;

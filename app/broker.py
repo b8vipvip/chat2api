@@ -642,7 +642,7 @@ def _safe_aborted_capture_scope_observation(raw: dict[str, Any]) -> dict[str, An
     return {"mode": mode, "parts": parts, "outside": outside, "ancestors": ancestors}
 
 
-def _safe_structured_wrapper_observation(raw: dict[str, Any]) -> dict[str, str] | None:
+def _safe_structured_wrapper_observation(raw: dict[str, Any]) -> dict[str, Any] | None:
     # Shape only, never actual DOM attributes, classes, IDs, text or geometry.
     gate = raw.get("native_structured_abort_gate")
     stream = raw.get("network_stream_id")
@@ -666,12 +666,38 @@ def _safe_structured_wrapper_observation(raw: dict[str, Any]) -> dict[str, str] 
         "owner": {"widget", "outer", "inner", "editor", "scrollport", "header", "toolbar", "local", "outside"},
     }
     observed = raw.get("native_structured_wrapper_observation_v1")
-    if not isinstance(observed, dict) or observed.keys() != fields.keys():
+    if not isinstance(observed, dict) or set(observed) not in (set(fields), set(fields) | {"hidden_detail"}):
         return None
     if any(not isinstance(observed[key], str) or observed[key] not in choices
            for key, choices in fields.items()):
         return None
-    return {key: observed[key] for key in fields}
+    result: dict[str, Any] = {key: observed[key] for key in fields}
+    # Rolling older Workers still provide the original eight fields. Only
+    # the exact observed hidden empty direct DIV may refine that tuple.
+    if "hidden_detail" in observed:
+        expected = {"tag": "div", "box": "zero-both", "display": "none", "ancestry": "hidden-or-aria",
+                    "children": "empty", "attrs": "unknown", "class_kind": "absent", "owner": "widget"}
+        if gate != "structured-coverage-widget-wrapper-node-not-visible" or result != expected:
+            return None
+        detail_fields = {
+            "hidden_origin": {"unavailable", "none", "self-hidden", "self-aria", "self-both",
+                              "ancestor-hidden", "ancestor-aria", "ancestor-both"},
+            "parent_ancestry": fields["ancestry"],
+            "attr_shape": {"unavailable", "over-budget", "forbidden-event", "forbidden-identity",
+                           "forbidden-interactive", "hidden-only-empty", "hidden-only-keyword",
+                           "hidden-only-other", "aria-only-true", "aria-only-other",
+                           "hidden-aria-pair", "hidden-aria-other", "hidden-style-pair",
+                           "hidden-style-other", "aria-style-pair", "aria-style-other",
+                           "hidden-aria-style", "hidden-aria-style-other", "none", "other-single", "other-multiple"},
+        }
+        detail = observed["hidden_detail"]
+        if not isinstance(detail, dict) or detail.keys() != detail_fields.keys():
+            return None
+        if any(not isinstance(detail[key], str) or detail[key] not in choices
+               for key, choices in detail_fields.items()):
+            return None
+        result["hidden_detail"] = {key: detail[key] for key in detail_fields}
+    return result
 
 
 def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
