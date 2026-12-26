@@ -429,7 +429,10 @@ class ServerWorkerSyncCoordinator:
                 if not worker or worker.get("revoked_at"):
                     return
                 prior = self._sync_meta(worker)
-                attempts = int(prior.get("attempts") or 0) + 1
+                # _update_worker_meta resets metadata on a new target, but
+                # this explicit count must not carry the previous budget back in.
+                attempts = (int(prior.get("attempts") or 0)
+                            if str(prior.get("target_commit") or "") == target_commit else 0) + 1
                 actual_agent_version = str(worker.get("agent_version") or "").strip()
                 actual_bundle_version = self._worker_bundle_version(worker)
 
