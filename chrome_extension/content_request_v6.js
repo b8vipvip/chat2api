@@ -1743,10 +1743,11 @@
   // infer completion from a marker/character count.
   function nativeCompactStructuredMarkdown(scope, candidate) {
     const blockSelector = "h1,h2,h3,h4,h5,h6,p,table,pre,blockquote";
-    const unsupported = "img,picture,canvas,video,iframe,math,.katex,.cm-editor,.monaco-editor,a[href],ul,ol,dl,hr,strong,b,em,i,s,del,strike,input,textarea,select,[contenteditable='true'],[role='table']";
+    const unsupported = "img,picture,canvas,video,iframe,math,.katex,.cm-editor,.monaco-editor,a[href],ul,ol,dl,hr,em,i,s,del,strike,input,textarea,select,[contenteditable='true'],[role='table']";
     if (!scope?.isConnected || !candidate?.isConnected
         || !(scope.contains(candidate) || candidate.contains(scope))
-        || scope.querySelector(unsupported)) return "";
+        || scope.querySelector(unsupported)
+        || [...scope.querySelectorAll("strong,b")].some(node => !node.closest("h1,h2,h3,h4,h5,h6"))) return "";
     const structural = [...scope.querySelectorAll(blockSelector)].filter(visible)
       .filter(node => !node.parentElement?.closest("pre,table,blockquote"));
     if (structural.length < 2 || structural.length > 24
@@ -1755,13 +1756,35 @@
     // Text outside a structural block can be an omitted answer component.
     // The only permitted visible exception is local code chrome inside a
     // wrapper that contains exactly one PRE and no other response blocks.
+    const codeLanguage = pre => {
+      const code = pre.querySelector("code");
+      const labels = [code?.getAttribute("data-language"), pre.getAttribute("data-language"),
+        code?.className, pre.className].filter(Boolean).join(" ");
+      return labels.match(/(?:language-|lang-)([A-Za-z0-9_+.#-]+)/i)?.[1] || "";
+    };
     const localCodeChrome = element => {
       const button = element?.closest("button");
-      if (!button || !scope.contains(button)) return false;
-      for (let ancestor = button.parentElement; ancestor && ancestor !== scope;
+      const badge = !button ? element?.closest("span") : null;
+      const control = button || badge;
+      if (!control || !scope.contains(control)) return false;
+      for (let ancestor = control.parentElement; ancestor && ancestor !== scope;
            ancestor = ancestor.parentElement) {
         const owned = structural.filter(block => ancestor.contains(block));
-        if (owned.length === 1 && owned[0].tagName === "PRE") return true;
+        if (owned.length === 1 && owned[0].tagName === "PRE") {
+          if (button) return true;
+          const pre = owned[0], language = codeLanguage(pre);
+          // A language badge is code chrome only when it matches the
+          // independently authored language attribute/class and sits in a
+          // distinct pre-code header branch with actual controls. Never
+          // discard a generic span just because a PRE is nearby.
+          if (!language || normalize(badge.textContent).toLowerCase() !== language.toLowerCase()
+              || pre.contains(badge) || !turnFollows(badge,pre)) return false;
+          for (let header = badge.parentElement; header && header !== ancestor; header = header.parentElement) {
+            if (header.contains(pre)) return false;
+            if (header.querySelector("button")) return true;
+          }
+          return false;
+        }
         if (owned.length > 1) return false;
       }
       return false;
@@ -1784,6 +1807,16 @@
       .replace(/\u00a0/g, " ").replace(/[\t\f\v ]+/g, " ").trim();
     const chunks = [];
     const anchors = [];
+    const codeDocuments = [];
+    const headingInline = node => {
+      if (node.nodeType === Node.TEXT_NODE) return String(node.nodeValue || "")
+        .replace(/[\u200B-\u200D\uFEFF]/g, "").replace(/\u00a0/g, " ").replace(/[\t\f\v ]+/g, " ");
+      if (node.nodeType !== Node.ELEMENT_NODE || !/^(SPAN|STRONG|B|H[1-6])$/.test(node.tagName)) return null;
+      const parts = [...node.childNodes].map(headingInline);
+      if (parts.some(part => part===null)) return null;
+      const text = parts.join("");
+      return /^(STRONG|B)$/.test(node.tagName) ? (text.trim() ? "**"+text.trim()+"**" : "") : text;
+    };
     for (const block of structural) {
       const tag = block.tagName;
       if (tag === "PRE") {
@@ -1791,9 +1824,8 @@
         if (!code || block.querySelectorAll("code").length !== 1) return "";
         const body = String(code.textContent || "").replace(/\r\n?/g, "\n");
         if (!body.trim() || body.length > 220) return "";
-        const labels = [code.getAttribute("data-language"), block.getAttribute("data-language"),
-          code.className, block.className].filter(Boolean).join(" ");
-        const language = labels.match(/(?:language-|lang-)([A-Za-z0-9_+.#-]+)/i)?.[1] || "";
+        const language = codeLanguage(block);
+        codeDocuments.push({language:language.toLowerCase(),body});
         const ticks = "`".repeat(Math.max(3, ...[...body.matchAll(/`+/g)].map(hit => hit[0].length + 1)));
         chunks.push(ticks + language + "\n" + body + "\n" + ticks);
         anchors.push(normalize(body));
@@ -1823,25 +1855,57 @@
           const children = [...block.children];
           if (children.length !== 1 || children[0].tagName !== "P") return "";
           chunks.push("> " + value);
-        } else if (/^H[1-6]$/.test(tag)) chunks.push("#".repeat(Number(tag[1])) + " " + value);
+        } else if (/^H[1-6]$/.test(tag)) {
+          const inline = headingInline(block);
+          if (!inline?.trim()) return "";
+          chunks.push("#".repeat(Number(tag[1])) + " " + inline.trim());
+        }
         else if (tag === "P") chunks.push(value);
         else return "";
       }
     }
     const markdown = chunks.join("\n\n");
     return markdown.length <= 1024 && anchors.length >= 3 && anchors.every(Boolean)
-      ? {markdown, anchors} : null;
+      ? {markdown, anchors, codeDocuments, hasTable:structural.some(block=>block.tagName==="TABLE")} : null;
   }
 
   function structuredNativeSourceCovers(expected, source) {
-    let cursor = 0;
-    const text = normalize(source).split("\\|").join("|");
-    return expected.anchors.every(anchor => {
-      const at = text.indexOf(anchor, cursor);
-      if (at < 0) return false;
-      cursor = at + anchor.length;
-      return true;
-    });
+    // Canonicalize only Markdown layout whitespace outside literal code,
+    // and optional edge/separator spacing on table lines. Preserve every
+    // meaningful character and block boundary; a subsequence of network
+    // text is never equivalent to the complete native response.
+    function canonical(value) {
+      const raw = String(value || "").replace(/\r\n?/g, "\n");
+      const fenced = [...raw.matchAll(/^(`{3,})([A-Za-z0-9_+.#-]*)[ \t]*\n([\s\S]*?)\n\1[ \t]*$/gm)];
+      if (fenced.length !== expected.codeDocuments.length || fenced.some((match,index) =>
+        match[2].toLowerCase() !== expected.codeDocuments[index].language
+        || match[3] !== expected.codeDocuments[index].body)) return null;
+      let cursor = 0;
+      const parts = [];
+      const prose = text => {
+        for (const rawLine of text.split("\n")) {
+          let line = normalize(rawLine);
+          if (!line) continue;
+          // Canonical Markdown table cells retain order, internal escaped
+          // pipes and alignment markers; only delimiter spacing and an
+          // optional leading/trailing delimiter are normalized.
+          if (expected.hasTable && line.includes("|") && !/^[#>]/.test(line)) {
+            line = line.replace(/\s*(?<!\\)\|\s*/g,"|")
+              .replace(/^\|/,"").replace(/(?<!\\)\|$/,"");
+          }
+          parts.push(["line",line]);
+        }
+      };
+      for (const match of fenced) {
+        prose(raw.slice(cursor,match.index));
+        parts.push(["code",match[2].toLowerCase(),match[3]]);
+        cursor=match.index+match[0].length;
+      }
+      prose(raw.slice(cursor));
+      return JSON.stringify(parts);
+    }
+    const desired = canonical(expected.markdown);
+    return Boolean(desired && canonical(source)===desired);
   }
 
   function structuredNativeCaptureMatches(proof, value) {
@@ -1944,8 +2008,8 @@
     const proof = structured ? verifiedNativeCompactStructuredCandidate(active,current,scope) : null;
     if (structured && (!proof || errorAt <= terminalAt || terminalAt < active.submitStartedAt
         || Number(active.networkObservedAt || 0) < active.submitStartedAt
-        || !structuredNativeSourceCovers(proof.expected,terminalText)
-        || !structuredNativeSourceCovers(proof.expected,observed))) {
+        || !structuredNativeSourceCovers(proof.expected,active.networkTerminalText)
+        || !structuredNativeSourceCovers(proof.expected,active.networkObservedText))) {
       if (proof) active.nativeStructuredAbortReason = "same-stream-structure-unverified";
       return null;
     }

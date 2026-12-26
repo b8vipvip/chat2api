@@ -55,12 +55,12 @@ class El {
   querySelector(s){return this.querySelectorAll(s)[0]||null;}
 }
 
-const markdown="# Check\n\n| Name | Value |\n| --- | --- |\n| A | 7 |\n\n```python\nprint(7)\n```\n\n> Verified\n\nEND-TEST-17";
-function fixture({outside=true,early=false,foreign=false,old=false,network=markdown,terminal=markdown,markAt=140,errorAt=150,extra=false}={}){
+const markdown="# **Check**\n\n| Name | Value |\n| --- | --- |\n| A | 7 |\n\n```python\nprint(7)\n```\n\n> Verified\n\nEND-TEST-17";
+function fixture({outside=true,early=false,foreign=false,old=false,network=markdown,terminal=markdown,markAt=140,errorAt=150,extra=false,badgeLabel="Python",unrelatedInline=false}={}){
   const id="2115ac8a-f0a0-4d81-a392-a8e02bbc9971";
   const user=new El("h4",{"data-conversation-role":"user"},["You said:"]);
   const heading=new El("h4",{"data-conversation-role":"assistant"},["ChatGPT said:"]);
-  const title=new El("h1",{},["Check"]);
+  const title=new El("h1",{},[new El("span",{},[new El("strong",{},[new El("span",{},["Check"])])])]);
   const table=new El("table",{},[
     new El("tr",{},[new El("th",{},["Name"]),new El("th",{},["Value"])]),
     new El("tr",{},[new El("td",{},["A"]),new El("td",{},["7"])]),
@@ -72,7 +72,8 @@ function fixture({outside=true,early=false,foreign=false,old=false,network=markd
   const quote=new El("blockquote",{},[new El("p",{},["Verified"])]);
   const tail=new El("p",{},["END-TEST-17"]);
   const dil=new El("div",{"data-dil-message-id":id},[title, table,
-    new El("div",{},[innerCopy,code,innerOther]),quote,tail]);
+    new El("div",{},[new El("div",{},[new El("span",{},[badgeLabel]),innerCopy]),code,innerOther,
+      ...(unrelatedInline?[new El("span",{},["unrelated inline text"])]:[])]),quote,tail]);
   const scope=new El("div",{"data-chatgpt-selection-message-id":id},
     [new El("div",{"data-markdown-text-style":"assistant-message"},[dil])]);
   const wrap=new El("article",{"data-chatgpt-search-message-ids":id},
@@ -140,10 +141,16 @@ for(const options of [
   {outside:false},{early:true},{foreign:true},{old:true},{extra:true},
   {errorAt:139,markAt:140},{terminal:markdown.replace("print(7)","print(8)")},
   {network:"END-TEST-17"},{terminal:markdown.replace("END-TEST-17","")},
+  {badgeLabel:"JavaScript"},{unrelatedInline:true},
+  {terminal:"Foreign preface\n\n"+markdown},{terminal:markdown+"\nOther answer"},
+  {network:markdown.replace("> Verified", "Unmatched paragraph\n\n> Verified")},
+  {terminal:markdown.replace("print(7)","print(7)\n---")},
 ]){
   const f=fixture(options);
   assert.equal(f.verify(),null,JSON.stringify(options));
 }
+const layoutEquivalent=fixture({terminal:markdown.replaceAll(" | ","|"), network:markdown.replaceAll("\n\n","\n")});
+assert.ok(layoutEquivalent.verify()?.structured, "table delimiter and blank-line layout alone do not alter meaning");
 const staleAction=fixture();
 staleAction.active.baselineFinishActions.add(staleAction.outerCopy);
 assert.equal(staleAction.verify(),null);
