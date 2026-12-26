@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import uuid
 
@@ -30,6 +31,70 @@ def docker(*args):
 def inspect_image(tag):
     row, = json.loads(docker("image", "inspect", tag))
     return row
+
+
+class BoundedArchiveReader:
+    """Count raw Docker save bytes only; never extract or retain layers."""
+    def __init__(self, stream, budget=4 * 1024**3):
+        self.stream = stream
+        self.budget = budget
+        self.total = 0
+
+    def read(self, size):
+        if not isinstance(size, int) or size < 0:
+            raise RuntimeError("Unbounded archive diagnostic read")
+        data = self.stream.read(min(size, 1024 * 1024))
+        self.total += len(data)
+        if self.total > self.budget:
+            raise RuntimeError("Archive diagnostic exceeded 4 GiB read ceiling")
+        return data
+
+
+def diagnose_budget(base_image, tag):
+    """On real budget failure measure the actual full save, without persisting it."""
+    base, candidate = inspect_image(base_image), inspect_image(tag)
+    base_layers = base["RootFS"]["Layers"]
+    task_layers = candidate["RootFS"]["Layers"]
+    prefix_match = task_layers[:len(base_layers)] == base_layers
+    print(json.dumps({
+        "rootfs_budget_diagnostic": True,
+        "configured_snapshot_max_bytes": checkpoint.MAX_ROOTFS_BYTES,
+        "base_image_size_bytes": base["Size"],
+        "committed_image_size_bytes": candidate["Size"],
+        "committed_minus_base_size_bytes": candidate["Size"] - base["Size"],
+        "base_diff_id_count": len(base_layers),
+        "committed_diff_id_count": len(task_layers),
+        "base_diff_id_prefix_match": prefix_match,
+    }), flush=True)
+    process = subprocess.Popen(
+        ["timeout", "--kill-after=5s", "180s", "docker", "save", tag],
+        stdout=subprocess.PIPE,
+    )
+    try:
+        stream = BoundedArchiveReader(process.stdout)
+        sizes = []
+        with tarfile.open(fileobj=stream, mode="r|") as archive:
+            for member in archive:
+                if member.isfile():
+                    sizes.append((member.size, member.name))
+                    if len(sizes) > 1000:
+                        raise RuntimeError("Archive diagnostic exceeded member-count ceiling")
+        while stream.read(1024 * 1024):
+            pass
+        if process.wait(timeout=5):
+            raise RuntimeError("Archive diagnostic Docker save failed")
+        print(json.dumps({
+            "rootfs_archive_bytes": stream.total,
+            "regular_members": len(sizes),
+            "largest_members": [
+                {"bytes": size, "name": name} for size, name in sorted(sizes, reverse=True)[:15]
+            ],
+        }), flush=True)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        process.stdout.close()
 
 
 def tamper(path):
@@ -120,7 +185,17 @@ def main():
             name, _ = run(image, "import time; time.sleep(900)", detach=True)
             docker("exec", name, "python3", "-I", "-B", "-c",
                    f"from pathlib import Path; Path({marker!r}).write_text('generation-1'); Path({transient!r}).write_text('excluded')")
-            lifecycle.save_container_rootfs(name, directory, key, owner, task, image)
+            try:
+                lifecycle.save_container_rootfs(name, directory, key, owner, task, image)
+            except checkpoint.SnapshotError as exc:
+                if "exceeds byte budget" in str(exc):
+                    # Measure the exact rejected committed image while it still
+                    # exists. Never replace the genuine failure with a pass.
+                    try:
+                        diagnose_budget(image, tag)
+                    except Exception as diagnostic_error:
+                        print("Archive diagnostic incomplete:", diagnostic_error, flush=True)
+                raise
             current, previous = checkpoint.snapshot_paths(directory, owner, task)
             assert current.is_file() and not previous.exists()
             checkpoint.verify_snapshot(current, key, owner, task, image)

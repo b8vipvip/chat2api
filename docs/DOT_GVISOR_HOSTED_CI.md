@@ -59,3 +59,12 @@ fail-closed import without a loaded image. It removes only confirmed owned
 container IDs and task-bound image tags. No existing account or user data
 is accessed. This tests lifecycle functions, not the full desktop controller,
 GUI, workspace API or production compute host.
+
+Each hosted run reports four runtime-isolation probes as its own step;
+the subsequent rootfs gate remains a separate mandatory step and its failure
+fails the job. If a genuine snapshot-byte-budget failure occurs, the harness
+logs actual base/committed image sizes, layer count and base prefix match,
+and measures the rejected Docker archive through a bounded streaming tar
+reader (4 GiB diagnostic ceiling and 180-second subprocess limit, no
+payload extraction/storage). The original failure is propagated. The
+1 GiB production snapshot budget is unchanged.

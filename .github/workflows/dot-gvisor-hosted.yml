@@ -28,3 +28,9 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_dot_gvisor_hosted.py' -v
       - name: Real runsc isolation on ephemeral GitHub-hosted VM
         run: bash scripts/dot_gvisor_hosted.sh
+      - name: Real encrypted task-rootfs save and restore (separate D-07 gate)
+        run: |
+          python3 -c 'import cryptography; print("cryptography", cryptography.__version__)'
+          python3 -m scripts.dot_gvisor_hosted_rootfs
+          echo 'Hosted encrypted rootfs lifecycle passed; NOT production acceptance.' >> "$GITHUB_STEP_SUMMARY"
+
