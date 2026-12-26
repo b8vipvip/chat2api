@@ -24,6 +24,7 @@ REQUEST_RUNTIME_SHA=""
 REQUEST_VERSION="unknown"
 ROLLBACK_SOURCE_COMMIT=""
 USE_BUILD_CACHE="true"
+REQUEST_USE_ENGINE_PROGRESS="false"
 SMART_UPDATE_MODE="verified-image"
 SMART_HOTFIX_ATTEMPTED="false"
 PREPARED_IMAGE_SOURCE=""
@@ -109,6 +110,26 @@ read_use_build_cache() {
   python3 "$APP_DIR/scripts/chat2api_update_storage.py" read-build-cache "$REQUEST_FILE"
 }
 
+read_use_engine_progress() {
+  # The bootstrap updater may run from a newer commit before checkout while
+  # the installed storage helper is older. Reuse its private read_json API.
+  python3 - "$APP_DIR" "$REQUEST_FILE" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]) / "scripts"))
+from chat2api_update_storage import read_json
+request = read_json(Path(sys.argv[2]))
+value = request.get("use_engine_progress", False)
+if type(value) is not bool:
+    raise ValueError("use_engine_progress must be a JSON boolean")
+if request.get("action", "update") != "update":
+    value = False
+if value and request.get("use_build_cache") is False:
+    raise ValueError("Engine progress requires release-image preference")
+print("true" if value else "false")
+PY
+}
+
 read_request_field() {
   python3 "$APP_DIR/scripts/chat2api_update_storage.py" read-request-field "$REQUEST_FILE" "$1"
 }
@@ -118,7 +139,7 @@ write_status() {
   CURRENT_STAGE="$stage"
   CURRENT_PERCENT="$percent"
   CURRENT_MESSAGE="$message"
-  REQUEST_ACTION="$REQUEST_ACTION" REQUEST_PIN_ID="$REQUEST_PIN_ID" python3 - "$STATUS_FILE" "$status" "$stage" "$percent" "$message" "$REQUEST_ID" "$FROM_COMMIT" "$TARGET_COMMIT" "$ROLLBACK_COMMIT" "$ROLLBACK_SUCCEEDED" "$FETCH_TRANSPORT" "$FETCH_ELAPSED_MS" "$FETCH_ATTEMPTS" "$UPDATE_ERROR_DETAIL" "$FAILED_CHECK" "$CI_STATUS" "$ROLLBACK_RESULT" "${PREPARED_IMAGE_SOURCE:-}" "${DEPLOYED_IMAGE_SOURCE:-}" <<'PY'
+  REQUEST_ACTION="$REQUEST_ACTION" REQUEST_PIN_ID="$REQUEST_PIN_ID" python3 - "$STATUS_FILE" "$status" "$stage" "$percent" "$message" "$REQUEST_ID" "$FROM_COMMIT" "$TARGET_COMMIT" "$ROLLBACK_COMMIT" "$ROLLBACK_SUCCEEDED" "$FETCH_TRANSPORT" "$FETCH_ELAPSED_MS" "$FETCH_ATTEMPTS" "$UPDATE_ERROR_DETAIL" "$FAILED_CHECK" "$CI_STATUS" "$ROLLBACK_RESULT" "${PREPARED_IMAGE_SOURCE:-}" "${DEPLOYED_IMAGE_SOURCE:-}" "${REQUEST_USE_ENGINE_PROGRESS:-false}" <<'PY'
 from __future__ import annotations
 import json, os, sys
 from datetime import datetime, timezone
@@ -132,7 +153,7 @@ status, stage, percent, message = sys.argv[2:6]
 request_id, from_commit, target_commit, rollback_commit, rollback_succeeded = sys.argv[6:11]
 fetch_transport, fetch_elapsed_ms, fetch_attempts = sys.argv[11:14]
 error_detail, failed_check, ci_status, rollback_result = sys.argv[14:18]
-prepared_image_source, deployed_image_source = sys.argv[18:20]
+prepared_image_source, deployed_image_source, use_engine_progress = sys.argv[18:21]
 now = datetime.now(timezone.utc).isoformat()
 old = read_json(path)
 if old.get("request_id") != request_id:
@@ -160,6 +181,7 @@ payload = {
     "error_detail": error_detail[:1200],
     "failed_check": failed_check[:240],
     "ci_status": ci_status[:40],
+    "use_engine_progress": use_engine_progress == "true",
     "prepared_image_source": prepared_image_source,
     "deployed_image_source": deployed_image_source if status == "succeeded" else "",
     "fetch_transport": fetch_transport or str(old.get("fetch_transport") or ""),
@@ -409,8 +431,12 @@ image_receipt_tool() {
 }
 
 try_release_images() {
-  local tag manifest verified config prepared
+  local tag manifest verified config prepared engine_progress="0"
   [[ "$USE_BUILD_CACHE" != "false" && "${REQUEST_ACTION:-update}" == "update" ]] || return 1
+  if [[ "${REQUEST_USE_ENGINE_PROGRESS:-false}" == "true" ]]; then
+    engine_progress="1"
+    log "per-request Engine byte progress requested for immutable release image preparation"
+  fi
   tag="$(git -C "$APP_DIR" tag --points-at "$TARGET_COMMIT" --list 'v*' | head -n 1)" || return 1
   [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
   manifest="$(mktemp)" || return 1
@@ -419,7 +445,9 @@ try_release_images() {
     rm -f "$manifest"
     return 1
   fi
-  if ! verified="$(python3 "$APP_DIR/scripts/chat2api_image_manifest.py" "$manifest" "$TARGET_COMMIT" "$tag" --pull)"; then
+  # Set only on this child, including explicit default zero: inherited host
+  # environment must never opt another queued request or rollback into Engine.
+  if ! verified="$(CHAT2API_UPDATE_ENGINE_PROGRESS="$engine_progress" python3 "$APP_DIR/scripts/chat2api_image_manifest.py" "$manifest" "$TARGET_COMMIT" "$tag" --pull)"; then
     rm -f "$manifest"
     return 1
   fi
@@ -984,6 +1012,7 @@ trap on_exit EXIT
 
 if ! REQUEST_ID="$(read_request_id)" || ! USE_BUILD_CACHE="$(read_use_build_cache)" ||
    ! REQUEST_ACTION="$(read_request_field action)" ||
+   ! REQUEST_USE_ENGINE_PROGRESS="$(read_use_engine_progress)" ||
    ! REQUEST_PIN_ID="$(read_request_field pin_id)" ||
    ! REQUEST_PIN_NAME="$(read_request_field name)" ||
    ! REQUEST_RUNTIME_SHA="$(read_request_field runtime_sha)" ||

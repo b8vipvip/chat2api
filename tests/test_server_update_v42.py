@@ -540,3 +540,54 @@ def test_status_payload_distinguishes_prepared_and_deployed_image_sources(tmp_pa
     }), encoding="utf-8")
     payload = update_patch._status_payload(app_for(tmp_path))
     assert payload["prepared_image_source"] == payload["deployed_image_source"] == ""
+
+
+@pytest.mark.parametrize("body, expected", [
+    ({}, False),
+    ({"use_engine_progress": False}, False),
+    ({"use_engine_progress": True}, True),
+])
+def test_server_update_engine_progress_is_per_request_and_defaults_false(tmp_path, body, expected):
+    app = app_for(tmp_path)
+    (tmp_path / update_patch.UPDATER_MARKER_NAME).write_text(
+        json.dumps({"installed": True, "mode": "systemd-path"}), encoding="utf-8")
+    with TestClient(app) as client:
+        denied = client.post("/api/admin/server-update/start", json=body)
+        assert denied.status_code == 401
+        assert not (tmp_path / update_patch.UPDATE_REQUEST_NAME).exists()
+        client.cookies.set("chat2api_admin_session", "admin-ok")
+        result = client.post("/api/admin/server-update/start", json=body)
+        assert result.status_code == 202, result.text
+        assert result.json()["use_engine_progress"] is expected
+        request = update_patch._read_json(tmp_path / update_patch.UPDATE_REQUEST_NAME)
+        assert request["use_engine_progress"] is expected
+        assert request["action"] == "update" and request["repository"] == "b8vipvip/chat2api"
+        status = client.get("/api/admin/server-update/status").json()
+        assert status["use_engine_progress"] is expected
+
+
+@pytest.mark.parametrize("body", [
+    {"use_engine_progress": None}, {"use_engine_progress": "true"},
+    {"use_engine_progress": 1}, {"use_engine_progress": {}},
+    {"use_engine_progress": True, "use_build_cache": False},
+])
+def test_engine_progress_invalid_flag_never_queues_request(tmp_path, body):
+    app = app_for(tmp_path)
+    (tmp_path / update_patch.UPDATER_MARKER_NAME).write_text('{"installed":true}', encoding="utf-8")
+    with TestClient(app) as client:
+        client.cookies.set("chat2api_admin_session", "admin-ok")
+        result = client.post("/api/admin/server-update/start", json=body)
+        assert result.status_code == 400
+        assert not (tmp_path / update_patch.UPDATE_REQUEST_NAME).exists()
+        assert not (tmp_path / update_patch.UPDATE_STATUS_NAME).exists()
+
+
+def test_restore_rejects_engine_progress_flag_before_enqueue(tmp_path):
+    app = app_for(tmp_path)
+    with TestClient(app) as client:
+        client.cookies.set("chat2api_admin_session", "admin-ok")
+        result = client.post("/api/admin/server-update/restore", json={
+            "confirm": True, "pin_id": "pin_" + "a" * 18, "use_engine_progress": True,
+        })
+        assert result.status_code == 400
+        assert not (tmp_path / update_patch.UPDATE_REQUEST_NAME).exists()

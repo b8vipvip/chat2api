@@ -84,7 +84,7 @@ CHAT2API_PIP_SECONDARY_INDEX=https://mirrors.aliyun.com/pypi/simple
 5. 使用 `SSH-443 → SSH-22 → HTTPS` 有界自动容灾拉取 GitHub main；
 6. 切换到远端 main；
 7. 优先读取目标版本 GitHub Release 的 `images.json`，按不可变 digest 拉取并校验 GHCR 镜像的仓库、平台、源码 SHA 与 OCI 标签；即使本机 `docker-compose.yml` 有端口、卷、环境变量或资源限制等本地覆盖，也保留这些配置并复用云端镜像。只有目标版本没有可验证的 Release 镜像，或 Dockerfile 与目标提交不一致时，才回退到宿主机 `docker compose build`；
-   - 每个 GHCR 镜像拉取最多等待 240 秒；单个镜像超时或验证失败即停止云端镜像路径，转入已验证提交的本地 BuildKit 构建，避免单个 Registry 请求阻塞 15 分钟。
+   - 每个 GHCR 镜像拉取 240 秒无新进度即超时，单镜像绝对上限为 900 秒；超时或验证失败即停止云端镜像路径，转入已验证提交的本地 BuildKit 构建。
 8. 有界停止并删除旧 service container（不使用 `-v`），再从已验证镜像执行 `docker compose up -d --no-deps --no-build --pull never chat2api`；
 9. 轮询本机 `/version` 健康检查；
 10. 成功后写入 `data/deployment.json`；
@@ -120,4 +120,6 @@ sudo systemctl enable --now chat2api-admin-update.path
 
 ## GHCR 大镜像层字节进度（实验性、默认关闭）
 
-默认仍使用原 Docker CLI 不可变摘要拉取及 240 秒无新层完成进度、900 秒单镜像绝对上限。本机 GHCR 单个大层持续缓慢下载时，CLI 非交互模式可能只输出层完成事件。可在验证环境显式传入 `CHAT2API_UPDATE_ENGINE_PROGRESS=1`，改用同一个本机默认 Docker Unix socket 的 Engine API 单次摘要拉取，只有已公告层的严格递增下载字节或新完成事件才能刷新 240 秒空闲预算；900 秒绝对上限不变。此路径仅允许公开 chat2api / video-renderer 固定 GHCR 摘要，不使用 registry 私有凭据，不支持显式 Docker host、context、TLS 或 API 版本覆盖，不改全局网络/代理。错误、响应截断、进度停止或不匹配均进入原有本地构建回退，不重复另一路拉取；RepoDigests、平台、OCI 来源/提交、镜像 ID 仍须完整校验。字节进度不是冷拉取成功证明，需实际验证后再决定是否启用。
+默认仍使用原 Docker CLI 不可变摘要拉取及 240 秒无新层完成进度、900 秒单镜像绝对上限。本机 GHCR 单个大层持续缓慢下载时，CLI 非交互模式可能只输出层完成事件。可在已认证管理员调用 `POST /api/admin/server-update/start` 时显式提交 `{"confirm": true, "use_build_cache": true, "use_engine_progress": true}`，仅对此次正常更新中实际进入的不可变 Release 镜像准备路径启用，改用同一个本机默认 Docker Unix socket 的 Engine API 单次摘要拉取，只有已公告层的严格递增下载字节或新完成事件才能刷新 240 秒空闲预算；900 秒绝对上限不变。此路径仅允许公开 chat2api / video-renderer 固定 GHCR 摘要，不使用 registry 私有凭据，不支持显式 Docker host、context、TLS 或 API 版本覆盖，不改全局网络/代理。错误、响应截断、进度停止或不匹配均进入原有本地构建回退，不重复另一路拉取；RepoDigests、平台、OCI 来源/提交、镜像 ID 仍须完整校验。字节进度不是冷拉取成功证明，需实际验证后再决定是否启用。
+
+该请求字段必须为 JSON 布尔值，省略或 false 保持默认 CLI；true 与 use_build_cache=false 不兼容，不用于定版恢复/回滚。主机只在本次 manifest 助手子进程设置 Engine 环境变量（默认显式为 0），不会修改 systemd 或全局配置，也不会因继承的全局变量向其他正式请求扩散。状态接口的 use_engine_progress 仅表示请求选项；若智能更新模式跳过镜像准备或目标摘要已存在本地，并不代表实际进行了 Engine 拉取。直接调用 manifest 助手进行隔离测试仍可自行设置该环境变量。
