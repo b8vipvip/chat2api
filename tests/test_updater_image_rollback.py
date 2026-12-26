@@ -1,4 +1,5 @@
 from pathlib import Path
+import subprocess
 import unittest
 
 
@@ -33,15 +34,150 @@ class UpdaterImageRollbackTests(unittest.TestCase):
         self.assertNotIn("docker compose build", restore)
         self.assertNotIn("docker compose pull", restore)
 
-    def test_container_discovery_prefers_running_and_detects_stopped_services(self):
+    def test_container_discovery_requires_success_and_includes_stopped_services(self):
         script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
         start = script.index("service_container_ids() {")
         end = script.index("\nensure_previous_image_available()", start)
         discovery = script[start:end]
-        self.assertIn("docker ps -q", discovery)
-        self.assertIn('if [[ -n "$running" ]]', discovery)
-        self.assertIn("docker ps -aq", discovery)
+        self.assertIn("docker ps -aq --no-trunc", discovery)
+        self.assertNotIn("|| true", discovery)
 
+    @staticmethod
+    def _run_updater_functions(shell_fixture, operation):
+        script = (ROOT / "scripts/chat2api_server_update.sh").read_text()
+        discovery = script[script.index("service_container_ids() {"):script.index("\nensure_previous_image_available() {")]
+        snapshot = script[script.index("snapshot_previous_images() {"):script.index("\nrestore_previous_image_tags() {")]
+        replace = script[script.index("replace_chat2api_container() {"):script.index("\nrollback() {")]
+        # Invoke the real functions in the same conditional context as the
+        # updater main flow. A fake Docker command prevents any host mutation.
+        fixture = r"""
+set -Eeuo pipefail
+APP_DIR=.
+COMPOSE_SERVICE=chat2api
+PREVIOUS_IMAGES_SNAPSHOTTED=false
+DEPLOYMENT_STARTED=false
+PREVIOUS_API_CONTAINER_ID=""
+PREVIOUS_RENDERER_CONTAINER_ID=""
+PREVIOUS_API_IMAGE_ID=""
+PREVIOUS_RENDERER_IMAGE_ID=""
+CONTAINER_STOP_COMMAND_SECONDS=15
+CONTAINER_STOP_SECONDS=10
+CONTAINER_REMOVE_COMMAND_SECONDS=15
+COMPOSE_UP_COMMAND_SECONDS=15
+printf -v API '%064d' 1
+printf -v RENDERER '%064d' 2
+printf -v ANOTHER '%064d' 3
+log() { printf '%s\n' "$*" >&2; }
+timeout() {
+  while [[ "$1" == --* ]]; do shift; done
+  shift
+  [[ "$1" == docker ]] || return 88
+  "$@"
+}
+ensure_previous_image_available() {
+  printf 'sha256:backup'
+}
+"""
+        return subprocess.run(
+            ["bash", "-c", fixture + discovery + snapshot + replace + shell_fixture + operation],
+            text=True, capture_output=True, check=True, timeout=10,
+        )
+
+    def test_docker_discovery_failure_is_not_a_fresh_install(self):
+        fixture = r"""
+docker() {
+  if [[ "$1" == ps ]]; then return 124; fi
+  echo "unexpected docker mutation: $*" >&2
+  return 88
+}
+"""
+        result = self._run_updater_functions(fixture, r"""
+if snapshot_previous_images; then exit 10; fi
+[[ "$PREVIOUS_IMAGES_SNAPSHOTTED" == false ]]
+[[ "$DEPLOYMENT_STARTED" == false ]]
+""")
+        self.assertIn("refusing to assume a fresh installation", result.stderr)
+        self.assertNotIn("unexpected docker mutation", result.stderr)
+
+    def test_snapshot_rejects_ambiguous_api_and_renderer_without_api(self):
+        fixture = r"""
+docker() {
+  if [[ "$1" == ps ]]; then
+    if [[ "$*" == *service=chat2api* ]]; then
+      if [[ "${API_PRESENT:-true}" == true ]]; then printf '%s\n%s\n' "$API" "$ANOTHER"; fi
+    else printf '%s\n' "$RENDERER"; fi
+    return 0
+  fi
+  echo "unexpected docker mutation: $*" >&2
+  return 88
+}
+"""
+        result = self._run_updater_functions(fixture, r"""
+if snapshot_previous_images; then exit 10; fi
+[[ "$PREVIOUS_IMAGES_SNAPSHOTTED" == false ]]
+""")
+        self.assertIn("identity is ambiguous", result.stderr)
+        self.assertNotIn("unexpected docker mutation", result.stderr)
+        fixture += "\nAPI_PRESENT=false\n"
+        result = self._run_updater_functions(fixture, r"""
+if snapshot_previous_images; then exit 10; fi
+[[ "$PREVIOUS_IMAGES_SNAPSHOTTED" == false ]]
+""")
+        self.assertIn("renderer exists without previous API", result.stderr)
+
+    def test_changed_container_generation_or_config_failure_aborts_before_stop(self):
+        fixture = r"""
+docker() {
+  case "$1" in
+    ps)
+      if [[ "$*" == *service=chat2api* ]]; then printf '%s\n' "$API"
+      else printf '%s\n' "$RENDERER"; fi
+      ;;
+    inspect)
+      if [[ "$3" == '{{.Image}}' ]]; then printf 'sha256:old\n'
+      else printf 'local:old\n'; fi
+      ;;
+    compose)
+      if [[ "$2" == config && "$3" == --services ]]; then
+        if [[ "${CONFIG_FAIL:-false}" == true ]]; then return 55; fi
+        printf 'chat2api\nvideo-renderer\n'
+      else echo "unexpected docker mutation: $*" >&2; return 88; fi
+      ;;
+    *) echo "unexpected docker mutation: $*" >&2; return 88 ;;
+  esac
+}
+"""
+        for change, diagnostic in (
+            ('API="$ANOTHER"', "containers changed after rollback snapshot"),
+            ('RENDERER="$ANOTHER"', "containers changed after rollback snapshot"),
+            ('CONFIG_FAIL=true', ""),
+        ):
+            with self.subTest(change=change):
+                result = self._run_updater_functions(fixture, r"""
+snapshot_previous_images
+""" + change + r"""
+if replace_chat2api_container deploy; then exit 10; fi
+[[ "$DEPLOYMENT_STARTED" == false ]]
+""")
+                if diagnostic:
+                    self.assertIn(diagnostic, result.stderr)
+                self.assertNotIn("unexpected docker mutation", result.stderr)
+
+    def test_successful_empty_discovery_is_a_fresh_install(self):
+        fixture = r"""
+docker() {
+  if [[ "$1" == ps ]]; then return 0; fi
+  echo "unexpected docker mutation: $*" >&2
+  return 88
+}
+"""
+        result = self._run_updater_functions(fixture, r"""
+snapshot_previous_images
+[[ "$PREVIOUS_IMAGES_SNAPSHOTTED" == true ]]
+[[ "$DEPLOYMENT_STARTED" == false ]]
+""")
+        self.assertIn("fresh installation", result.stderr)
+        self.assertNotIn("unexpected docker mutation", result.stderr)
 
     def test_runtime_identity_can_fall_back_to_preserved_oci_revision_label(self):
         script = (ROOT / "scripts/chat2api_server_update.sh").read_text()

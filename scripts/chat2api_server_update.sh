@@ -32,6 +32,8 @@ TARGET_COMMIT=""
 ROLLBACK_COMMIT=""
 ROLLBACK_SUCCEEDED="false"
 ROLLBACK_RESULT="not_required"
+PREVIOUS_API_CONTAINER_ID=""
+PREVIOUS_RENDERER_CONTAINER_ID=""
 PREVIOUS_API_IMAGE_ID=""
 PREVIOUS_API_IMAGE_REF=""
 PREVIOUS_API_ROLLBACK_IMAGE_ID=""
@@ -458,22 +460,17 @@ build_new_image() {
 }
 
 service_container_ids() {
-  local service="${1:-$COMPOSE_SERVICE}" running=""
-  # Prefer the active container. If none is running, return a stopped container
-  # too so the snapshot path fails closed instead of mistaking a stopped
-  # production service for a fresh installation.
-  running="$(timeout --signal=TERM --kill-after=5s 15s \
-    docker ps -q \
+  local service="${1:-$COMPOSE_SERVICE}" ids=""
+  # Empty output is authoritative only after a successful query. Include
+  # stopped containers: multiple candidates cannot be backed up by one image.
+  if ! ids="$(timeout --signal=TERM --kill-after=5s 15s \
+    docker ps -aq --no-trunc \
       --filter "label=com.docker.compose.project.working_dir=${APP_DIR}" \
-      --filter "label=com.docker.compose.service=${service}" 2>/dev/null || true)"
-  if [[ -n "$running" ]]; then
-    printf '%s\n' "$running"
-    return 0
+      --filter "label=com.docker.compose.service=${service}")"; then
+    log "unable to enumerate $service containers; refusing to assume a fresh installation" >&2
+    return 1
   fi
-  timeout --signal=TERM --kill-after=5s 15s \
-    docker ps -aq \
-      --filter "label=com.docker.compose.project.working_dir=${APP_DIR}" \
-      --filter "label=com.docker.compose.service=${service}" 2>/dev/null || true
+  printf '%s\n' "$ids"
 }
 
 ensure_previous_image_available() {
@@ -508,23 +505,34 @@ ensure_previous_image_available() {
 
 snapshot_previous_images() {
   local api_id="" renderer_id=""
-  api_id="$(service_container_ids "$COMPOSE_SERVICE" | head -n 1)"
+  api_id="$(service_container_ids "$COMPOSE_SERVICE")" || return 1
+  renderer_id="$(service_container_ids video-renderer)" || return 1
+  # Never choose an arbitrary first container: a single retained image cannot
+  # recover a service with ambiguous existing generations.
+  if [[ -n "$api_id" && ! "$api_id" =~ ^[0-9a-f]{64}$ ]] ||
+     [[ -n "$renderer_id" && ! "$renderer_id" =~ ^[0-9a-f]{64}$ ]]; then
+    log "previous service container identity is ambiguous or invalid; refusing image snapshot"
+    return 1
+  fi
   if [[ -z "$api_id" ]]; then
+    if [[ -n "$renderer_id" ]]; then
+      log "renderer exists without previous API container; refusing a rollback-less deployment"
+      return 1
+    fi
     PREVIOUS_IMAGES_SNAPSHOTTED="true"
-    log "no previous API container exists (fresh installation); no rollback image is available"
+    log "no previous API or renderer container exists (fresh installation); no rollback image is available"
     return 0
   fi
-  PREVIOUS_API_IMAGE_ID="$(docker inspect --format '{{.Image}}' "$api_id")"
-  PREVIOUS_API_IMAGE_REF="$(docker inspect --format '{{.Config.Image}}' "$api_id")"
+  PREVIOUS_API_IMAGE_ID="$(docker inspect --format '{{.Image}}' "$api_id")" || return 1
+  PREVIOUS_API_IMAGE_REF="$(docker inspect --format '{{.Config.Image}}' "$api_id")" || return 1
   [[ "$PREVIOUS_API_IMAGE_ID" == sha256:* && -n "$PREVIOUS_API_IMAGE_REF" ]] || {
     log "previous API image snapshot is incomplete"
     return 1
   }
 
-  renderer_id="$(service_container_ids video-renderer | head -n 1)"
   if [[ -n "$renderer_id" ]]; then
-    PREVIOUS_RENDERER_IMAGE_ID="$(docker inspect --format '{{.Image}}' "$renderer_id")"
-    PREVIOUS_RENDERER_IMAGE_REF="$(docker inspect --format '{{.Config.Image}}' "$renderer_id")"
+    PREVIOUS_RENDERER_IMAGE_ID="$(docker inspect --format '{{.Image}}' "$renderer_id")" || return 1
+    PREVIOUS_RENDERER_IMAGE_REF="$(docker inspect --format '{{.Config.Image}}' "$renderer_id")" || return 1
     [[ "$PREVIOUS_RENDERER_IMAGE_ID" == sha256:* && -n "$PREVIOUS_RENDERER_IMAGE_REF" ]] || {
       log "previous video-renderer image snapshot is incomplete"
       return 1
@@ -534,6 +542,8 @@ snapshot_previous_images() {
   if [[ -n "$PREVIOUS_RENDERER_IMAGE_ID" ]]; then
     PREVIOUS_RENDERER_ROLLBACK_IMAGE_ID="$(ensure_previous_image_available "$PREVIOUS_RENDERER_IMAGE_ID" video-renderer "$renderer_id" chat2api-rollback-renderer:previous)" || return 1
   fi
+  PREVIOUS_API_CONTAINER_ID="$api_id"
+  PREVIOUS_RENDERER_CONTAINER_ID="$renderer_id"
   PREVIOUS_IMAGES_SNAPSHOTTED="true"
   log "captured rollback images before image build/replacement: api=$PREVIOUS_API_IMAGE_ID backup=$PREVIOUS_API_ROLLBACK_IMAGE_ID renderer=${PREVIOUS_RENDERER_IMAGE_ID:-none} renderer_backup=${PREVIOUS_RENDERER_ROLLBACK_IMAGE_ID:-none}"
 }
@@ -628,7 +638,7 @@ replace_chat2api_container() {
   local renderer_ids=""
   local renderer_id=""
   local renderer_running=""
-  local orphan_renderer_ids=""
+  local compose_services=""
   if [[ -z "$phase" ]]; then phase="deploy"; fi
   cd "$APP_DIR"
 
@@ -640,10 +650,27 @@ replace_chat2api_container() {
     if [[ "$PREVIOUS_IMAGES_SNAPSHOTTED" != "true" ]]; then
       snapshot_previous_images || return 1
     fi
+  fi
+
+  # Re-check before any stop/removal. A long pull/build may outlive the
+  # original container generation. Also never treat discovery/config errors
+  # as absence of a service, including during rollback.
+  ids="$(service_container_ids)" || return 1
+  renderer_ids="$(service_container_ids video-renderer)" || return 1
+  compose_services="$(docker compose config --services)" || return 1
+  if ! grep -Fxq "$COMPOSE_SERVICE" <<<"$compose_services"; then
+    log "Compose API service is missing; refusing container mutation"
+    return 1
+  fi
+  if [[ "$phase" == "deploy" ]]; then
+    if [[ "$ids" != "$PREVIOUS_API_CONTAINER_ID" ||
+          "$renderer_ids" != "$PREVIOUS_RENDERER_CONTAINER_ID" ]]; then
+      log "previous service containers changed after rollback snapshot; refusing deployment mutation"
+      return 1
+    fi
     DEPLOYMENT_STARTED="true"
   fi
 
-  ids="$(service_container_ids)"
   if [[ -n "$ids" ]]; then
     log "$phase: stopping existing $COMPOSE_SERVICE container(s): $(tr '\n' ' ' <<<"$ids")"
     if ! timeout --signal=TERM --kill-after=5s "$CONTAINER_STOP_COMMAND_SECONDS"s \
@@ -674,9 +701,8 @@ replace_chat2api_container() {
   fi
 
   # Reconcile the isolated renderer at the same exact source SHA as the API.
-  if docker compose config --services 2>/dev/null | grep -qx "video-renderer"; then
+  if grep -qx "video-renderer" <<<"$compose_services"; then
     log "$phase: stopping the previous isolated video-renderer before replacement"
-    renderer_ids="$(docker compose ps -aq video-renderer 2>/dev/null || true)"
     if [[ -n "$renderer_ids" ]]; then
       timeout --signal=TERM --kill-after=5s "$CONTAINER_STOP_COMMAND_SECONDS"s \
         docker stop --timeout "$CONTAINER_STOP_SECONDS" $renderer_ids >/dev/null 2>&1 || true
@@ -708,10 +734,10 @@ replace_chat2api_container() {
       return 1
     fi
   else
-    orphan_renderer_ids="$(docker ps -aq --filter "label=com.docker.compose.service=video-renderer" --filter "label=com.docker.compose.project.working_dir=$APP_DIR")"
-    if [[ -n "$orphan_renderer_ids" ]]; then
+    if [[ -n "$renderer_ids" ]]; then
       log "$phase: removing video-renderer orphan from a release without video-generation support"
-      docker rm -f $orphan_renderer_ids >/dev/null
+      timeout --signal=TERM --kill-after=5s "$CONTAINER_REMOVE_COMMAND_SECONDS"s \
+        docker rm -f $renderer_ids >/dev/null || return 1
     fi
   fi
   return 0

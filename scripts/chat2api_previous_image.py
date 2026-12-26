@@ -25,6 +25,49 @@ SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
 VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 CONTAINER_ID = re.compile(r"^[0-9a-f]{12,64}$")
 VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+RUNTIME_SHA = re.compile(r"[0-9a-f]{40}")
+# Use the same stamp-over-baked identity semantics as the application, but
+# reject aliases/non-regular files and bound reads. Never infer an effective
+# runtime commit from an OCI label (a hotfix keeps the old image labels).
+RUNTIME_PROOF_CODE = r'''
+import json, os, re, stat
+path = "/app/.gptauto-runtime-sha"
+def signature(item):
+    return (item.st_dev, item.st_ino, item.st_size, item.st_mtime_ns,
+            item.st_ctime_ns, item.st_nlink)
+try:
+    initial = os.lstat(path)
+except FileNotFoundError:
+    if os.path.lexists(path):
+        raise SystemExit("runtime stamp appeared during inspection")
+    sha = os.environ.get("CHAT2API_BUILD_COMMIT", "").strip()
+    source = "baked"
+else:
+    if (not stat.S_ISREG(initial.st_mode) or initial.st_nlink != 1
+            or not 1 <= initial.st_size <= 128):
+        raise SystemExit("runtime stamp is not a bounded single-link regular file")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        before = os.fstat(fd)
+        if (not stat.S_ISREG(before.st_mode)
+                or signature(initial) != signature(before)):
+            raise SystemExit("runtime stamp changed before read")
+        raw = os.read(fd, 129)
+        after = os.fstat(fd)
+        named = os.stat(path, follow_symlinks=False)
+        if (not stat.S_ISREG(named.st_mode)
+                or signature(before) != signature(after)
+                or signature(after) != signature(named)
+                or len(raw) != before.st_size):
+            raise SystemExit("runtime stamp changed during read")
+        sha = raw.decode("ascii").strip()
+        source = "stamp"
+    finally:
+        os.close(fd)
+if not re.fullmatch(r"[0-9a-f]{40}", sha):
+    raise SystemExit("runtime commit unavailable")
+print(json.dumps({"sha": sha, "source": source}, separators=(",", ":")))
+'''
 
 
 class ImageRecoveryError(RuntimeError):
@@ -60,6 +103,58 @@ def _inspect_image(image_ref: str, *, run: Callable[..., Any]) -> str:
     if getattr(result, "returncode", 1) != 0:
         return ""
     return str(getattr(result, "stdout", "") or "").strip()
+
+
+def _parse_runtime_proof(result: Any) -> tuple[str, str]:
+    try:
+        record = json.loads(str(result.stdout or ""))
+    except (ValueError, TypeError) as exc:
+        raise ImageRecoveryError("API runtime proof is invalid") from exc
+    if not isinstance(record, dict) or set(record) != {"sha", "source"}:
+        raise ImageRecoveryError("API runtime proof is invalid")
+    sha, source = record["sha"], record["source"]
+    if not isinstance(sha, str) or not RUNTIME_SHA.fullmatch(sha) or source not in ("stamp", "baked"):
+        raise ImageRecoveryError("API runtime proof is invalid")
+    return sha, source
+
+
+def _require_running_container(
+    container_id: str, image_id: str, *, run: Callable[..., Any]
+) -> None:
+    if not CONTAINER_ID.fullmatch(container_id):
+        raise ImageRecoveryError("running container ID is invalid")
+    inspect = _run(
+        ["docker", "inspect", "--format", "{{.Image}} {{.State.Running}}", container_id],
+        run=run,
+    )
+    fields = str(inspect.stdout or "").strip().split()
+    if len(fields) != 2 or fields[0] != image_id or fields[1].lower() != "true":
+        raise ImageRecoveryError("running container identity changed before rootfs export")
+
+
+def _running_api_proof(
+    container_id: str, image_id: str, *, run: Callable[..., Any]
+) -> tuple[str, str]:
+    _require_running_container(container_id, image_id, run=run)
+    proof = _parse_runtime_proof(_run(
+        ["docker", "exec", container_id, "python", "-I", "-c", RUNTIME_PROOF_CODE],
+        run=run,
+    ))
+    _require_running_container(container_id, image_id, run=run)
+    return proof
+
+
+def _image_api_proof(image_id: str, *, run: Callable[..., Any]) -> tuple[str, str]:
+    if not SHA256.fullmatch(image_id):
+        raise ImageRecoveryError("API proof requires an immutable image ID")
+    return _parse_runtime_proof(_run(
+        [
+            "docker", "run", "--rm", "--pull", "never", "--network", "none",
+            "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--entrypoint", "python", image_id, "-I", "-c", RUNTIME_PROOF_CODE,
+        ],
+        run=run, timeout=60,
+    ))
 
 
 def _logical_dockerfile_lines(source: str) -> list[str]:
@@ -186,16 +281,14 @@ def recover_from_container_export(
     data_dir: str | Path,
     run: Callable[..., Any] = subprocess.run,
     export_timeout: int = 180,
+    expected_runtime_proof: tuple[str, str] | None = None,
 ) -> str:
-    if not CONTAINER_ID.fullmatch(container_id):
-        raise ImageRecoveryError("running container ID is invalid")
-    inspect = _run(
-        ["docker", "inspect", "--format", "{{.Image}} {{.State.Running}}", container_id],
-        run=run,
-    )
-    fields = str(inspect.stdout or "").strip().split()
-    if len(fields) != 2 or fields[0] != image_id or fields[1].lower() != "true":
-        raise ImageRecoveryError("running container identity changed before rootfs export")
+    _require_running_container(container_id, image_id, run=run)
+    if service == "chat2api":
+        if expected_runtime_proof is None:
+            raise ImageRecoveryError("API rollback requires live runtime proof")
+        if _running_api_proof(container_id, image_id, run=run) != expected_runtime_proof:
+            raise ImageRecoveryError("live API runtime changed before rootfs export")
 
     data_path = Path(data_dir)
     data_path.mkdir(parents=True, exist_ok=True)
@@ -211,6 +304,13 @@ def recover_from_container_export(
             run=run,
             timeout=export_timeout,
         )
+        # The live container may have been hotfixed again during the export.
+        # Never pin a rootfs from an unverified generation.
+        if service == "chat2api" and _running_api_proof(
+            container_id, image_id, run=run
+        ) != expected_runtime_proof:
+            raise ImageRecoveryError("live API runtime changed during rootfs export")
+        _require_running_container(container_id, image_id, run=run)
         command = ["docker", "import"]
         for change in docker_import_changes(config):
             command.extend(["--change", change])
@@ -221,15 +321,22 @@ def recover_from_container_export(
         if not SHA256.fullmatch(backup_id):
             raise ImageRecoveryError("reconstructed rollback image ID is invalid")
         if service == "chat2api":
+            # Import config recreates the Dockerfile's baked commit. If the live
+            # runtime was stamped, require the recovered rootfs's stamp itself,
+            # not the newly supplied environment value, to prove the same SHA.
+            if _image_api_proof(backup_id, run=run) != expected_runtime_proof:
+                raise ImageRecoveryError("reconstructed API runtime proof mismatch")
             _run(
                 [
-                    "docker", "run", "--rm", "--network", "none",
-                    "--entrypoint", "sh", temporary_ref,
+                    "docker", "run", "--rm", "--pull", "never", "--network", "none",
+                    "--entrypoint", "sh", backup_id,
                     "-c", "command -v uvicorn >/dev/null && python -c 'import app.entry'",
                 ],
                 run=run,
                 timeout=60,
             )
+            if _running_api_proof(container_id, image_id, run=run) != expected_runtime_proof:
+                raise ImageRecoveryError("live API runtime changed before rollback tag")
         else:
             _run(
                 [
@@ -240,7 +347,7 @@ def recover_from_container_export(
                 run=run,
                 timeout=60,
             )
-        _run(["docker", "tag", temporary_ref, backup_ref], run=run)
+        _run(["docker", "tag", backup_id, backup_ref], run=run)
         if _inspect_image(backup_ref, run=run) != backup_id:
             raise ImageRecoveryError("final rollback tag does not preserve the reconstructed image ID")
         return backup_id
@@ -297,14 +404,31 @@ def ensure_image_available(
     if not re.fullmatch(r"[0-9a-f]{40}", from_commit):
         raise ImageRecoveryError("previous source commit is invalid")
 
+    live_proof = None
+    if service == "chat2api":
+        live_proof = _running_api_proof(container_id, image_id, run=run)
+        if live_proof[0] != from_commit:
+            raise ImageRecoveryError("live API runtime does not match intended rollback commit")
+
     local_id = _inspect_image(image_id, run=run)
     if local_id:
         if local_id != image_id:
             raise ImageRecoveryError("local image ID does not match running container")
-        _run(["docker", "tag", image_id, backup_ref], run=run)
-        if _inspect_image(backup_ref, run=run) != image_id:
-            raise ImageRecoveryError("local rollback tag does not preserve the previous image ID")
-        return {"backup_image_id": image_id, "source": "local"}
+        reusable = True
+        if service == "chat2api":
+            try:
+                reusable = _image_api_proof(image_id, run=run) == live_proof
+            except ImageRecoveryError:
+                reusable = False
+        if reusable:
+            if service == "chat2api" and _running_api_proof(
+                container_id, image_id, run=run
+            ) != live_proof:
+                raise ImageRecoveryError("live API runtime changed before local rollback tag")
+            _run(["docker", "tag", image_id, backup_ref], run=run)
+            if _inspect_image(backup_ref, run=run) != image_id:
+                raise ImageRecoveryError("local rollback tag does not preserve the previous image ID")
+            return {"backup_image_id": image_id, "source": "local"}
 
     dockerfile = DOCKERFILES[service]
     source = _run(
@@ -326,6 +450,7 @@ def ensure_image_available(
         data_dir=data_dir,
         run=run,
         export_timeout=export_timeout,
+        expected_runtime_proof=live_proof,
     )
     return {"backup_image_id": backup_id, "source": "container-export"}
 

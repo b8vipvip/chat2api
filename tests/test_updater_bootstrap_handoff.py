@@ -66,7 +66,8 @@ def test_verified_image_handoff(tmp_path, manual, scenario, expected):
     )
     (work / "app" / "runtime_contract.py").write_text('SERVER_RUNTIME_VERSION = "1.0.1"\n')
     compose = work / "docker-compose.yml"
-    compose.write_text("services: {}\n")
+    compose_source = "services:\n  chat2api:\n    image: chat2api:old\n"
+    compose.write_text(compose_source)
 
     def git(*args):
         return subprocess.check_output(["git", *args], cwd=work, text=True).strip()
@@ -84,7 +85,7 @@ def test_verified_image_handoff(tmp_path, manual, scenario, expected):
     target = git("rev-parse", "HEAD")
     git("update-ref", "refs/remotes/origin/main", target)
     git("reset", "--hard", old)
-    compose.write_text("services: {}\n# local override\n")
+    compose.write_text(compose_source + "# local override\n")
     (work / ".env").write_text("CHAT2API_PORT=8765\n")
     (data / "preserved").write_text("keep")
     trace = tmp_path / "events"
@@ -121,11 +122,11 @@ case "$*" in
        if [[ "$SCENARIO" != wrong-sha ]]; then cp "$LIVE.build" "$LIVE"; fi
      fi ;;
   "compose "*"ps -q chat2api") echo testcid ;;
-  *"service=video-renderer"*) ;;
-  *"service=chat2api"*) echo 0123456789ab ;;
-  "inspect --format {{.Image}} 0123456789ab") echo sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
-  "inspect --format {{.Image}} {{.State.Running}} 0123456789ab") echo "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa true" ;;
-  "inspect --format {{.Config.Image}} 0123456789ab") echo chat2api:old ;;
+  "ps -aq --no-trunc "*"service=video-renderer"*) ;;
+  "ps -aq --no-trunc "*"service=chat2api"*) echo 0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc ;;
+  "inspect --format {{.Image}} 0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc") echo sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+  "inspect --format {{.Image}} {{.State.Running}} 0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc") echo "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa true" ;;
+  "inspect --format {{.Config.Image}} 0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc") echo chat2api:old ;;
   "image inspect --format {{.Id}} sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") echo sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
   "image inspect sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"|"image inspect chat2api-rollback-api:previous"|"tag sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa chat2api-rollback-api:previous") ;;
   "image inspect --format {{.Id}} chat2api-rollback-api:previous"|"image inspect --format {{.Id}} chat2api:old") echo sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
@@ -136,7 +137,10 @@ case "$*" in
   "tag sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa chat2api:old")
      echo restore-image >> "$TRACE"
      touch "$LIVE.rollback" ;;
+  "exec 0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc python -I -c "*) printf '{"sha":"%s","source":"baked"}\\n' "$(cat "$LIVE")" ;;
+  "run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -I -c "*) printf '{"sha":"%s","source":"baked"}\\n' "$OLD" ;;
   "exec testcid python -c "*) cat "$LIVE" ;;
+  "compose config --services") echo chat2api ;;
   "compose version"|"compose config "*|"ps "*|"compose "*"ps"|"compose "*"logs "*) ;;
   *) echo "unexpected docker command: $*" >&2; exit 90 ;;
 esac
@@ -165,7 +169,7 @@ printf 200
     assert events.count("fetch") == 3
     assert not request.exists()
     assert (work / ".env").read_text() == "CHAT2API_PORT=8765\n"
-    assert compose.read_text() == "services: {}\n# local override\n"
+    assert compose.read_text() == compose_source + "# local override\n"
     assert (data / "preserved").read_text() == "keep"
     if not manual:
         assert status["request_id"] == "upd_" + "a"*18
