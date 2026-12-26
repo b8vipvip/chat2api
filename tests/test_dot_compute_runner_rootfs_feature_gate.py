@@ -111,7 +111,8 @@ def test_desktop_start_uses_verified_immutable_restored_image_and_final_argv(mon
     monkeypatch.setattr(runner.rootfs_lifecycle, "_inspect_image", inspect)
     commands = []
     process = object()
-    monkeypatch.setattr(runner, "start_session_process", lambda command, name: commands.append(command) or process)
+    monkeypatch.setattr(runner, "start_session_process", lambda command, name, **kwargs: commands.append(command) or process)
+    monkeypatch.setattr(runner.rootfs_runtime, "require_container_runtime", lambda *_: "d" * 64)
     monkeypatch.setattr(runner, "desktop_exchange", lambda *_: {"ok": True, "data": [{}], "frame": ""})
     result = runner.desktop_command(OWNER, TASK, "start", {}, manual=True)
     assert inspected == [IMAGE_ID]  # no mutable tag is inspected or run at launch

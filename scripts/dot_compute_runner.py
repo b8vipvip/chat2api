@@ -155,7 +155,7 @@ def ensure_removed(name):
         raise RuntimeError("Sandbox cleanup could not be verified") from exc
 
 
-def start_session_process(command,name):
+def start_session_process(command,name,*,remove_on_setup_failure=True):
     """Start a long-lived sandbox and publish no session until its IPC pipes are ready."""
     process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL,close_fds=True)
@@ -176,7 +176,8 @@ def start_session_process(command,name):
                 finally:
                     # Killing the docker CLI alone does not guarantee removal
                     # of the named container if pipe setup failed.
-                    ensure_removed(name)
+                    if remove_on_setup_failure:
+                        ensure_removed(name)
         raise
     return process
 
@@ -1108,12 +1109,111 @@ def desktop_rootfs_transaction(directory,owner,task):
         os.close(directory_fd)
 
 
+def desktop_rootfs_pending_path(directory,owner,task):
+    rootfs_checkpoint.image_tag(owner,task)
+    return Path(directory)/("rootfs-starting-"+owner+"-"+task+".json")
+
+
+def desktop_rootfs_pending_start(directory,owner,task):
+    if directory is None:
+        return None
+    path=desktop_rootfs_pending_path(directory,owner,task)
+    temp=path.parent/("."+path.name+".tmp")
+    if os.path.lexists(temp):
+        raise Rejected("Unresolved desktop startup receipt temporary file")
+    try:
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise Rejected("Unsafe desktop startup receipt") from exc
+    try:
+        info=os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+                or info.st_mode&0o077 or info.st_nlink!=1 or info.st_size>2048):
+            raise Rejected("Unsafe desktop startup receipt")
+        raw=os.read(fd,2049)
+    finally:
+        os.close(fd)
+    try:
+        value=json.loads(raw)
+    except (ValueError,UnicodeError) as exc:
+        raise Rejected("Invalid desktop startup receipt") from exc
+    if (not isinstance(value,dict) or set(value)!={"owner","task","name","base_image"}
+            or value["owner"]!=owner or value["task"]!=task
+            or not isinstance(value["name"],str) or not re.fullmatch(r"dot-[0-9a-f]{32}",value["name"])
+            or not isinstance(value["base_image"],str) or not IMAGE.fullmatch(value["base_image"])):
+        raise Rejected("Invalid desktop startup receipt")
+    return value
+
+
+def sync_desktop_rootfs_directory(directory):
+    fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write_desktop_rootfs_pending_start(directory,owner,task,name,base_image):
+    if desktop_rootfs_pending_start(directory,owner,task) is not None:
+        raise Rejected("Previous desktop creation outcome is unresolved")
+    if not re.fullmatch(r"dot-[0-9a-f]{32}",name) or not IMAGE.fullmatch(base_image):
+        raise Rejected("Invalid desktop startup identity")
+    path=desktop_rootfs_pending_path(directory,owner,task)
+    value={"owner":owner,"task":task,"name":name,"base_image":base_image}
+    temp=path.parent/("."+path.name+".tmp")
+    created=False
+    try:
+        fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+        created=True
+        try:
+            info=os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+                    or info.st_mode&0o077 or info.st_nlink!=1):
+                raise Rejected("Unsafe desktop startup receipt")
+            with os.fdopen(fd,"wb",closefd=False) as stream:
+                stream.write(json.dumps(value,separators=(",",":")).encode("ascii"))
+                stream.flush()
+                os.fsync(stream.fileno())
+        finally:
+            os.close(fd)
+        os.replace(temp,path)
+        sync_desktop_rootfs_directory(directory)
+        return value
+    finally:
+        if created:
+            temp.unlink(missing_ok=True)
+
+
+def clear_desktop_rootfs_pending_start(directory,owner,task,expected):
+    if desktop_rootfs_pending_start(directory,owner,task)!=expected:
+        raise Rejected("Desktop startup receipt changed")
+    desktop_rootfs_pending_path(directory,owner,task).unlink()
+    sync_desktop_rootfs_directory(directory)
+
+
+def clear_removed_desktop_startup_receipt(directory,owner,task,removed):
+    pending=desktop_rootfs_pending_start(directory,owner,task)
+    if pending is None:
+        return
+    if not any(row["name"]==pending["name"] and row["base_image"]==pending["base_image"]
+               for row in removed):
+        # A vanished Docker CLI is not a receipt for a completed create.
+        # Across restart, preserve this durable ambiguity instead of
+        # acknowledging deletion while an outstanding create may materialize.
+        raise Rejected("Desktop creation outcome unresolved; deletion cannot be confirmed")
+    clear_desktop_rootfs_pending_start(directory,owner,task,pending)
+
+
 def save_verified_desktop_rootfs(name,directory,key,owner,task,base_image):
     # Never attempt to commit an older default-overlay container: its
     # application changes are not represented by Docker's writable layer.
     with desktop_rootfs_transaction(directory,owner,task):
         if desktop_task_retired(owner,task):
             raise SessionMissing("Desktop task was deleted")
+        if desktop_rootfs_pending_start(directory,owner,task) is not None:
+            raise Rejected("Previous desktop creation outcome is unresolved")
         require_desktop_rootfs_runtime()
         container_id=rootfs_runtime.require_container_runtime(name,owner,task,base_image)
         return rootfs_lifecycle.save_container_rootfs(
@@ -1145,22 +1245,31 @@ def desktop_rootfs_delete_state(owner,task,*,retired=False):
     directory=desktop_state_directory(allow_missing=True)
     with desktop_rootfs_transaction(directory,owner,task):
         # A failed archive removal must report failure, but an explicitly
-        # retired task still needs its exact Docker image cleanup attempted.
-        snapshot_error=None
+        # retired task still needs its exact container and image cleanup.
+        errors=[]
+        removed=[]
         try:
             desktop_rootfs_clear_snapshot(owner,task)
         except Exception as exc:
             if not retired:
                 raise
-            snapshot_error=exc
+            errors.append(exc)
+        if retired:
+            try:
+                removed=rootfs_lifecycle.remove_owned_task_containers(owner,task)
+                if ((directory is None and desktop_rootfs_enabled()) or
+                        (directory is not None and not desktop_task_retired(owner,task))):
+                    raise Rejected("Desktop retirement fence is unavailable")
+                clear_removed_desktop_startup_receipt(directory,owner,task,removed)
+            except Exception as exc:
+                errors.append(exc)
         try:
             desktop_rootfs_remove_image(owner,task)
         except Exception as exc:
-            if snapshot_error is not None:
-                raise snapshot_error from exc
-            raise
-        if snapshot_error is not None:
-            raise snapshot_error
+            errors.append(exc)
+        if errors:
+            raise errors[0]
+        return removed
 
 
 def desktop_rootfs_snapshot(owner,session):
@@ -1190,10 +1299,7 @@ def recover_orphaned_desktop_container(owner,task,base_image):
     if info["base_image"]!=base_image:
         raise Rejected("Orphaned desktop container uses a different base image")
     if desktop_task_retired(owner,task):
-        with desktop_rootfs_transaction(desktop_state_directory(allow_missing=True),owner,task):
-            desktop_rootfs_clear_snapshot(owner,task)
-            ensure_removed(name)
-            desktop_rootfs_remove_image(owner,task)
+        desktop_rootfs_delete_state(owner,task,retired=True)
         raise SessionMissing("Desktop task was deleted")
     directory,key=desktop_rootfs_config()
     try:
@@ -1210,12 +1316,19 @@ def desktop_rootfs_restore_image(owner,task,base_image):
     if not DESKTOP_ROOTFS_IMAGE_READY:
         raise Rejected("DOT_DESKTOP_ROOTFS_ENABLED requires a rootfs-ready desktop image")
     require_desktop_rootfs_runtime()
-    recover_orphaned_desktop_container(owner,task,base_image)
     directory,key=desktop_rootfs_config()
+    with desktop_rootfs_transaction(directory,owner,task):
+        if desktop_task_retired(owner,task):
+            raise SessionMissing("Desktop task was deleted")
+        if desktop_rootfs_pending_start(directory,owner,task) is not None:
+            raise Rejected("Previous desktop creation outcome is unresolved")
+    recover_orphaned_desktop_container(owner,task,base_image)
     try:
         with desktop_rootfs_transaction(directory,owner,task):
             if desktop_task_retired(owner,task):
                 raise SessionMissing("Desktop task was deleted")
+            if desktop_rootfs_pending_start(directory,owner,task) is not None:
+                raise Rejected("Previous desktop creation outcome is unresolved")
             return rootfs_lifecycle.restore_image(directory,key,owner,task,base_image)
     except SessionMissing:
         raise
@@ -2044,6 +2157,23 @@ def desktop_autosave_tick():
         return
 
 
+def cleanup_unconfirmed_desktop_start(directory,owner,task,pending,session):
+    """Attempt only the exact pending startup; keep ambiguity if no ID exists."""
+    try:
+        if session is not None and DESKTOP_SESSIONS.get(owner) is session:
+            # No autosave or rootfs commit on unconfirmed startup; avoid
+            # name-based removal before the immutable ID is authenticated.
+            close_session(owner,sessions=DESKTOP_SESSIONS,preserve_container=True)
+    finally:
+        removed=[]
+        for identity in rootfs_lifecycle.list_owned_task_container_ids(owner,task):
+            info=rootfs_lifecycle.inspect_owned_task_container_id(identity,owner,task)
+            if info["name"]==pending["name"] and info["base_image"]==pending["base_image"]:
+                removed.append(rootfs_lifecycle.remove_owned_task_container_id(
+                    identity,owner,task,expected_name=pending["name"],expected_base=pending["base_image"]))
+        clear_removed_desktop_startup_receipt(directory,owner,task,removed)
+
+
 def desktop_command(owner,task,tool,args,client=None,*,manual=False):
     if not isinstance(owner,str) or not isinstance(task,str) or not re.fullmatch(r"[0-9a-f]{64}",owner) or not re.fullmatch(r"[0-9a-f-]{36}",task):
         raise Rejected("Invalid desktop identity")
@@ -2117,14 +2247,19 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
                 desktop_checkpoint(owner,task,clear=True,retire=(tool=="delete_task_state"),allow_missing=True)
         finally:
             try:
+                # Close the exact local IPC first, then remove any matching
+                # orphan IDs before deleting the image those containers use.
+                if tool=="delete_task_state" and DESKTOP_SESSIONS.get(owner) is session:
+                    if (session is not None and session.get("rootfs")
+                            and os.environ.get("DOT_DESKTOP_PERSISTENCE_ENABLED")=="1"):
+                        # Rootfs container cleanup below uses immutable task IDs,
+                        # never the local session name as a deletion target.
+                        close_session(owner,sessions=DESKTOP_SESSIONS,preserve_container=True)
+                    else:
+                        close_session(owner,sessions=DESKTOP_SESSIONS)
+            finally:
                 if os.environ.get("DOT_DESKTOP_PERSISTENCE_ENABLED")=="1":
                     desktop_rootfs_delete_state(owner,task,retired=(tool=="delete_task_state"))
-            finally:
-                # A failed host-image cleanup must not leave a retired task's
-                # desktop process running. The durable tombstone remains so the
-                # caller/runtime can retry storage cleanup.
-                if tool=="delete_task_state":
-                    close_session(owner,sessions=DESKTOP_SESSIONS)
         label="Desktop task state deleted" if tool=="delete_task_state" else "Workspace checkpoint cleared"
         return {"ok":True,"data":[{"text":label,"mode":"isolated_offline_desktop"}],"frame":""}
     if tool in {"enable_autosave","disable_autosave","renew_autosave"}:
@@ -2192,95 +2327,131 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
     if tool=="close":
         close_session(owner,sessions=DESKTOP_SESSIONS,save_rootfs=True)
         return {"ok":True,"data":[{"text":"Desktop closed","mode":"isolated_offline_desktop"}],"frame":""}
-    if session is None:
+    creating=session is None
+    if creating:
         if tool not in {"start","restore_workspace"}:
             raise SessionMissing("Desktop session missing; start first")
         if len(SESSIONS)+len(DESKTOP_SESSIONS)>=MAX_SESSIONS:
             raise Rejected("Desktop capacity reached")
-        name="dot-"+uuid.uuid4().hex
-        rootfs=desktop_rootfs_enabled()
-        if rootfs:
-            require_desktop_rootfs_runtime()
-        cmd=desktop_sandbox_command(name,image_digest,owner,task,image_digest,rootfs_image)
-        proc=start_session_process(cmd,name)
-        session={"task":task,"name":name,"process":proc,"created":time.monotonic(),"last":time.monotonic(),
-                 "image":image_digest,"rootfs":rootfs,"io_lock":threading.Lock(),"autosave_thread":None,"autosave_cancel":None}
-        DESKTOP_SESSIONS[owner]=session
+    rootfs_creation=creating and desktop_rootfs_enabled()
+    directory=desktop_rootfs_config()[0] if rootfs_creation else None
+    creation_guard=(desktop_rootfs_transaction(directory,owner,task)
+                    if rootfs_creation else contextlib.nullcontext())
+    pending=None
     try:
-        # A foreground operation preempts autosave. The shared lock keeps the
-        # child IPC stream and encrypted checkpoint transaction single-writer.
-        cancel_desktop_autosave(session)
-        with desktop_session_lock(session):
-            if DESKTOP_SESSIONS.get(owner) is not session:
-                raise SessionMissing("Desktop session ended during IPC recovery; start first")
-            if retire_session_if_needed(owner,session,lock_held=True):
-                raise SessionMissing("Desktop task was deleted")
-            if rootfs_image and restored is not None:
-                command_action="restore_environment"
-            elif rootfs_image:
-                command_action="start" if tool=="restore_workspace" else tool
-            else:
-                command_action=("restore_workspace" if restored is not None else
-                                "save_workspace" if tool=="save_close" else tool)
-            command = {"action":command_action,**args}
-            if input_action:
-                if not manual:
-                    # The child compares a fresh screenshot immediately before input.
-                    command["expected_frame"] = command.pop("frame_sha256")
-                else:
-                    command["expected_frame"] = expected_frame
-            if restored is not None:
-                if rootfs_image:
-                    command["environment"]=restored["environment"]
-                else:
-                    command["files"] = restored["files"]
-                    if restored["environment"]!={"apps":[],"config":[]}:
-                        command["environment"]=restored["environment"]
-            result=desktop_exchange(session["process"],command,client)
-            if retire_session_if_needed(owner,session,lock_held=True):
-                raise SessionMissing("Desktop task was deleted")
-            if rootfs_image:
-                result["data"][0]["rootfs_restored"]=True
-                result["data"][0]["text"]="Desktop started and the authenticated full rootfs snapshot was restored"
-            if restored is not None:
-                result["data"][0]["workspace_restored"]=True
-                if restored.get("_recovered_from_backup"):
-                    result["data"][0]["checkpoint_recovered_from_backup"]=True
-                    if not rootfs_image:
-                        result["data"][0]["text"]="Desktop started and recovered the previous committed workspace checkpoint"
-                elif not rootfs_image:
-                    result["data"][0]["text"]="Desktop started and the last committed workspace checkpoint was restored"
-            files = result.pop("workspace",None)
-            environment=result.pop("environment",None)
-            if tool in {"save_workspace","save_close"}:
-                try:
-                    saved=desktop_checkpoint(owner,task,files=workspace_files(files),environment=environment,
-                                             image_digest=session.get("image",""))
-                    if desktop_rootfs_enabled():
-                        desktop_rootfs_snapshot(owner,session)
-                except (Rejected,ValueError,OSError) as exc:
-                    # Saving is read-only in the child. Preserve the open desktop
-                    # and existing committed checkpoint on admission/storage failure.
-                    raise WorkspaceRejected("Workspace checkpoint rejected") from exc
-                result["data"][0]={"text":"Desktop checkpoint saved","file_count":len(saved),
-                                   "app_count":len(environment["apps"]) if environment is not None else 0,
-                                   "mode":"isolated_offline_desktop"}
-                if tool=="save_close":
-                    # Only destroy the live session after encrypted atomic commit.
-                    close_session(owner,sessions=DESKTOP_SESSIONS,lock_held=True)
-                    return {"ok":True,"data":[{**result["data"][0],"text":"Desktop checkpoint saved and desktop closed","closed":True}],"frame":""}
-            elif files is not None or environment is not None:
-                raise Rejected("Unexpected workspace payload")
-            session["last"]=time.monotonic()
-            if tool=="observe":
-                result["data"][0]["autosave_enabled"]=bool(session.get("autosave"))
-                result["data"][0]["autosave_status"]=session.get("autosave_status","disabled")
-            return result
+        with creation_guard:
+            try:
+                if creating:
+                    name="dot-"+uuid.uuid4().hex
+                    if rootfs_creation:
+                        if desktop_task_retired(owner,task):
+                            raise SessionMissing("Desktop task was deleted")
+                        require_desktop_rootfs_runtime()
+                    cmd=desktop_sandbox_command(name,image_digest,owner,task,image_digest,rootfs_image)
+                    if rootfs_creation:
+                        pending=write_desktop_rootfs_pending_start(
+                            directory,owner,task,name,image_digest)
+                    proc=(start_session_process(cmd,name,remove_on_setup_failure=False)
+                          if rootfs_creation else start_session_process(cmd,name))
+                    session={"task":task,"name":name,"process":proc,"created":time.monotonic(),"last":time.monotonic(),
+                             "image":image_digest,"rootfs":rootfs_creation,"io_lock":threading.Lock(),
+                             "autosave_thread":None,"autosave_cancel":None}
+                    DESKTOP_SESSIONS[owner]=session
+                # A foreground operation preempts autosave. The shared lock keeps the
+                # child IPC stream and encrypted checkpoint transaction single-writer.
+                cancel_desktop_autosave(session)
+                with desktop_session_lock(session):
+                    if DESKTOP_SESSIONS.get(owner) is not session:
+                        raise SessionMissing("Desktop session ended during IPC recovery; start first")
+                    if pending is not None:
+                        # Do not close by name before positive creation proof.
+                        if desktop_task_retired(owner,task):
+                            raise SessionMissing("Desktop task was deleted")
+                    elif retire_session_if_needed(owner,session,lock_held=True):
+                        raise SessionMissing("Desktop task was deleted")
+                    if rootfs_image and restored is not None:
+                        command_action="restore_environment"
+                    elif rootfs_image:
+                        command_action="start" if tool=="restore_workspace" else tool
+                    else:
+                        command_action=("restore_workspace" if restored is not None else
+                                        "save_workspace" if tool=="save_close" else tool)
+                    command = {"action":command_action,**args}
+                    if input_action:
+                        if not manual:
+                            # The child compares a fresh screenshot immediately before input.
+                            command["expected_frame"] = command.pop("frame_sha256")
+                        else:
+                            command["expected_frame"] = expected_frame
+                    if restored is not None:
+                        if rootfs_image:
+                            command["environment"]=restored["environment"]
+                        else:
+                            command["files"] = restored["files"]
+                            if restored["environment"]!={"apps":[],"config":[]}:
+                                command["environment"]=restored["environment"]
+                    result=desktop_exchange(session["process"],command,client)
+                    if pending is not None:
+                        # A validated first IPC plus positive live immutable container
+                        # identity resolves the pending create under the same stripe.
+                        rootfs_runtime.require_container_runtime(session["name"],owner,task,image_digest)
+                        clear_desktop_rootfs_pending_start(directory,owner,task,pending)
+                        pending=None
+                    if retire_session_if_needed(owner,session,lock_held=True):
+                        raise SessionMissing("Desktop task was deleted")
+                    if rootfs_image:
+                        result["data"][0]["rootfs_restored"]=True
+                        result["data"][0]["text"]="Desktop started and the authenticated full rootfs snapshot was restored"
+                    if restored is not None:
+                        result["data"][0]["workspace_restored"]=True
+                        if restored.get("_recovered_from_backup"):
+                            result["data"][0]["checkpoint_recovered_from_backup"]=True
+                            if not rootfs_image:
+                                result["data"][0]["text"]="Desktop started and recovered the previous committed workspace checkpoint"
+                        elif not rootfs_image:
+                            result["data"][0]["text"]="Desktop started and the last committed workspace checkpoint was restored"
+                    files = result.pop("workspace",None)
+                    environment=result.pop("environment",None)
+                    if tool in {"save_workspace","save_close"}:
+                        try:
+                            saved=desktop_checkpoint(owner,task,files=workspace_files(files),environment=environment,
+                                                     image_digest=session.get("image",""))
+                            if desktop_rootfs_enabled():
+                                desktop_rootfs_snapshot(owner,session)
+                        except (Rejected,ValueError,OSError) as exc:
+                            # Saving is read-only in the child. Preserve the open desktop
+                            # and existing committed checkpoint on admission/storage failure.
+                            raise WorkspaceRejected("Workspace checkpoint rejected") from exc
+                        result["data"][0]={"text":"Desktop checkpoint saved","file_count":len(saved),
+                                           "app_count":len(environment["apps"]) if environment is not None else 0,
+                                           "mode":"isolated_offline_desktop"}
+                        if tool=="save_close":
+                            # Only destroy the live session after encrypted atomic commit.
+                            close_session(owner,sessions=DESKTOP_SESSIONS,lock_held=True)
+                            return {"ok":True,"data":[{**result["data"][0],"text":"Desktop checkpoint saved and desktop closed","closed":True}],"frame":""}
+                    elif files is not None or environment is not None:
+                        raise Rejected("Unexpected workspace payload")
+                    session["last"]=time.monotonic()
+                    if tool=="observe":
+                        result["data"][0]["autosave_enabled"]=bool(session.get("autosave"))
+                        result["data"][0]["autosave_status"]=session.get("autosave_status","disabled")
+                    return result
+            except BaseException:
+                if pending is not None:
+                    # Resolve known creation failures before releasing the
+                    # lifecycle stripe. Unknown outcomes retain the receipt
+                    # and cannot be falsely acknowledged by deletion.
+                    try:
+                        cleanup_unconfirmed_desktop_start(directory,owner,task,pending,session)
+                    except Exception as exc:
+                        raise Rejected("Desktop startup failed; exact cleanup is unconfirmed") from exc
+                raise
     except WorkspaceRejected:
-        session["last"]=time.monotonic()
+        if session is not None:
+            session["last"]=time.monotonic()
         raise
     except BaseException:
-        if DESKTOP_SESSIONS.get(owner) is session:
+        if session is not None and DESKTOP_SESSIONS.get(owner) is session:
             close_session(owner,sessions=DESKTOP_SESSIONS,save_rootfs=True,
                           preserve_on_save_failure=True)
         raise
@@ -2386,17 +2557,18 @@ def cleanup_orphaned_containers():
     stale=subprocess.check_output(["docker","ps","-a","--filter",
         "label=chat2api.dot.ephemeral=1","--format","{{.Names}}"],timeout=15).decode().splitlines()
     removed=0
+    retired_removed=set()
     for name in stale:
+        if name in retired_removed:
+            continue
         if not re.fullmatch(r"dot-[0-9a-f]{32}",name):
             raise RuntimeError("Unexpected labeled container")
         info=rootfs_lifecycle.inspect_desktop_container(name)
         if info is not None and os.environ.get("DOT_DESKTOP_PERSISTENCE_ENABLED")=="1":
             if desktop_task_retired(info["owner"],info["task"]):
-                with desktop_rootfs_transaction(desktop_state_directory(allow_missing=True),info["owner"],info["task"]):
-                    desktop_rootfs_clear_snapshot(info["owner"],info["task"])
-                    ensure_removed(name)
-                    desktop_rootfs_remove_image(info["owner"],info["task"])
-                removed+=1
+                rows=desktop_rootfs_delete_state(info["owner"],info["task"],retired=True)
+                retired_removed.update(row["name"] for row in rows)
+                removed+=len(rows)
                 continue
             # Workspace persistence and full-rootfs persistence are separate
             # opt-in features. Do not create encrypted system snapshots when

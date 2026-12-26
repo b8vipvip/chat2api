@@ -249,6 +249,78 @@ def list_desktop_containers() -> list[str]:
     return names
 
 
+def list_owned_task_container_ids(owner: str, task: str) -> list[str]:
+    """Only exact Dot task labels; immutable full IDs, never a name glob."""
+    checkpoint.image_tag(owner, task)  # exact owner/task validation
+    output = _run_text([
+        "docker", "ps", "-a", "--no-trunc",
+        "--filter", "label=" + DESKTOP_LABEL + "=1",
+        "--filter", "label=chat2api.dot.ephemeral=1",
+        "--filter", "label=" + OWNER_LABEL + "=" + owner,
+        "--filter", "label=" + TASK_LABEL + "=" + task,
+        "--format", "{{.ID}}",
+    ], timeout=30)
+    identities = [line.strip() for line in output.splitlines() if line.strip()]
+    if (any(not CONTAINER_ID_RE.fullmatch(value) for value in identities)
+            or len(identities) != len(set(identities))):
+        raise RootfsLifecycleError("Unexpected exact-task container IDs")
+    return identities
+
+
+def inspect_owned_task_container_id(identity: str, owner: str, task: str):
+    checkpoint.image_tag(owner, task)
+    if not isinstance(identity, str) or not CONTAINER_ID_RE.fullmatch(identity):
+        raise RootfsLifecycleError("Invalid exact task container ID")
+    rows = _docker_json(["docker", "inspect", "--type", "container", identity])
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        raise RootfsLifecycleError("Task container identity is ambiguous")
+    row = rows[0]
+    name = row.get("Name")
+    config = row.get("Config")
+    labels = config.get("Labels") if isinstance(config, dict) else None
+    host = row.get("HostConfig")
+    runtime = host.get("Runtime") if isinstance(host, dict) else None
+    base = labels.get(BASE_LABEL) if isinstance(labels, dict) else None
+    if (row.get("Id") != identity or not isinstance(name, str)
+            or not name.startswith("/") or not CONTAINER_RE.fullmatch(name[1:])
+            or not isinstance(labels, dict) or labels.get(DESKTOP_LABEL) != "1"
+            or labels.get("chat2api.dot.ephemeral") != "1"
+            or labels.get(OWNER_LABEL) != owner or labels.get(TASK_LABEL) != task
+            or runtime not in {"runsc", ROOTFS_RUNTIME}):
+        raise RootfsLifecycleError("Refusing removal of unverifiable task container")
+    _identity(owner, task, base)
+    return {"name": name[1:], "container_id": identity, "runtime": runtime,
+            "owner": owner, "task": task, "base_image": base}
+
+
+def remove_owned_task_container_id(identity: str, owner: str, task: str,
+                                   *, expected_name=None, expected_base=None):
+    # Reinspect immediately before deletion, never re-resolve a mutable name.
+    info = inspect_owned_task_container_id(identity, owner, task)
+    if ((expected_name is not None and info["name"] != expected_name)
+            or (expected_base is not None and info["base_image"] != expected_base)):
+        raise RootfsLifecycleError("Exact startup container identity changed")
+    subprocess.run(["docker", "rm", "-f", identity], stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, timeout=30, check=False)
+    remaining = _run_text([
+        "docker", "ps", "-a", "--no-trunc", "--filter", "id=" + identity,
+        "--format", "{{.ID}}",
+    ], timeout=30).strip()
+    if remaining:
+        raise RootfsLifecycleError("Exact task container removal could not be verified")
+    return info
+
+
+def remove_owned_task_containers(owner: str, task: str):
+    """Remove only authenticated exact task containers, and verify final absence."""
+    removed = []
+    for identity in list_owned_task_container_ids(owner, task):
+        removed.append(remove_owned_task_container_id(identity, owner, task))
+    if list_owned_task_container_ids(owner, task):
+        raise RootfsLifecycleError("Task desktop containers remain")
+    return removed
+
+
 def save_container_rootfs(
     container_name: str,
     directory: str | os.PathLike,
