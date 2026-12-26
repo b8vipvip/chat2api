@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 from app.entry import app
 import app.server_update_patch as update
+from app.runtime_contract import SERVER_RUNTIME_VERSION
 from fastapi.testclient import TestClient
 
 assert app.state.server_update_patch_installed is True
@@ -102,7 +103,10 @@ with TestClient(app) as client:
         assert_no_receipt(overview_response)
         status = status_response.json()
         overview = overview_response.json()
-        assert status == overview["status"]
+        # Composed middleware adds the server version to the standalone
+        # response, but not to the nested overview status. Keep that contract.
+        assert status["version"] == SERVER_RUNTIME_VERSION
+        assert {key: value for key, value in status.items() if key != "version"} == overview["status"]
         assert status["status"] == state
         assert status["prepared_image_source"] == wanted_prepared
         assert status["deployed_image_source"] == wanted_deployed
