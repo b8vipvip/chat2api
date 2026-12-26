@@ -351,6 +351,7 @@ def install_user_console_v104_patch(app: FastAPI) -> FastAPI:
         reconcile_running: bool = False,
         protected_request_ids: set[str] | None = None,
         expected_recovering: tuple[str, int | float] | None = None,
+        expected_restart_row: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         # Preserve TelemetryStore's complete keyword-only write contract.
         # Request admission uses create_only to prevent a replay from replacing
@@ -364,6 +365,7 @@ def install_user_console_v104_patch(app: FastAPI) -> FastAPI:
             reconcile_running=reconcile_running,
             protected_request_ids=protected_request_ids,
             expected_recovering=expected_recovering,
+            expected_restart_row=expected_restart_row,
         )
         # Read-only telemetry must never trigger repeated charging on a
         # request already marked completed.

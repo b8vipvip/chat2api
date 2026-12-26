@@ -89,3 +89,26 @@ def test_native_svg_is_a_non_owning_visual_sidecar_and_roleless_scope_is_distinc
     assert 'type:"chat.native.snapshot"' in native
     assert 'type:"chat.completed"' not in native
     assert 'type:"chat.error"' not in native
+
+
+def test_native_provisional_checkpoint_has_no_completion_authority():
+    owner = (EXT / "content_request_v6.js").read_text(encoding="utf-8")
+    journal = (ROOT / "app" / "web_chat_event_journal_v1.py").read_text(encoding="utf-8")
+    start = owner.index("  function exactNativeFailureCheckpoint(")
+    end = owner.index("  function verifiedNativeIdentityAbortedShortCandidate(", start)
+    helper = owner[start:end]
+    assert "identity.node !== scope" in helper
+    assert "scope.querySelector(unsafe)" in helper
+    assert "nativeProvisionalCheckpointGate" in helper
+    assert "return {version:1,stream_id:streamId,text}" in helper
+    assert "type:" not in helper
+    assert "innerHTML" not in helper and "outerHTML" not in helper
+    terminal = owner[owner.index("const provisionalCheckpoint") if "const provisionalCheckpoint" in owner else owner.index("let provisionalCheckpoint = null;"):]
+    terminal = terminal[:terminal.index("        return;")]
+    assert 'type: "chat.error"' in terminal
+    assert 'error_code: "network_stream_unverified_terminal"' in terminal
+    assert "native_provisional_checkpoint_v1" in terminal
+    assert 'type: "chat.completed"' not in terminal
+    assert "native_partial.startswith(worker_text)" in journal
+    assert "native_partial.startswith(delivered_text)" in journal
+    assert 'stored_payload.pop("native_partial_text", None)' in journal

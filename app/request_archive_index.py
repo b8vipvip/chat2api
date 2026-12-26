@@ -17,6 +17,12 @@ from pathlib import Path
 from .private_storage import secure_private_sqlite_files
 
 MAX_LINE_BYTES = 32 * 1024 * 1024
+_DUE_RECOVERY_PAGE_SQL = (
+    "SELECT r.deadline,r.pos,v.length FROM archive_recovery r "
+    "JOIN archive_versions v ON v.pos=r.pos "
+    "WHERE r.status='recovering' AND r.deadline<=? "
+    "AND (r.deadline,r.pos)>(?,?) ORDER BY r.deadline,r.pos LIMIT ?"
+)
 
 
 class ArchiveSnapshotExpired(ValueError):
@@ -52,6 +58,15 @@ class RequestArchiveIndex:
                     row_key TEXT PRIMARY KEY, pos INTEGER NOT NULL);
                 CREATE INDEX IF NOT EXISTS archive_latest_by_pos
                     ON archive_latest(pos DESC);
+                CREATE TABLE IF NOT EXISTS archive_recovery (
+                    row_key TEXT PRIMARY KEY, pos INTEGER NOT NULL,
+                    status TEXT NOT NULL, deadline REAL);
+                CREATE INDEX IF NOT EXISTS archive_recovery_status_pos
+                    ON archive_recovery(status, pos);
+                CREATE INDEX IF NOT EXISTS archive_recovery_status_deadline_pos
+                    ON archive_recovery(status, deadline, pos);
+                CREATE TABLE IF NOT EXISTS archive_recovery_initialized (
+                    id INTEGER PRIMARY KEY CHECK(id=1));
             """)
             secure_private_sqlite_files(self.path)
             return conn
@@ -65,17 +80,40 @@ class RequestArchiveIndex:
             "SELECT identity,generation,indexed_end FROM archive_state WHERE id=1"
         ).fetchone()
 
+    @staticmethod
+    def _remember_recovery(conn, key, pos, row):
+        status = str(row.get("status") or "").lower()
+        if not key.startswith("id:") or row.get("web_chat_mode") is not True or status not in {"running", "recovering"}:
+            conn.execute("DELETE FROM archive_recovery WHERE row_key=?", (key,))
+            return
+        diagnostics = row.get("diagnostics")
+        deadline = diagnostics.get("web_chat_recovery_deadline_at") if isinstance(diagnostics, dict) else None
+        conn.execute("INSERT OR REPLACE INTO archive_recovery VALUES(?,?,?,?)",
+                     (key, pos, status, deadline if type(deadline) in (int, float) else None))
+
     def _catch_up(self, conn, log):
         meta = os.fstat(log.fileno())
         identity = f"{meta.st_dev}:{meta.st_ino}"
         state = self._state(conn)
         rebuild = not state or state[0] != identity or state[2] > meta.st_size
         if rebuild:
+            conn.execute("DELETE FROM archive_recovery")
             conn.execute("DELETE FROM archive_latest")
             conn.execute("DELETE FROM archive_versions")
             generation, start = uuid.uuid4().hex, 0
         else:
             generation, start = state[1], state[2]
+        if not conn.execute("SELECT 1 FROM archive_recovery_initialized WHERE id=1").fetchone():
+            # One-time migration from the latest index; decode only unresolved
+            # historical rows, never store full bodies in the projection.
+            candidates = conn.execute(
+                "SELECT l.row_key,v.pos,v.length FROM archive_latest l "
+                "JOIN archive_versions v ON v.pos=l.pos "
+                "WHERE lower(json_extract(v.summary,'$.status')) IN ('running','recovering')"
+            )
+            for key, pos, length in candidates:
+                self._remember_recovery(conn, key, pos, self._read(log, pos, length))
+            conn.execute("INSERT INTO archive_recovery_initialized VALUES(1)")
         indexed_end = start
         log.seek(start)
         while log.tell() < meta.st_size:
@@ -110,6 +148,7 @@ class RequestArchiveIndex:
             conn.execute("INSERT OR REPLACE INTO archive_versions VALUES(?,?,?,?)",
                          (pos, key, len(raw), summary))
             conn.execute("INSERT OR REPLACE INTO archive_latest VALUES(?,?)", (key, pos))
+            self._remember_recovery(conn, key, pos, row)
         if rebuild or start != indexed_end:
             conn.execute("INSERT OR REPLACE INTO archive_state VALUES(1,?,?,?)",
                          (identity, generation, start))
@@ -181,6 +220,27 @@ class RequestArchiveIndex:
                 ):
                     found[key[3:]] = self._read(log, pos, length)
         return found
+
+    def recovery_page(self, status, after=-1, *, limit=64):
+        with self._snapshot() as (conn, log, _, __):
+            if conn is None:
+                return []
+            return [(pos, self._read(log, pos, length)) for pos, length in conn.execute(
+                "SELECT r.pos,v.length FROM archive_recovery r "
+                "JOIN archive_versions v ON v.pos=r.pos WHERE r.status=? AND r.pos>? "
+                "ORDER BY r.pos LIMIT ?", (status, after, limit),
+            )]
+
+    def due_recovery_page(self, now, after=None, *, limit=64):
+        # Deadlines are ordered first, so even a large backlog of future
+        # recoveries costs no row visits until it becomes eligible.
+        deadline, pos = after if after is not None else (float("-inf"), -1)
+        with self._snapshot() as (conn, log, _, __):
+            if conn is None:
+                return []
+            return [((due, pos), self._read(log, pos, length))
+                    for due, pos, length in conn.execute(
+                        _DUE_RECOVERY_PAGE_SQL, (now, deadline, pos, limit))]
 
     def summaries(self):
         with self._snapshot() as (conn, _, __, ___):
