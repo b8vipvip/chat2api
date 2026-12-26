@@ -19,6 +19,7 @@ class El {
   get innerText(){return this.childNodes.map(n=>n.textContent).join(" ");}
   get nextElementSibling(){const a=this.parentElement?.children||[];return a[a.indexOf(this)+1]||null;}
   getAttributeNames(){return Object.keys(this.attrs);}
+  getBoundingClientRect(){if(this.rectError)throw new Error("synthetic rect unavailable");return this.rect||{width:this.zeroBox?0:10,height:this.zeroBox?0:10};}
   getAttribute(key){return this.attrs[key]??null;}
   contains(target){for(let n=target;n;n=n.parentElement)if(n===this)return true;return false;}
   matches(selector){
@@ -161,6 +162,35 @@ function makeFixture(variant="good"){
     if(variant==="native-header-wrapper-hidden")outer.append(new El("div",{hidden:""}));
     if(variant==="native-header-wrapper-foreign-role")outer.append(new El("div",{role:"group"}));
     if(variant==="native-header-wrapper-tag")outer.append(new El("p",{},["foreign"]));
+    if(variant.startsWith("native-header-observe-")) {
+      let extra=new El("div",{});
+      extra.zeroBox=true;extra.rect={width:0,height:0};
+      if(variant==="native-header-observe-zero-width-known") {
+        extra=new El("span",{class:"min-w-0 truncate flex-1"});extra.zeroBox=true;extra.rect={width:0,height:10};
+      }
+      if(variant==="native-header-observe-zero-height-unknown") {
+        extra.attrs.class="private synthetic class";extra.rect={width:10,height:0};extra.append(new Text(" "));
+      }
+      if(variant==="native-header-observe-hidden-text") {
+        extra.attrs={hidden:"",class:"private synthetic class"};
+        extra.style.display="none";extra.append(new Text("private synthetic body"));
+      }
+      if(variant==="native-header-observe-collapsed-element") {
+        extra.style.visibility="hidden";extra.rect={width:10,height:10};extra.append(new El("span",{},["private child"]));
+      }
+      if(variant==="native-header-observe-forbidden") {
+        extra.attrs={contenteditable:"false",role:"group","data-dil-message-id":"private synthetic id"};
+      }
+      if(variant==="native-header-observe-contents") {
+        extra.style.display="contents";extra.append(new El("span"));
+      }
+      if(variant==="native-header-observe-over-budget") {
+        for(let i=0;i<65;i++)extra.append(new Text(" "));
+        for(let i=0;i<33;i++)extra.attrs["data-extra-"+i]="private";
+      }
+      if(variant==="native-header-observe-unavailable") {extra.rectError=true;extra.styleError=true;}
+      outer.append(extra);
+    }
     if(variant==="native-header-unknown-attr")header.attrs["data-other"]="unknown";
     if(variant==="native-header-editable")header.attrs.contenteditable="true";
     if(variant==="native-header-missing-editable")delete header.attrs.contenteditable;
@@ -229,7 +259,7 @@ assert.ok(start>0&&end>start);
 const ctx={
   Node:{TEXT_NODE:3,ELEMENT_NODE:1},Element:El,
   normalize:x=>String(x||"").replace(/\s+/g," ").trim(),
-  getComputedStyle:node=>({visibility:"visible",display:"block",opacity:"1",contentVisibility:"visible",...node.style}),
+  getComputedStyle:node=>{if(node.styleError)throw new Error("synthetic style unavailable");return {visibility:"visible",display:"block",opacity:"1",contentVisibility:"visible",...node.style};},
   visible:node=>node?.getAttribute?.("hidden")===null && !node.zeroBox,
   turnFollows:()=>true,
 };
@@ -389,4 +419,26 @@ for (const [variant,reason] of Object.entries(rejectionReasons)) {
   assert.equal(ctx.proof(bad,bad,value=>observed.push(value)),"",variant);
   assert.deepEqual(observed,["structured-coverage-"+reason],variant);
 }
+// Every shape remains rejected; this secondary observation is fixed
+// metadata only. Synthetic class, attr and text values must never leave it.
+const observations={
+  "native-header-observe-zero-both":{tag:"div",box:"zero-both",display:"block",ancestry:"clear",children:"empty",attrs:"none",class_kind:"absent",owner:"outer"},
+  "native-header-observe-zero-width-known":{tag:"span",box:"zero-width",display:"block",ancestry:"clear",children:"empty",attrs:"generic-allowed",class_kind:"known-exact",owner:"outer"},
+  "native-header-observe-zero-height-unknown":{tag:"div",box:"zero-height",display:"block",ancestry:"clear",children:"whitespace",attrs:"generic-allowed",class_kind:"unknown",owner:"outer"},
+  "native-header-observe-hidden-text":{tag:"div",box:"zero-both",display:"none",ancestry:"hidden-or-aria",children:"text",attrs:"unknown",class_kind:"unknown",owner:"outer"},
+  "native-header-observe-collapsed-element":{tag:"div",box:"positive",display:"block",ancestry:"visibility",children:"element",attrs:"none",class_kind:"absent",owner:"outer"},
+  "native-header-observe-forbidden":{tag:"div",box:"zero-both",display:"block",ancestry:"clear",children:"empty",attrs:"forbidden",class_kind:"absent",owner:"outer"},
+  "native-header-observe-contents":{tag:"div",box:"zero-both",display:"contents",ancestry:"clear",children:"element",attrs:"none",class_kind:"absent",owner:"outer"},
+  "native-header-observe-over-budget":{tag:"div",box:"zero-both",display:"block",ancestry:"clear",children:"over-budget",attrs:"over-budget",class_kind:"absent",owner:"outer"},
+  "native-header-observe-unavailable":{tag:"div",box:"unavailable",display:"unavailable",ancestry:"unavailable",children:"empty",attrs:"none",class_kind:"absent",owner:"outer"},
+};
+for(const [variant,expectedShape] of Object.entries(observations)) {
+  const bad=makeFixture(variant),observed=[];
+  assert.equal(ctx.proof(bad,bad,(reason,shape)=>observed.push([reason,shape])),"",variant);
+  assert.deepEqual(JSON.parse(JSON.stringify(observed)),[["structured-coverage-widget-wrapper-node-not-visible",expectedShape]],variant);
+  assert.equal(JSON.stringify(observed).includes("private"),false,variant);
+}
+const unrelated=makeFixture("native-header-foreign-editable"),otherObservations=[];
+assert.equal(ctx.proof(unrelated,unrelated,(reason,shape)=>otherObservations.push([reason,shape])),"");
+assert.deepEqual(JSON.parse(JSON.stringify(otherObservations)),[["structured-coverage-widget-wrapper-identity",null]]);
 console.log("native exact CodeMirror widget proof: full same-source Markdown and fail-closed boundaries passed");

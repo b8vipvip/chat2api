@@ -656,3 +656,21 @@ def test_native_turn_toolbar_and_stream_table_keep_exact_proof_boundaries():
     assert "cell.textContent===paragraph.textContent && paragraph.textContent===span.textContent" in source
     for suite in ("native_compact_structured_abort_v291.mjs", "native_provisional_checkpoint_v1.mjs"):
         subprocess.run(["node", "tests/" + suite], cwd=ROOT, check=True, timeout=30)
+
+
+def test_unconfirmed_send_notice_is_evidence_only_and_preserves_submit_authority():
+    source = read("chrome_extension/content_request_v6.js")
+    submit = source[source.index("  async function submitAndConfirm("):
+                    source.index("  async function updateCapturedText(")]
+    baseline = submit.index("prepareSubmitVisibleNoticeObservation(active);")
+    authority = submit.index("const authority=globalThis.__CHAT2API_LOGIN_DETECTOR_V27__")
+    click = submit.index("ready.button.click();")
+    assert baseline < authority < click
+    assert submit.count("ready.button.click();") == 1
+    wait = source[source.index("  async function waitAfterSend("):
+                  source.index("  async function rewriteDriftedDraft(")]
+    assert "sampleSubmitVisibleNotice(active);" in wait
+    assert "error.diagnostics = submitVisibleNoticeEvidence(active);" in wait
+    assert "duplicate send was suppressed" in wait
+    for suite in ("submit_visible_notice_v1.mjs", "submit_click_match_v189.mjs"):
+        subprocess.run(["node", "tests/" + suite], cwd=ROOT, check=True, timeout=30)

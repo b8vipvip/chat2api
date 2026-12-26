@@ -727,3 +727,36 @@ def test_mode1_journal_write_and_worker_publish_share_voice_resume_lock() -> Non
     assert "lock_held=True" in protected
     assert "current_socket_check=lambda: registry.sockets.get(client_id) is websocket" in protected
     assert "current_socket_check=lambda: registry.sockets.get(client_id) is websocket" in source
+
+
+def test_unconfirmed_send_visible_notice_provenance_is_fixed_and_scoped():
+    event = {
+        "type": "chat.error",
+        "error_code": "composer_send_unconfirmed",
+        "diagnostics": {
+            "submit_visible_notice_v1": "new-network-error-notice",
+            "submit_visible_notice_baseline_seen": False,
+            "submit_visible_notice_text": "private-fixture",
+        },
+    }
+    safe = _worker_terminal_error_provenance(event)
+    assert safe["submit_visible_notice_v1"] == "new-network-error-notice"
+    assert safe["submit_visible_notice_baseline_seen"] is False
+    assert "submit_visible_notice_text" not in safe
+    for wrong in (
+        {**event, "type": "chat.completed"},
+        {**event, "error_code": "response_boundary_unverified"},
+        {**event, "diagnostics": {
+            "submit_visible_notice_v1": "private-fixture",
+            "submit_visible_notice_baseline_seen": True,
+        }},
+    ):
+        result = _worker_terminal_error_provenance(wrong)
+        assert "submit_visible_notice_v1" not in result
+        assert "submit_visible_notice_baseline_seen" not in result
+    result = _worker_terminal_error_provenance({**event, "diagnostics": {
+        "submit_visible_notice_v1": "not-sampled",
+        "submit_visible_notice_baseline_seen": "private-fixture",
+    }})
+    assert result["submit_visible_notice_v1"] == "not-sampled"
+    assert "submit_visible_notice_baseline_seen" not in result

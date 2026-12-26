@@ -279,7 +279,12 @@ def pull_verified_images(payload, commit, release, run=subprocess.run, pull=pull
     """
     refs = validate_manifest(payload, commit, release)
     verified = {}
-    for service, reference in refs.items():
+    # Both verified images are mandatory for the release path. The renderer's
+    # larger registry transfer has repeatedly stalled in production; fail
+    # that prerequisite first instead of downloading an unused API image.
+    # Both hit/miss paths retain their existing exact identity checks.
+    for service in ("video-renderer", "chat2api"):
+        reference = refs[service]
         try:
             verified[service] = inspect_verified_image(service, reference, commit, run=run)
             print(f"verified cached immutable release image: {service}", file=sys.stderr)
@@ -295,7 +300,8 @@ def pull_verified_images(payload, commit, release, run=subprocess.run, pull=pull
         else:
             pull(["docker", "pull", "--platform", "linux/amd64", reference])
         verified[service] = inspect_verified_image(service, reference, commit, run=run)
-    return verified
+    # Preserve the manifest's canonical service order for downstream tagging.
+    return {service: verified[service] for service in refs}
 
 
 def main():

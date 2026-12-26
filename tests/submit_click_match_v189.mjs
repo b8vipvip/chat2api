@@ -12,7 +12,10 @@ assert.ok(begin >= 0 && end > begin);
 const settlingStart = source.indexOf("  async function settleAfterPromptLeftComposer(");
 const settlingEnd = source.indexOf("  async function rewriteDriftedDraft(", settlingStart);
 assert.ok(settlingStart >= 0 && settlingEnd > settlingStart);
-const controller = source.slice(settlingStart, settlingEnd) + source.slice(begin, end);
+const noticeStart = source.indexOf("  function submitVisibleNoticeKinds() {");
+const noticeEnd = source.indexOf("  async function waitAfterSend(", noticeStart);
+assert.ok(noticeStart >= 0 && noticeEnd > noticeStart);
+const controller = source.slice(noticeStart, noticeEnd) + source.slice(settlingStart, settlingEnd) + source.slice(begin, end);
 
 let text = "exact prompt";
 let clickCount = 0;

@@ -33,16 +33,16 @@ def test_runtime_contract_exposes_request_v6_plus_network_evidence():
     preflight = (EXT / "background_runtime_preflight_v48.js").read_text(encoding="utf-8")
     contract = (EXT / "content_runtime_contract_v48.js").read_text(encoding="utf-8")
     marker = (EXT / "content_bundle_marker_v48.js").read_text(encoding="utf-8")
-    assert 'CHROME_BRIDGE_BUNDLE_VERSION = "0.22.426"' in runtime
+    assert 'CHROME_BRIDGE_BUNDLE_VERSION = "0.22.427"' in runtime
     assert '"network_response_recovery": True' in runtime
-    assert 'const REQUIRED_BUNDLE = "0.22.426"' in preflight
+    assert 'const REQUIRED_BUNDLE = "0.22.427"' in preflight
     assert '"content_network_stream_recovery_v55.js"' in preflight
     assert '"content_request_v6.js"' in preflight
-    assert 'const REQUIRED_BUNDLE = "0.22.426"' in contract
+    assert 'const REQUIRED_BUNDLE = "0.22.427"' in contract
     assert 'request_v6' in contract
     assert 'network_stream_recovery_v55' in contract
     assert 'semanticHelper?.timer == null' in contract
-    assert 'bundle: "0.22.426"' in marker
+    assert 'bundle: "0.22.427"' in marker
 
 def test_native_rich_sidecar_does_not_replace_request_v6_terminal():
     manifest = json.loads((EXT / "manifest.json").read_text(encoding="utf-8"))
@@ -278,3 +278,39 @@ def test_structured_coverage_gate_is_fixed_same_stream_error_diagnostic_only():
         dispatch = {}
         _merge_request_v6_dispatch_diagnostics(dispatch, diagnostics)
         assert "native_structured_abort_gate" not in dispatch
+
+
+def test_structured_invisible_wrapper_shape_is_exact_same_stream_error_only():
+    from app.broker import _merge_request_v6_dispatch_diagnostics, _worker_terminal_error_provenance
+
+    key = "native_structured_wrapper_observation_v1"
+    shape = {"tag": "div", "box": "zero-both", "display": "block", "ancestry": "clear",
+             "children": "empty", "attrs": "none", "class_kind": "absent", "owner": "outer"}
+    diag = {"native_structured_abort_gate": "structured-coverage-widget-wrapper-node-not-visible",
+            "native_boundary_candidate_kind": "fresh-roleless-compact-div-v248",
+            "network_stream_id": "same", "network_unverified_stream_id": "same", "network_terminal_stream_id": "same",
+            key: shape}
+    event = {"type": "chat.error", "error_code": "network_stream_unverified_terminal", "diagnostics": diag}
+    assert _worker_terminal_error_provenance(event)[key] == shape
+    assert _worker_terminal_error_provenance({**event, "diagnostics": {
+        **diag, "native_structured_abort_gate": "structured-coverage-header-absent-wrapper-node-not-visible"}})[key] == shape
+    for field in shape:
+        for value in ("private synthetic value", {"raw": "private"}, 1, None):
+            assert key not in _worker_terminal_error_provenance({**event, "diagnostics": {
+                **diag, key: {**shape, field: value}}})
+        omitted = {name: value for name, value in shape.items() if name != field}
+        assert key not in _worker_terminal_error_provenance({**event, "diagnostics": {**diag, key: omitted}})
+    for bad in ({**shape, "text": "private"}, {**shape, "attrs": ["style"]}, None):
+        assert key not in _worker_terminal_error_provenance({**event, "diagnostics": {**diag, key: bad}})
+    for patch in ({"network_stream_id": "other"}, {"network_unverified_stream_id": "old"},
+                  {"network_terminal_stream_id": "old"}, {"native_boundary_candidate_kind": "fresh-roleless-short-answer-v245"},
+                  {"native_structured_abort_gate": "structured-coverage-widget-wrapper-role"}):
+        assert key not in _worker_terminal_error_provenance({**event, "diagnostics": {**diag, **patch}})
+    for patch in ({"type": "chat.completed"}, {"error_code": "unrelated"}):
+        assert key not in _worker_terminal_error_provenance({**event, **patch})
+    dispatch = {}
+    _merge_request_v6_dispatch_diagnostics(dispatch, diag)
+    assert key not in dispatch
+    request = (EXT / "content_request_v6.js").read_text(encoding="utf-8")
+    assert 'wrapperVisibility==="node-not-visible" ? observeInvisibleWrapper(node) : null' in request
+    assert 'active.nativeStructuredWrapperObservation=observationGate && observation ? observation : null' in request
