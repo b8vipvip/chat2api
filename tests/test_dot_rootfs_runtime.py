@@ -1,5 +1,7 @@
 """Dedicated runsc rootfs admission must fail closed without touching Docker data."""
 import stat
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -176,3 +178,31 @@ def test_executable_identity_requires_root_owned_canonical_binary(monkeypatch):
     monkeypatch.setattr(Path, "resolve", lambda self, **_: Path("/other/runsc"))
     with pytest.raises(runtime.RootfsRuntimeError, match="canonical"):
         runtime.verify_executable(PATH)
+
+
+def test_runner_module_identity_even_with_scripts_path_first():
+    # Match real mixed CI collection: a Worker/updater test may prepend
+    # scripts before importing the package runner. A fresh interpreter
+    # makes both package and direct entry families deterministic.
+    root = Path(__file__).resolve().parents[1]
+    code = """
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd() / "scripts"))
+from scripts import dot_compute_runner, dot_rootfs_runtime, dot_rootfs_lifecycle, dot_rootfs_checkpoint
+assert dot_compute_runner.rootfs_runtime is dot_rootfs_runtime
+assert dot_compute_runner.rootfs_lifecycle is dot_rootfs_lifecycle
+assert dot_compute_runner.rootfs_checkpoint is dot_rootfs_checkpoint
+assert dot_rootfs_lifecycle.checkpoint is dot_rootfs_checkpoint
+import dot_compute_runner as direct_runner
+import dot_rootfs_runtime as direct_runtime
+import dot_rootfs_lifecycle as direct_lifecycle
+import dot_rootfs_checkpoint as direct_checkpoint
+assert direct_runner.rootfs_runtime is direct_runtime
+assert direct_runner.rootfs_lifecycle is direct_lifecycle
+assert direct_runner.rootfs_checkpoint is direct_checkpoint
+assert direct_lifecycle.checkpoint is direct_checkpoint
+"""
+    result = subprocess.run([sys.executable, "-B", "-c", code], cwd=root,
+                            capture_output=True, text=True, timeout=15, check=False)
+    assert result.returncode == 0, result.stderr

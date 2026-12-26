@@ -31,14 +31,24 @@ import unicodedata
 from pathlib import Path
 import hmac
 
-try:
-    import dot_rootfs_checkpoint as rootfs_checkpoint
-    import dot_rootfs_lifecycle as rootfs_lifecycle
-    import dot_rootfs_runtime as rootfs_runtime
-except ModuleNotFoundError:
-    from scripts import dot_rootfs_checkpoint as rootfs_checkpoint
-    from scripts import dot_rootfs_lifecycle as rootfs_lifecycle
-    from scripts import dot_rootfs_runtime as rootfs_runtime
+# Package callers must share the same rootfs identities even if the
+# scripts directory is first on sys.path. Direct host entry remains a
+# sibling import; a file-spec loader with no sibling path may use the package.
+if __package__:
+    from . import dot_rootfs_checkpoint as rootfs_checkpoint
+    from . import dot_rootfs_lifecycle as rootfs_lifecycle
+    from . import dot_rootfs_runtime as rootfs_runtime
+else:
+    try:
+        import dot_rootfs_checkpoint as rootfs_checkpoint
+        import dot_rootfs_lifecycle as rootfs_lifecycle
+        import dot_rootfs_runtime as rootfs_runtime
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"dot_rootfs_checkpoint", "dot_rootfs_lifecycle", "dot_rootfs_runtime"}:
+            raise
+        from scripts import dot_rootfs_checkpoint as rootfs_checkpoint
+        from scripts import dot_rootfs_lifecycle as rootfs_lifecycle
+        from scripts import dot_rootfs_runtime as rootfs_runtime
 from urllib.parse import urlsplit
 
 MAX_REQUEST = 16384
@@ -1767,6 +1777,9 @@ def desktop_sandbox_command(name,image,owner=None,task=None,base_image=None,rest
         except (rootfs_lifecycle.RootfsLifecycleError, ValueError) as exc:
             raise Rejected("Restored rootfs image failed task-bound verification") from exc
     if DESKTOP_ROOTFS_IMAGE_READY:
+        # tmpfs obscures the image directory ownership. Keep private mode 0700
+        # but explicitly assign it to the existing unprivileged desktop user.
+        private_owner=",uid=65532,gid=65532"
         mounts=[
             "/home/dot/runtime:rw,nosuid,nodev,noexec,size=16m,mode=700",
             "/home/dot/cache:rw,nosuid,nodev,noexec,size=64m,mode=700",
@@ -1779,7 +1792,7 @@ def desktop_sandbox_command(name,image,owner=None,task=None,base_image=None,rest
             "/home/dot/shell-history:rw,nosuid,nodev,noexec,size=8m,mode=700",
         ]
         for mount in mounts:
-            docker_options.extend(["--tmpfs",mount])
+            docker_options.extend(["--tmpfs",mount+private_owner])
         docker_options.extend([
             "--env","HISTFILE=/home/dot/shell-history/bash_history",
             "--env","PYTHON_HISTORY=/home/dot/shell-history/python_history",
@@ -1807,7 +1820,7 @@ def desktop_sandbox_command(name,image,owner=None,task=None,base_image=None,rest
             ])
         else:
             docker_options.extend([
-                "--tmpfs","/home/dot/workspace:rw,nosuid,nodev,noexec,size=128m,mode=700",
+                "--tmpfs","/home/dot/workspace:rw,nosuid,nodev,noexec,size=128m,mode=700"+private_owner,
                 "--env","DOT_DESKTOP_ROOTFS_REQUIRED=0",
             ])
     # Docker run options must precede its image operand. Everything after the

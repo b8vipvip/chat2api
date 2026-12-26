@@ -1,5 +1,5 @@
 FROM python:3.12-slim
-RUN apt-get update && apt-get install -y --no-install-recommends xvfb openbox xdotool scrot xterm mousepad pcmanfm x11-apps fonts-liberation \
+RUN apt-get update && apt-get install -y --no-install-recommends xvfb openbox xdotool scrot xterm mousepad pcmanfm x11-apps fonts-liberation xfonts-base \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir pillow==11.3.0
 RUN install -d -o 65532 -g 65532 -m 0700 \

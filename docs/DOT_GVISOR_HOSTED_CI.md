@@ -101,3 +101,107 @@ ancestor permission metadata, verifies the pinned tarball and installed
 executable bytes, then executes the production executable identity verifier.
 If the ancestry is not trusted the job fails before installation; it does not
 repermission existing host directories or weaken the production runtime guard.
+
+## Actual hosted desktop startup/GUI gate
+
+A dedicated hosted step tests the real desktop Docker argv and child IPC,
+without any user data. The old private tmpfs argv is recreated by removing
+only the explicit uid/gid options; it must demonstrate actual mode-0700,
+root-owned mounts inaccessible to the unprivileged desktop UID and a precise
+old desktop start permission refusal. Any unexpected old success or
+unrelated error fails the baseline probe rather than claiming a fix.
+
+The corrected production argv must keep all mount sizes, mode 0700,
+nosuid/nodev/noexec flags, unprivileged UID 65532, dropped capabilities,
+networklessness and no host bind mounts, and explicitly assign only the
+private tmpfs owner to UID/GID 65532. The actual dedicated runsc desktop
+controller starts its Xvfb/Openbox child and returns an 800x450 JPEG over
+private IPC; opening the allowlisted calculator must create a visible
+changed GUI frame; a stale observed-frame click must be refused; the actual
+synthetic task teardown must remove its container. The probe uses only
+synthetic state and exact task-scoped cleanup and does not claim real
+production, remote user control, or full GUI save/restore acceptance.
+
+If the calculator gate fails, the harness retains the failure and collects
+only bounded synthetic-task diagnostics: observed frame hashes and active
+window titles, same-UID known process and visible X11 window metadata,
+window-manager/bitmap-font/package status, and direct allowlisted xcalc
+launch stderr/exit status when the original process has exited. This is
+diagnosis, not a retry or replacement acceptance condition.
+
+The deeper diagnostic uses installed libX11 directly (no diagnostic package
+installation) to inspect the actual root child tree/map state, focus,
+window-manager properties and font path/fixed/Helvetica availability.
+It captures bounded same-UID synthetic xcalc and Openbox stderr even if the
+original processes remain alive, terminates only those temporary diagnostic
+children, and records process wait states and FD types (not contents).
+The original calculator assertion is unchanged and remains failed if no
+real changed window frame appears.
+
+## Controlled X11 bitmap-font differential
+
+Actual hosted diagnostics showed a live but unmapped Calculator window and
+the same-UID xcalc warning `Cannot convert string "8x13" to type FontStruct`.
+The desktop image adds only Debian's `xfonts-base` core bitmap font package;
+this is a candidate causal correction, not a claim that fonts alone solve
+window mapping.
+
+The hosted image builder reconstructs the exact previously failing desktop
+Dockerfile by removing only the new package and checks its known Git blob
+SHA before building a separate loopback-only digest-pinned old-font image
+from the same pinned Python base and source. The actual runner uses corrected
+private tmpfs ownership for both font variants. The old-font control must
+start real GUI IPC, show 8x13 absent, record the actual mapping/frame outcome
+and bounded direct launch warning, then remove its task container. The
+corrected image must actually expose the 8x13 X server font and pass
+the actual visible calculator/frame gate, additionally verifying X11
+map_state=2, stale input refusal and real teardown. An old-font mapping is
+valid negative causal evidence; a still-unmapped corrected window is a
+failed gate. Both image identities are logged and no production changes or
+host mounts occur.
+
+The first combined build of old/new desktop images failed before the GUI
+at the unchanged 64 MiB Python runsc probe (tini exec: Cannot allocate
+memory), so it yielded no font result. The old-font control is now built
+only after the ordinary four isolation probes, restoring their earlier
+build order, with bounded hosted memory/disk metadata for diagnosis. The
+resource ceilings, no-fallback policy and one required execution of each
+probe remain unchanged.
+
+The first old-font control actually changed its frame immediately, despite
+confirmed missing 8x13; requiring every hash to stay identical was an invalid
+causal assumption. The refined trial measures both old-font immediate and
+stabilized startup under the same actual image/runtime/UID/options, and the
+new-font immediate and stabilized startup with the same eight-second app
+observation. Stable means consecutive identical observed frames and actual
+WM registration, never a fixed timing guess. A background-only frame change
+is not an app: mapping requires an actual Calculator map_state2, active title
+and changed frame. The old control records either mapping outcome and direct
+8x13 warning, never asserts the old runtime cannot map. If the old image maps,
+font correction is not proven to be the mapping cause. The new-font no-barrier launch records either outcome as a control; only
+production-barrier runs can satisfy the mapping gate. Candidate stale input and exact teardown
+remain mandatory. No runtime or permission policy is relaxed.
+
+The controlled run exposed another oracle issue: reparenting by Openbox can
+place the actual client beyond the bounded 32-node diagnostic tree even
+when xdotool reports a visible active Calculator with a changed frame.
+The acceptance check now resolves the exact _NET_ACTIVE_WINDOW client ID
+and directly checks that window's XGetWindowAttributes map_state=2,
+XFetchName, WM_CLASS (when provided), and geometry. The root tree remains
+bounded diagnostic metadata only; focus is separately described. The
+unchanged real active-title/frame evidence must agree with the direct
+client, rather than mistaking a decoration frame or unrelated hash change
+for mapping. No criterion or stale-input/teardown requirement is relaxed.
+
+Production desktop startup now checks the live Openbox process and EWMH
+support-window self identity, and requires equal root pixel hashes over at
+least 500 ms before IPC. Each read-only X11 probe is isolated and bounded;
+the whole readiness wait has a five-second deadline with existing owned
+cleanup on exit/failure. No X11 mapping or override-redirect shortcut is
+used. The hosted differential uses the exact same image/configuration and
+substitutes a test-only loader omitting only the new readiness method.
+Old-font controls still record actual warning/mapping evidence; the new-font
+no-barrier control records either result and cannot make the gate pass. Two
+actual production startup/Calculator trials must directly map, one with
+mandatory stale-frame refusal and teardown. No test-side stabilization is
+used for either production-barrier trial, and no disable switch ships.
