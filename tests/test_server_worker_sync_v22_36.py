@@ -305,3 +305,71 @@ def test_cleanup_helper_full_upgrade_when_extension_only_is_current_and_compare_
     # On the next independent sync after the new Agent is observed, same
     # current Bridge does not trigger another unnecessary refresh.
     assert coordinator._needs_sync(_worker(agent=TARGET_AGENT_VERSION), TARGET, False) == (False, "up-to-date")
+
+
+def test_attempt_budget_is_scoped_to_actual_scheduled_target_commit(tmp_path: Path) -> None:
+    coordinator, store, calls = _coordinator(tmp_path, worker=_worker(bundle="0.8.7"), online=True)
+    coordinator._compare_decision = _decision(False)
+    worker = store.data["workers"]["wrk_test"]
+    worker["metadata"]["server_update_sync"] = {
+        "target_commit": PREVIOUS,
+        "state": "failed",
+        "attempts": 17,
+        "last_attempt_epoch": time.time(),
+        "last_synced_commit": "0" * 40,
+    }
+    store._save()
+
+    async def send(worker_id: str, command: str, arguments: dict, *, wait: bool, timeout: float):
+        # Metadata-only synthetic terminal failure. No actual Worker socket or
+        # command transport is invoked by this fixture.
+        calls.append((worker_id, command))
+        return {"accepted": False, "result": {"ok": False, "error": "synthetic-retryable-failure"}}
+
+    coordinator.app.state.send_linux_worker_command = send
+    from app.server_worker_sync_patch import MAX_AUTO_ATTEMPTS_PER_COMMIT
+    assert MAX_AUTO_ATTEMPTS_PER_COMMIT == 3
+    for attempt in range(1, MAX_AUTO_ATTEMPTS_PER_COMMIT + 1):
+        result = asyncio.run(coordinator.run_once())
+        sync = worker["metadata"]["server_update_sync"]
+        assert sync["target_commit"] == TARGET
+        assert sync["attempts"] == attempt
+        assert sync["last_synced_commit"] == "0" * 40
+        assert len(calls) == attempt
+        assert result["workers"][0]["attempts"] == attempt
+        assert result["retry_wait"] == int(attempt < MAX_AUTO_ATTEMPTS_PER_COMMIT)
+        assert result["failed"] == int(attempt == MAX_AUTO_ATTEMPTS_PER_COMMIT)
+        # A fresh failure of the same commit cannot immediately retry. Only
+        # advance fixture metadata to represent expiry; do not modify clocks
+        # or the production backoff/stale policy.
+        asyncio.run(coordinator.run_once())
+        assert len(calls) == attempt
+        worker["metadata"]["server_update_sync"]["last_attempt_epoch"] = 0
+        store._save()
+
+    result = asyncio.run(coordinator.run_once())
+    assert result["failed"] == 1 and len(calls) == MAX_AUTO_ATTEMPTS_PER_COMMIT
+    assert all(call == ("wrk_test", "upgrade_worker") for call in calls)
+
+
+def test_target_change_does_not_duplicate_fresh_prior_running_upgrade(tmp_path: Path) -> None:
+    coordinator, store, calls = _coordinator(tmp_path, worker=_worker(bundle="0.8.7"), online=True)
+    coordinator._compare_decision = _decision(False)
+    now = datetime.now(timezone.utc).isoformat()
+    worker = store.data["workers"]["wrk_test"]
+    worker["metadata"]["server_update_sync"] = {
+        "target_commit": PREVIOUS, "state": "scheduled", "attempts": 17,
+        "scheduled_commit": PREVIOUS, "last_attempt_epoch": time.time(),
+    }
+    worker["metadata"]["worker_upgrade"] = {
+        "state": "running", "stage": "scheduled", "percent": 2,
+        "started_at": now, "updated_at": now,
+    }
+    store._save()
+
+    result = asyncio.run(coordinator.run_once())
+    assert calls == []
+    assert result["scheduled"] == 1
+    assert worker["metadata"]["worker_upgrade"]["started_at"] == now
+    assert worker["metadata"]["worker_upgrade"]["stage"] == "scheduled"
+    assert worker["metadata"]["server_update_sync"]["state"] == "running"
