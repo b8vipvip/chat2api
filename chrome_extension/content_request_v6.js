@@ -1961,6 +1961,102 @@
     return {expected, action, scope, node:current.latest};
   }
 
+  // A failed reply can contain useful text even when its clone never proves
+  // completion. This is terminal-only provisional text from the live exact
+  // assistant Message ID, not a generic native-tree/DOM reconstruction.
+  function exactNativeFailureCheckpoint(active,current) {
+    const reject = reason => { active.nativeProvisionalCheckpointGate = reason; return null; };
+    const scope = active?.nativeVerifiedReplyScope;
+    const streamId = String(active?.networkStreamResponseId || "");
+    const helper = globalThis.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__;
+    const identify = () => helper?.resolveRequest?.(active,current?.latest,document,visible);
+    if (!active?.requestId || current?.reason !== "fresh-roleless-compact-div-v248"
+        || !current.isNew || !current.latest?.isConnected || !scope?.isConnected
+        || !scope.contains?.(current.latest) || active.nativeMessageIdentityBound !== true
+        || active.nativeMessageIdentityReason !== "verified-native-message-id"
+        || !streamId || streamId !== active.networkTerminalStreamId
+        || streamId !== active.networkUnverifiedStreamId
+        || !active.submitStartedAt || Number(active.networkObservedAt || 0) < active.submitStartedAt
+        || active.networkTerminalTransportErrorReason !== "network-observer-read-AbortError"
+        || promptStillPresent(active) || active.cancelled)
+      return reject("identity-unverified");
+    const identity = identify();
+    if (!identity?.ok || identity.candidate_count !== 1 || identity.node !== scope)
+      return reject("identity-unverified");
+    const unsafe = "a,button,input,textarea,select,form,nav,aside,header,footer,[role='dialog'],[role='button'],[contenteditable],img,picture,svg,canvas,video,audio,iframe,math,.katex,.cm-editor,.monaco-editor,[data-message-author-role='user'],[data-testid='user-message'],[data-conversation-role='user']";
+    if (scope.closest?.(unsafe) || scope.querySelector(unsafe) || hasUntrustedReplyInput(scope))
+      return reject("unsafe-content");
+    const bodies = [...scope.querySelectorAll("[data-markdown-text-style='assistant-message']")];
+    if (bodies.length !== 1 || !bodies[0].isConnected || !visible(bodies[0]))
+      return reject("incomplete-coverage");
+    const body = bodies[0];
+    const selector = "h1,h2,h3,h4,h5,h6,p,table,pre,blockquote";
+    const blocks = [...body.querySelectorAll(selector)].filter(visible)
+      .filter(node=>!node.parentElement?.closest("pre,table,blockquote"));
+    if (!blocks.length || blocks.length > 64) return reject("incomplete-coverage");
+    // Reject omitted visible text outside approved semantic blocks. Never
+    // fall back to page/selection innerText, HTML, links or control labels.
+    let scanned = 0;
+    const todo = [body];
+    while (todo.length) {
+      const node = todo.pop();
+      if (++scanned > 2400) return reject("bounded-text-rejected");
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (normalize(node.nodeValue) && node.parentElement && visible(node.parentElement)) {
+          if (!blocks.some(block=>block.contains(node))) return reject("incomplete-coverage");
+          const table = node.parentElement.closest("table");
+          if (table && !node.parentElement.closest("td,th")) return reject("incomplete-coverage");
+        }
+      } else if (node.childNodes) todo.push(...node.childNodes);
+    }
+    const readText = block => {
+      const parts = [];
+      const visit = node => {
+        if (node.nodeType === Node.TEXT_NODE) {
+          if (node.parentElement && visible(node.parentElement)) parts.push(String(node.nodeValue || ""));
+          return;
+        }
+        for (const child of node.childNodes || []) visit(child);
+      };
+      visit(block);
+      return parts.join("").replace(/\r\n?/g,"\n").trim();
+    };
+    const parts = [];
+    for (const block of blocks) {
+      if (block.tagName === "TABLE") {
+        if (block.querySelector("table,caption,[colspan],[rowspan]")) return reject("incomplete-coverage");
+        const rows = [...block.querySelectorAll("tr")].filter(visible);
+        if (!rows.length || rows.length > 32) return reject("bounded-text-rejected");
+        for (const row of rows) {
+          const cells = [...row.children].filter(cell=>/^(TH|TD)$/.test(cell.tagName) && visible(cell));
+          if (!cells.length || cells.length > 12 || cells.length !== row.children.length)
+            return reject("incomplete-coverage");
+          parts.push(cells.map(readText).join("\t"));
+        }
+      } else {
+        const value = readText(block);
+        if (value) parts.push(value);
+      }
+    }
+    const text = parts.join("\n").trim();
+    const normalized = normalize(text);
+    const prompt = String(active.promptNormalized || "").trim();
+    if (!normalized || text.length > 32000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)
+        || /(?:https?:\/\/|data:|blob:|javascript:|\bBearer\s+[^\s]+|\b(?:sk|key)[_-][A-Za-z0-9_-]{6,})/i.test(text)
+        || (prompt.length >= 4 && prompt.length <= 100 && normalized.includes(prompt))
+        || (prompt.length >= 12 && normalized.includes(prompt.slice(0,100)))
+        || (prompt.length >= 12 && normalized.includes(prompt.slice(-100)))
+        || transientText(normalized) || internalToolPayload(normalized))
+      return reject("bounded-text-rejected");
+    const recheck = identify();
+    if (!recheck?.ok || recheck.candidate_count !== 1 || recheck.node !== scope
+        || recheck.id !== identity.id || !scope.isConnected
+        || streamId !== String(active.networkStreamResponseId || ""))
+      return reject("identity-unverified");
+    active.nativeProvisionalCheckpointGate = "checkpoint-captured";
+    return {version:1,stream_id:streamId,text};
+  }
+
   function verifiedNativeIdentityAbortedShortCandidate(active,current,generating) {
     const text=normalize(String(current?.text||""));
     const structured = current?.reason === "fresh-roleless-compact-div-v248";
@@ -4487,8 +4583,18 @@
       }
       if (unverifiedNetworkFailureReady(active, Date.now(), upstreamStillWorking(),
           generating, captureMedia, imageCreationRequested)) {
+        let provisionalCheckpoint = null;
+        // Optional preview extraction must never delay/change the sole
+        // fail-closed terminal if the live DOM has become unavailable.
+        try {
+          if (!captureMedia && !fileCreationRequested && !imageCreationRequested)
+            provisionalCheckpoint = exactNativeFailureCheckpoint(active,current);
+        } catch (_) {
+          active.nativeProvisionalCheckpointGate = "capture-failed";
+        }
         await emit({
           type: "chat.error", request_id: active.requestId,
+          ...(provisionalCheckpoint ? {native_provisional_checkpoint_v1:provisionalCheckpoint} : {}),
           error_code: "network_stream_unverified_terminal",
           error: "ChatGPT network stream ended without a verified assistant completion",
           diagnostics: {
@@ -4526,6 +4632,7 @@
               && active.nativeVerifiedReplyScope?.isConnected),
             native_identity_abort_candidate_seen: Boolean(nativeIdentityAbortCandidate),
             native_structured_abort_gate: String(active.nativeStructuredAbortReason || "").slice(0,60),
+            native_provisional_checkpoint_gate: String(active.nativeProvisionalCheckpointGate || "").slice(0,60),
             native_identity_abort_candidate_stable_ms: nativeIdentityAbortCandidateSince === null
               ? 0 : Math.max(0, abortedReplyMonotonicNow() - nativeIdentityAbortCandidateSince),
             native_identity_abort_final_capture_attempted: Number(lastNativeIdentityFinalCaptureAttemptAt || 0) > 0,

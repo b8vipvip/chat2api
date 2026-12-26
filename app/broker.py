@@ -543,6 +543,7 @@ def _merge_request_v6_dispatch_diagnostics(
     # Only the scoped terminal-error path can publish this observation.
     update.pop("response_recovery_roleless_last_anchor_state_v1", None)
     update.pop("response_recovery_capture_scope_v1", None)
+    update.pop("native_provisional_checkpoint_gate", None)
     marker_key = "network_stream_parser_post_marker_state"
     if marker_key in update:
         # The archive accepts bounded state only, never raw Worker buffer data.
@@ -694,6 +695,16 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
             scope = _safe_aborted_capture_scope_observation(raw_diagnostics)
             if scope is not None:
                 result["response_recovery_capture_scope_v1"] = scope
+        checkpoint_gate = raw_diagnostics.get("native_provisional_checkpoint_gate")
+        stream_id = raw_diagnostics.get("network_stream_id")
+        if (event.get("type") == "chat.error" and raw_code == "network_stream_unverified_terminal"
+                and isinstance(checkpoint_gate, str) and checkpoint_gate in {
+                    "identity-unverified", "unsafe-content", "incomplete-coverage",
+                    "bounded-text-rejected", "checkpoint-captured", "capture-failed",
+                } and isinstance(stream_id, str) and stream_id
+                and stream_id == raw_diagnostics.get("network_unverified_stream_id")
+                and stream_id == raw_diagnostics.get("network_terminal_stream_id")):
+            result["native_provisional_checkpoint_gate"] = checkpoint_gate
         marker_source = raw_diagnostics.get("network_terminal_evidence_source")
         if isinstance(marker_source, str) and marker_source in {
             "sse-protocol-complete", "sse-done-marker",
