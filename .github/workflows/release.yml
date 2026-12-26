@@ -356,6 +356,7 @@ jobs:
 
       - name: Create GitHub Release draft with immutable asset
         if: steps.gate.outputs.ready == 'true' && steps.existing.outputs.action == 'create' && steps.candidate.outputs.superseded != 'true'
+        id: created
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
@@ -363,10 +364,16 @@ jobs:
           BUNDLE: ${{ steps.version.outputs.bundle }}
           PACKAGE: ${{ steps.version.outputs.package }}
           SOURCE_SHA: ${{ steps.candidate.outputs.sha }}
+          CREATED_MANIFEST_SHA: ${{ steps.manifest.outputs.manifest-sha }}
         shell: bash
         run: |
           set -euo pipefail
-          cat > /tmp/release-notes.md <<EOF
+          actual_manifest_sha="$(python scripts/chat2api_release_state.py manifest "$RUNNER_TEMP/chat2api-image-manifest/images.json" "$SOURCE_SHA" "$TAG")"
+          [[ "$CREATED_MANIFEST_SHA" =~ ^sha256:[a-f0-9]{64}$ && "$actual_manifest_sha" == "$CREATED_MANIFEST_SHA" ]] || {
+            echo "Generated manifest changed before draft creation; refusing mutation" >&2
+            exit 1
+          }
+          cat > "$RUNNER_TEMP/chat2api-release-notes.md" <<EOF
           ## chat2api ${SERVER}
 
           - Server Runtime: ${SERVER}
@@ -384,8 +391,11 @@ jobs:
             --verify-tag \
             --target "$SOURCE_SHA" \
             --title "chat2api v${SERVER}" \
-            --notes-file /tmp/release-notes.md \
+            --notes-file "$RUNNER_TEMP/chat2api-release-notes.md" \
             --generate-notes
+          # Evidence emitted only after this exact draft+asset creation succeeds.
+          echo "created=true" >> "$GITHUB_OUTPUT"
+          echo "manifest-sha=$actual_manifest_sha" >> "$GITHUB_OUTPUT"
 
       - name: Verify and publish complete immutable draft
         if: steps.gate.outputs.ready == 'true' && steps.candidate.outputs.superseded != 'true' && (steps.existing.outputs.action == 'create' || steps.existing.outputs.action == 'resume')
@@ -398,17 +408,45 @@ jobs:
           EXPECTED_ASSET_ID: ${{ steps.existing.outputs.asset-id }}
           EXISTING_MANIFEST_SHA: ${{ steps.existing.outputs.manifest-sha }}
           CREATED_MANIFEST_SHA: ${{ steps.manifest.outputs.manifest-sha }}
+          CREATED_THIS_RUN: ${{ steps.created.outputs.created }}
+          CREATED_RELEASE_MANIFEST_SHA: ${{ steps.created.outputs.manifest-sha }}
         shell: bash
         run: |
           set -euo pipefail
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$work/releases.json"
-          python scripts/chat2api_release_state.py inspect "$work/releases.json" "$TAG" > "$work/plan.json"
-          [[ "$(jq -r '.action' "$work/plan.json")" == "resume" ]] || {
-            echo "Expected complete unpublished draft; refusing to mutate release" >&2
+          # A just-created draft can be absent from the paginated listing for
+          # a short time even though creation/upload succeeded. Only this run's
+          # exact creation and manifest evidence may authorize observation retry.
+          # Any visible partial/conflicting draft or API failure still fails closed.
+          if [[ "$ACTION" == "create" ]]; then
+            [[ "$CREATED_THIS_RUN" == "true" && "$CREATED_MANIFEST_SHA" =~ ^sha256:[a-f0-9]{64}$ &&
+               "$CREATED_MANIFEST_SHA" == "$CREATED_RELEASE_MANIFEST_SHA" ]] || {
+              echo "Missing exact same-run draft creation evidence; refusing publication" >&2
+              exit 1
+            }
+            actual_manifest_sha="$(python scripts/chat2api_release_state.py manifest "$RUNNER_TEMP/chat2api-image-manifest/images.json" "$SOURCE_SHA" "$TAG")"
+            [[ "$actual_manifest_sha" == "$CREATED_MANIFEST_SHA" ]] || exit 1
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq '.sha')" == "$SOURCE_SHA" ]] || exit 1
+          elif [[ "$ACTION" != "resume" ]]; then
+            echo "Invalid publication action; refusing mutation" >&2
             exit 1
-          }
+          fi
+
+          for observation in 1 2 3 4; do
+            timeout --kill-after=5s 20s gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$work/releases.json"
+            python scripts/chat2api_release_state.py inspect "$work/releases.json" "$TAG" > "$work/plan.json"
+            observed_action="$(jq -r '.action' "$work/plan.json")"
+            if [[ "$observed_action" == "resume" ]]; then
+              break
+            fi
+            if [[ "$ACTION" != "create" || "$observed_action" != "create" || "$observation" == "4" ]]; then
+              echo "Expected complete unpublished draft; refusing to mutate release" >&2
+              exit 1
+            fi
+            echo "New draft not visible yet (observation ${observation}/4); retrying read-only listing in 3s."
+            sleep 3
+          done
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq '.sha')" == "$SOURCE_SHA" ]] || {
             echo "Release tag changed before publication; refusing mutation" >&2
             exit 1
