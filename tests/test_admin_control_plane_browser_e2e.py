@@ -243,6 +243,32 @@ def test_delegated_admin_browser_navigation_permissions_csrf_and_revocation(tmp_
                 root_context = browser.new_context()
                 root_page = root_context.new_page()
                 _login(root_page, base_url, root_username, root_password, "super_admin")
+                page_errors = []
+                root_page.on("pageerror", lambda error: page_errors.append(str(error)))
+                dashboard_url = base_url + "/api/admin/overview?view=dashboard"
+                with root_page.expect_response(dashboard_url) as overview_response:
+                    root_page.locator('button[data-view="overview"]').click()
+                overview = overview_response.value.json()
+                assert overview_response.value.ok
+                assert {"clients", "recent_requests", "telemetry", "models"} <= overview.keys()
+                assert "api_keys" not in overview and "recent_tests" not in overview
+                full = root_page.evaluate("() => fetch('/api/admin/overview').then(response => response.json())")
+                assert {"api_keys", "recent_tests"} <= full.keys()
+                with root_page.expect_response(dashboard_url) as playground_response:
+                    root_page.locator('button[data-view="playground"]').click()
+                assert playground_response.value.ok
+                assert not page_errors
+
+                # Playground is outside the Web 用户端 navigation group; its
+                # hashchange deliberately collapses that group. Restore the
+                # visible navigation state established by _login via the real
+                # summary control before exercising invitation management.
+                root_page.wait_for_function(
+                    "() => location.hash === '#playground' && !document.getElementById('web-user-nav-group').open"
+                )
+                web_group = root_page.locator("#web-user-nav-group")
+                web_group.locator("summary").click()
+                root_page.locator('[data-view="registration-invitations"]').wait_for(state="visible")
                 _check_mobile_invitation_registration(browser, root_page, base_url)
 
                 accounts = {

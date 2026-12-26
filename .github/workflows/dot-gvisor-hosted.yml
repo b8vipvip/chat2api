@@ -1,0 +1,54 @@
+name: Dot hosted gVisor acceptance
+# No schedules, production deployments or general CI gate. Same-repo PRs
+# changing this lane opt into validation; operators may dispatch explicitly.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/dot-gvisor-hosted.yml'
+      - 'scripts/dot_gvisor_hosted.sh'
+      - 'scripts/dot_gvisor_hosted_rootfs.py'
+      - 'tests/test_dot_gvisor_hosted.py'
+permissions:
+  contents: read
+
+jobs:
+  hosted-runsc:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify hosted-only lane guards
+        run: |
+          bash -n scripts/dot_gvisor_hosted.sh
+          python3 -m unittest discover -s tests -p 'test_dot_gvisor_hosted.py' -v
+      - name: Real runsc isolation on ephemeral GitHub-hosted VM
+        run: bash scripts/dot_gvisor_hosted.sh
+      - name: Default root:self expected-negative runtime regression
+        env:
+          DOT_HOSTED_EXPECT_DEFAULT_FAILURE: '1'
+        run: |
+          python3 -c 'import cryptography; print("cryptography", cryptography.__version__)'
+          python3 -m scripts.dot_gvisor_hosted_rootfs
+          echo 'Expected default-rootfs negative confirmed; default is NOT a persistent runtime.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Real dedicated runsc encrypted rootfs lifecycle (mandatory positive gate)
+        env:
+          DOT_HOSTED_ROOTFS_RUNTIME: runsc-dot-rootfs
+        run: |
+          # Official gVisor rootfs docs: disabling its extra tmpfs overlay
+          # permits writes to the container's own Docker writable layer.
+          # Use a dedicated runtime alias; do not change the default runtime,
+          # the Docker host bind mounts or any network/capability policy.
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = X64
+          sudo /usr/libexec/chat2api-hosted-gvisor/runsc install --runtime=runsc-dot-rootfs -- --overlay2=none
+          sudo systemctl reload docker
+          sudo python3 -c 'import json; r=json.load(open("/etc/docker/daemon.json"))["runtimes"]["runsc-dot-rootfs"]; assert r["path"]=="/usr/libexec/chat2api-hosted-gvisor/runsc" and r["runtimeArgs"]==["--overlay2=none"]; print("PASS: dedicated verified rootfs runtime args")'
+          python3 -m scripts.dot_gvisor_hosted_rootfs
+          echo 'Hosted dedicated runsc encrypted rootfs lifecycle passed; NOT production acceptance.' >> "$GITHUB_STEP_SUMMARY"

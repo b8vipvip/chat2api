@@ -13,6 +13,7 @@ GITHUB_HTTPS_URL="https://github.com/b8vipvip/chat2api.git"
 GITHUB_SSH_URL="git@github.com:b8vipvip/chat2api.git"
 GITHUB_KNOWN_HOSTS_FILE=""
 TEMP_SCRIPT=""
+TEMP_INSTALLER=""
 REQUEST_ID=""
 TARGET_COMMIT=""
 TARGET_VERSION=""
@@ -86,6 +87,7 @@ cleanup() {
   local rc=$?
   trap - EXIT
   [[ -n "$TEMP_SCRIPT" ]] && rm -f -- "$TEMP_SCRIPT" || true
+  [[ -n "$TEMP_INSTALLER" ]] && rm -f -- "$TEMP_INSTALLER" || true
   [[ -n "$GITHUB_KNOWN_HOSTS_FILE" ]] && rm -f -- "$GITHUB_KNOWN_HOSTS_FILE" || true
   if [[ "$MANUAL_BOOTSTRAP" == "true" && "$PATH_WAS_ACTIVE" == "true" ]]; then
     systemctl start chat2api-admin-update.path || log "warning: could not restart chat2api-admin-update.path"
@@ -272,10 +274,13 @@ if [[ "$FINAL_STATUS" != "succeeded" ]]; then
   exit 1
 fi
 
-# Reinstall the unit from the new checkout. The stable systemd entrypoint is
-# now this bootstrap launcher; future updates will always execute fresh code.
-if [[ -f "$APP_DIR/scripts/install_chat2api_server_updater.sh" ]]; then
-  if bash "$APP_DIR/scripts/install_chat2api_server_updater.sh"; then
+# Reinstall the unit using the same immutable main commit as the updater,
+# not an older checkout restored from a pin (whose installer could overwrite
+# the just-verified deployment receipt).
+if git -C "$APP_DIR" cat-file -e "${TARGET_COMMIT}:scripts/install_chat2api_server_updater.sh"; then
+  if TEMP_INSTALLER="$(mktemp "${DATA_DIR}/.chat2api-installer.XXXXXX.sh")" &&
+      git -C "$APP_DIR" show "${TARGET_COMMIT}:scripts/install_chat2api_server_updater.sh" >"$TEMP_INSTALLER" &&
+      APP_DIR="$APP_DIR" bash "$TEMP_INSTALLER"; then
     log "systemd updater unit now points to the stable bootstrap launcher"
   else
     log "warning: update succeeded, but the updater unit could not be reinstalled"

@@ -404,6 +404,18 @@ def test_host_updater_build_fallback_is_narrow_and_preserves_no_cache(
     end = updater.index("\nservice_container_ids() {", start)
     functions = updater[start:end]
 
+    # The updater now binds image provenance to its exact helper from Git.
+    # Use a disposable real commit, not a fabricated target ref.
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    helper = scripts / "chat2api_image_receipt.py"
+    helper.write_bytes((ROOT / "scripts" / helper.name).read_bytes())
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "scripts/chat2api_image_receipt.py"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "commit", "-qm", "image receipt helper"], cwd=tmp_path, check=True)
+    target = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     docker = bin_dir / "docker"
@@ -412,6 +424,14 @@ def test_host_updater_build_fallback_is_narrow_and_preserves_no_cache(
 set -Eeuo pipefail
 printf '%s\\n' "$*" >> "$DOCKER_CALLS"
 if [[ "$*" == "compose config -q" ]]; then
+  exit 0
+fi
+if [[ "$*" == "compose config --format json" ]]; then
+  echo '{"name":"test-project","services":{"chat2api":{"image":"chat2api:local"}}}'
+  exit 0
+fi
+if [[ "$*" == "image inspect --format {{.Id}} chat2api:local" ]]; then
+  echo sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   exit 0
 fi
 if [[ "$*" == *"compose build"* && "$*" != *"VIDEO_RENDERER_BASE_IMAGE="* ]]; then
@@ -438,10 +458,11 @@ exit 0
             "set -Eeuo pipefail",
             "APP_DIR=" + shlex.quote(str(tmp_path)),
             "USE_BUILD_CACHE=false",
-            'TARGET_COMMIT="0123456789abcdef0123456789abcdef01234567"',
+            "TARGET_COMMIT=" + shlex.quote(target),
             'log() { printf "%s\\n" "$*" >&2; }',
             functions,
             "build_new_image",
+            'printf "prepared_source=%s\\n" "$PREPARED_IMAGE_SOURCE"',
         ]
     )
     result = subprocess.run(
@@ -458,7 +479,9 @@ exit 0
     assert "--no-cache" in recorded[1]
     if expect_fallback:
         assert result.returncode == 0, result.stderr
-        assert len(recorded) == 3
+        assert len(recorded) == 5
+        assert recorded[3:] == ["compose config --format json", "image inspect --format {{.Id}} chat2api:local"]
+        assert "prepared_source=local-build-renderer-mirror-no-cache" in result.stdout
         assert "--no-cache" in recorded[2]
         assert "VIDEO_RENDERER_BASE_IMAGE=public.ecr.aws/docker/library/ubuntu:24.04" in recorded[2]
     else:
@@ -491,3 +514,29 @@ def test_terminal_bootstrap_blocks_console_before_status_is_written(tmp_path):
         assert response.status_code == 409
         assert not (tmp_path / update_patch.UPDATE_REQUEST_NAME).exists()
         assert not (tmp_path / update_patch.UPDATE_STATUS_NAME).exists()
+
+
+def test_status_payload_distinguishes_prepared_and_deployed_image_sources(tmp_path):
+    status_path = tmp_path / update_patch.UPDATE_STATUS_NAME
+    status_path.write_text(json.dumps({
+        "status": "succeeded",
+        "prepared_image_source": "local-build-cache",
+        "deployed_image_source": "local-build-cache",
+    }), encoding="utf-8")
+    payload = update_patch._status_payload(app_for(tmp_path))
+    assert payload["prepared_image_source"] == payload["deployed_image_source"] == "local-build-cache"
+    status_path.write_text(json.dumps({
+        "status": "failed",
+        "prepared_image_source": "ghcr-verified",
+        "deployed_image_source": "ghcr-verified",
+    }), encoding="utf-8")
+    payload = update_patch._status_payload(app_for(tmp_path))
+    assert payload["prepared_image_source"] == "ghcr-verified"
+    assert payload["deployed_image_source"] == ""
+    status_path.write_text(json.dumps({
+        "status": "succeeded",
+        "prepared_image_source": {"unexpected": "value"},
+        "deployed_image_source": "arbitrary-untrusted-value",
+    }), encoding="utf-8")
+    payload = update_patch._status_payload(app_for(tmp_path))
+    assert payload["prepared_image_source"] == payload["deployed_image_source"] == ""

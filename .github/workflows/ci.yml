@@ -448,8 +448,55 @@ jobs:
               sudo mv "$source" "$source.disabled"
             fi
           done
+      - name: Identify exact installed Playwright version
+        id: playwright-version
+        run: |
+          version="$(python -c 'from importlib.metadata import version; print(version("playwright"))')"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Browser archives alone are cacheable. OS dependencies still have to
+      # be installed on each fresh runner, regardless of the cache result.
+      - name: Restore exact Playwright browser archives
+        id: playwright-cache
+        # A cache service failure is a miss, never a reason to skip install.
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: 3
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-ubuntu-24.04-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-version.outputs.version }}
+      - name: Install Chromium, Firefox and WebKit OS dependencies
+        run: bash scripts/install_ci_playwright.sh deps
       - name: Install Chromium, Firefox and WebKit for browser E2E
-        run: python -m playwright install --with-deps chromium firefox webkit
+        # Always let the exact installed Playwright package check/install all
+        # three engines, even on a cache hit or an interrupted restore.
+        run: bash scripts/install_ci_playwright.sh browsers
+      - name: Verify all three installed browser engines launch
+        id: playwright-smoke
+        run: |
+          timeout --kill-after=15s 2m python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as playwright:
+              for name in ("chromium", "firefox", "webkit"):
+                  browser = getattr(playwright, name).launch(headless=True, timeout=30000)
+                  try:
+                      page = browser.new_page()
+                      page.set_content("<title>browser install smoke</title>")
+                      assert page.title() == "browser install smoke", name
+                  finally:
+                      browser.close()
+          PY
+      # Seed a reusable cache only from a successful exact browser setup on
+      # trusted main. Other shards/PRs still download normally on a miss.
+      - name: Save exact verified Playwright browser archives
+        if: success() && steps.playwright-smoke.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 0 && steps.playwright-cache.outputs.cache-hit != 'true'
+        # Cache storage is an optimization; the mandatory test still runs.
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-ubuntu-24.04-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-version.outputs.version }}
       - name: Download deterministic shard plan
         uses: actions/download-artifact@v4
         with:
