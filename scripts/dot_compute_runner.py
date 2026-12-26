@@ -1741,6 +1741,9 @@ def desktop_sandbox_command(name,image,owner=None,task=None,base_image=None,rest
         except (rootfs_lifecycle.RootfsLifecycleError, ValueError) as exc:
             raise Rejected("Restored rootfs image failed task-bound verification") from exc
     if DESKTOP_ROOTFS_IMAGE_READY:
+        # tmpfs obscures the image directory ownership. Keep private mode 0700
+        # but explicitly assign it to the existing unprivileged desktop user.
+        private_owner=",uid=65532,gid=65532"
         mounts=[
             "/home/dot/runtime:rw,nosuid,nodev,noexec,size=16m,mode=700",
             "/home/dot/cache:rw,nosuid,nodev,noexec,size=64m,mode=700",
@@ -1753,7 +1756,7 @@ def desktop_sandbox_command(name,image,owner=None,task=None,base_image=None,rest
             "/home/dot/shell-history:rw,nosuid,nodev,noexec,size=8m,mode=700",
         ]
         for mount in mounts:
-            docker_options.extend(["--tmpfs",mount])
+            docker_options.extend(["--tmpfs",mount+private_owner])
         docker_options.extend([
             "--env","HISTFILE=/home/dot/shell-history/bash_history",
             "--env","PYTHON_HISTORY=/home/dot/shell-history/python_history",
@@ -1781,7 +1784,7 @@ def desktop_sandbox_command(name,image,owner=None,task=None,base_image=None,rest
             ])
         else:
             docker_options.extend([
-                "--tmpfs","/home/dot/workspace:rw,nosuid,nodev,noexec,size=128m,mode=700",
+                "--tmpfs","/home/dot/workspace:rw,nosuid,nodev,noexec,size=128m,mode=700"+private_owner,
                 "--env","DOT_DESKTOP_ROOTFS_REQUIRED=0",
             ])
     # Docker run options must precede its image operand. Everything after the

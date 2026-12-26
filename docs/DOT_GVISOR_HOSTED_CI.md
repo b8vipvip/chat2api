@@ -101,3 +101,23 @@ ancestor permission metadata, verifies the pinned tarball and installed
 executable bytes, then executes the production executable identity verifier.
 If the ancestry is not trusted the job fails before installation; it does not
 repermission existing host directories or weaken the production runtime guard.
+
+## Actual hosted desktop startup/GUI gate
+
+A dedicated hosted step tests the real desktop Docker argv and child IPC,
+without any user data. The old private tmpfs argv is recreated by removing
+only the explicit uid/gid options; it must demonstrate actual mode-0700,
+root-owned mounts inaccessible to the unprivileged desktop UID and a precise
+old desktop start permission refusal. Any unexpected old success or
+unrelated error fails the baseline probe rather than claiming a fix.
+
+The corrected production argv must keep all mount sizes, mode 0700,
+nosuid/nodev/noexec flags, unprivileged UID 65532, dropped capabilities,
+networklessness and no host bind mounts, and explicitly assign only the
+private tmpfs owner to UID/GID 65532. The actual dedicated runsc desktop
+controller starts its Xvfb/Openbox child and returns an 800x450 JPEG over
+private IPC; opening the allowlisted calculator must create a visible
+changed GUI frame; a stale observed-frame click must be refused; the actual
+synthetic task teardown must remove its container. The probe uses only
+synthetic state and exact task-scoped cleanup and does not claim real
+production, remote user control, or full GUI save/restore acceptance.

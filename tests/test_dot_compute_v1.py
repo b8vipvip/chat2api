@@ -1573,7 +1573,7 @@ def test_desktop_rootfs_sandbox_is_writable_only_with_opt_in_and_ready_image(mon
     assert "chat2api.dot.task="+task in command
     assert "chat2api.dot.base_image="+image in command
     assert not any(value.startswith("/home/dot/workspace:") for value in command)
-    assert "/home/dot/workspace/.ssh:rw,nosuid,nodev,noexec,size=16m,mode=700" in command
+    assert "/home/dot/workspace/.ssh:rw,nosuid,nodev,noexec,size=16m,mode=700,uid=65532,gid=65532" in command
     assert "--mount" not in command and "-v" not in command
 
 

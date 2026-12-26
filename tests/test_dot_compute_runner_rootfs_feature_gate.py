@@ -69,7 +69,7 @@ def _assert_desktop_argv(command, image):
                  "--security-opt=no-new-privileges", "--user=65532:65532"):
         assert flag in options
     assert "--privileged" not in options and "--mount" not in options and "-v" not in options
-    assert "/home/dot/workspace/.ssh:rw,nosuid,nodev,noexec,size=16m,mode=700" in options
+    assert "/home/dot/workspace/.ssh:rw,nosuid,nodev,noexec,size=16m,mode=700,uid=65532,gid=65532" in options
     assert "HISTFILE=/home/dot/shell-history/bash_history" in options
     return options
 
@@ -89,7 +89,7 @@ def test_desktop_rootfs_fresh_and_readonly_options_precede_image(monkeypatch):
     options = _assert_desktop_argv(runner.desktop_sandbox_command(NAME, BASE), BASE)
     assert "--read-only" in options and "--rm" in options
     assert "DOT_DESKTOP_ROOTFS_REQUIRED=0" in options
-    assert "/home/dot/workspace:rw,nosuid,nodev,noexec,size=128m,mode=700" in options
+    assert "/home/dot/workspace:rw,nosuid,nodev,noexec,size=128m,mode=700,uid=65532,gid=65532" in options
 
 
 def test_desktop_start_uses_verified_immutable_restored_image_and_final_argv(monkeypatch):
@@ -157,3 +157,21 @@ def test_desktop_rejects_unverified_local_images_tags_and_changed_identity(monke
     monkeypatch.setenv("DOT_DESKTOP_ROOTFS_ENABLED", "0")
     with pytest.raises(runner.Rejected, match="exact enabled desktop base"):
         runner.desktop_sandbox_command(NAME, BASE, OWNER, TASK, BASE, IMAGE_ID)
+
+
+def test_private_desktop_tmpfs_owner_matches_unprivileged_user(monkeypatch):
+    _enable_rootfs(monkeypatch)
+    for rootfs in ("1","0"):
+        monkeypatch.setenv("DOT_DESKTOP_ROOTFS_ENABLED",rootfs)
+        args=runner.desktop_sandbox_command(NAME,BASE,OWNER,TASK,BASE)
+        index=args.index(BASE)
+        options=args[:index]
+        private=[options[i+1] for i,value in enumerate(options[:-1])
+                 if value=="--tmpfs" and options[i+1].startswith("/home/dot/")]
+        assert len(private)==(9 if rootfs=="1" else 10)
+        for mount in private:
+            assert mount.endswith(",mode=700,uid=65532,gid=65532")
+            assert all(flag in mount for flag in ("rw","nosuid","nodev","noexec"))
+        assert "--user=65532:65532" in options and "--cap-drop=ALL" in options
+        assert "--network=none" in options and "--privileged" not in options
+        assert "/tmp:rw,nosuid,nodev,noexec,size=96m,mode=1777" in options
