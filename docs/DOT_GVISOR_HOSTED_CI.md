@@ -94,3 +94,10 @@ the runner's exact task-bound ID/runtime guard, and runs the immutable
 restored image receipt returned by the real lifecycle. Only the application
 payload is a synthetic Python file operation; the GUI/desktop IPC/session
 controller itself is not exercised in this lane.
+
+The hosted executable is installed only in a newly absent subdirectory beneath
+canonical root-owned non-group/world-writable `/usr/libexec`. The lane reports
+ancestor permission metadata, verifies the pinned tarball and installed
+executable bytes, then executes the production executable identity verifier.
+If the ancestry is not trusted the job fails before installation; it does not
+repermission existing host directories or weaken the production runtime guard.

@@ -51,11 +51,45 @@ tar -xjf "$archive" --no-same-owner -C "$scratch/runtime"
 test -x "$scratch/runtime/runsc"
 test -d "$scratch/runtime/gvisor-bin"
 # From this point only pinned, verified upstream binaries receive sudo.
-sudo install -d -m 0755 /opt/chat2api-hosted-gvisor
-sudo cp -a "$scratch/runtime/." /opt/chat2api-hosted-gvisor/
-sudo chown -R root:root /opt/chat2api-hosted-gvisor
-sudo chmod -R a+rX,go-w /opt/chat2api-hosted-gvisor
-readonly runsc=/opt/chat2api-hosted-gvisor/runsc
+# /opt can be runner-owned on hosted Ubuntu. Do not relax the production
+# guard or chmod any existing parent: use a fresh directory beneath a
+# verified canonical root-owned system ancestry.
+readonly runtime_dir=/usr/libexec/chat2api-hosted-gvisor
+python3 - "$runtime_dir" <<'PY'
+import os
+from pathlib import Path
+import stat
+import sys
+
+target = Path(sys.argv[1])
+if os.path.lexists(target):
+    raise SystemExit("FAIL: dedicated hosted runtime directory already exists")
+for parent in target.parents:
+    meta = parent.stat()
+    mode = stat.S_IMODE(meta.st_mode)
+    print(f"Hosted runtime parent: {parent} uid={meta.st_uid} mode={mode:04o}", flush=True)
+    if (parent.resolve(strict=True) != parent or not stat.S_ISDIR(meta.st_mode)
+            or meta.st_uid != 0 or mode & 0o022):
+        raise SystemExit("FAIL: hosted runtime install ancestry is not trusted")
+PY
+sudo mkdir --mode=0755 -- "$runtime_dir"
+sudo cp -a "$scratch/runtime/." "$runtime_dir/"
+# Only our newly created, previously absent directory is modified.
+sudo chown -R root:root "$runtime_dir"
+sudo chmod -R a+rX,go-w "$runtime_dir"
+readonly runsc="$runtime_dir/runsc"
+# The tarball was already checked against the pinned release hash. Confirm
+# installed binary bytes too, then execute the unmodified production verifier.
+source_sha=$(sha256sum "$scratch/runtime/runsc" | cut -d ' ' -f1)
+installed_sha=$(sha256sum "$runsc" | cut -d ' ' -f1)
+[[ "$source_sha" =~ ^[0-9a-f]{64}$ && "$installed_sha" == "$source_sha" ]]
+printf 'Verified installed runsc executable SHA256=%s\n' "$installed_sha"
+python3 - "$runsc" <<'PY'
+import sys
+from scripts.dot_rootfs_runtime import verify_executable
+identity = verify_executable(sys.argv[1], check_version=True)
+print("PASS: production executable ancestry/identity verifier", identity.path)
+PY
 "$runsc" --version
 sudo "$runsc" install
 sudo systemctl reload docker
