@@ -33,16 +33,16 @@ def test_runtime_contract_exposes_request_v6_plus_network_evidence():
     preflight = (EXT / "background_runtime_preflight_v48.js").read_text(encoding="utf-8")
     contract = (EXT / "content_runtime_contract_v48.js").read_text(encoding="utf-8")
     marker = (EXT / "content_bundle_marker_v48.js").read_text(encoding="utf-8")
-    assert 'CHROME_BRIDGE_BUNDLE_VERSION = "0.22.427"' in runtime
+    assert 'CHROME_BRIDGE_BUNDLE_VERSION = "0.22.428"' in runtime
     assert '"network_response_recovery": True' in runtime
-    assert 'const REQUIRED_BUNDLE = "0.22.427"' in preflight
+    assert 'const REQUIRED_BUNDLE = "0.22.428"' in preflight
     assert '"content_network_stream_recovery_v55.js"' in preflight
     assert '"content_request_v6.js"' in preflight
-    assert 'const REQUIRED_BUNDLE = "0.22.427"' in contract
+    assert 'const REQUIRED_BUNDLE = "0.22.428"' in contract
     assert 'request_v6' in contract
     assert 'network_stream_recovery_v55' in contract
     assert 'semanticHelper?.timer == null' in contract
-    assert 'bundle: "0.22.427"' in marker
+    assert 'bundle: "0.22.428"' in marker
 
 def test_native_rich_sidecar_does_not_replace_request_v6_terminal():
     manifest = json.loads((EXT / "manifest.json").read_text(encoding="utf-8"))
@@ -314,3 +314,44 @@ def test_structured_invisible_wrapper_shape_is_exact_same_stream_error_only():
     request = (EXT / "content_request_v6.js").read_text(encoding="utf-8")
     assert 'wrapperVisibility==="node-not-visible" ? observeInvisibleWrapper(node) : null' in request
     assert 'active.nativeStructuredWrapperObservation=observationGate && observation ? observation : null' in request
+
+
+def test_structured_hidden_wrapper_detail_is_only_exact_observed_shape():
+    from app.broker import _merge_request_v6_dispatch_diagnostics, _worker_terminal_error_provenance
+
+    key = "native_structured_wrapper_observation_v1"
+    shape = {"tag": "div", "box": "zero-both", "display": "none", "ancestry": "hidden-or-aria",
+             "children": "empty", "attrs": "unknown", "class_kind": "absent", "owner": "widget"}
+    detail = {"hidden_origin": "self-hidden", "attr_shape": "hidden-only-empty", "parent_ancestry": "clear"}
+    diag = {"native_structured_abort_gate": "structured-coverage-widget-wrapper-node-not-visible",
+            "native_boundary_candidate_kind": "fresh-roleless-compact-div-v248",
+            "network_stream_id": "same", "network_unverified_stream_id": "same", "network_terminal_stream_id": "same",
+            key: {**shape, "hidden_detail": detail}}
+    event = {"type": "chat.error", "error_code": "network_stream_unverified_terminal", "diagnostics": diag}
+    assert _worker_terminal_error_provenance(event)[key] == {**shape, "hidden_detail": detail}
+    # Original eight-field producer remains supported during rolling upgrade.
+    assert _worker_terminal_error_provenance({**event, "diagnostics": {**diag, key: shape}})[key] == shape
+    for field, value in (("tag", "span"), ("box", "positive"), ("display", "contents"),
+                         ("ancestry", "clear"), ("children", "text"), ("attrs", "forbidden"),
+                         ("class_kind", "unknown"), ("owner", "outer")):
+        bad = {**shape, field: value, "hidden_detail": detail}
+        assert key not in _worker_terminal_error_provenance({**event, "diagnostics": {**diag, key: bad}})
+    for field in detail:
+        for value in ("private raw value", {"raw": "private"}, 1, None):
+            bad = {**shape, "hidden_detail": {**detail, field: value}}
+            assert key not in _worker_terminal_error_provenance({**event, "diagnostics": {**diag, key: bad}})
+        omitted = {name: value for name, value in detail.items() if name != field}
+        assert key not in _worker_terminal_error_provenance({**event, "diagnostics": {
+            **diag, key: {**shape, "hidden_detail": omitted}}})
+    for bad in ({**detail, "raw": "private"}, None, ["self-hidden", "hidden-only-empty", "clear"]):
+        assert key not in _worker_terminal_error_provenance({**event, "diagnostics": {
+            **diag, key: {**shape, "hidden_detail": bad}}})
+    for patch in ({"network_stream_id": "other"}, {"network_unverified_stream_id": "old"},
+                  {"network_terminal_stream_id": "old"}, {"native_boundary_candidate_kind": "fresh-roleless-short-answer-v245"},
+                  {"native_structured_abort_gate": "structured-coverage-header-absent-wrapper-node-not-visible"}):
+        assert key not in _worker_terminal_error_provenance({**event, "diagnostics": {**diag, **patch}})
+    for patch in ({"type": "chat.completed"}, {"error_code": "unrelated"}):
+        assert key not in _worker_terminal_error_provenance({**event, **patch})
+    dispatch = {}
+    _merge_request_v6_dispatch_diagnostics(dispatch, diag)
+    assert key not in dispatch

@@ -1149,11 +1149,11 @@ def test_broker_state_lost_recovery_does_not_emit_terminal_before_telemetry_pers
         original_upsert = app.state.telemetry.upsert
         failed_writes = {"remaining": 2}
 
-        async def fail_stalled_writes(record):
+        async def fail_stalled_writes(record, **kwargs):
             if record.get("status") == "stalled" and failed_writes["remaining"]:
                 failed_writes["remaining"] -= 1
                 raise OSError("simulated telemetry disk failure")
-            return await original_upsert(record)
+            return await original_upsert(record, **kwargs)
 
         app.state.telemetry.upsert = fail_stalled_writes
 

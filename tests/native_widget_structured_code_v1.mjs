@@ -191,6 +191,29 @@ function makeFixture(variant="good"){
       if(variant==="native-header-observe-unavailable") {extra.rectError=true;extra.styleError=true;}
       outer.append(extra);
     }
+    if(variant.startsWith("native-header-hidden-detail-")) {
+      const extra=new El("div",{hidden:""});extra.zeroBox=true;
+      extra.rect={width:0,height:0};extra.style.display="none";
+      if(variant==="native-header-hidden-detail-keyword")extra.attrs.hidden="hidden";
+      if(variant==="native-header-hidden-detail-other")extra.attrs.hidden="private value";
+      if(variant==="native-header-hidden-detail-aria")extra.attrs={"aria-hidden":"true"};
+      if(variant==="native-header-hidden-detail-pair")extra.attrs["aria-hidden"]="true";
+      if(variant==="native-header-hidden-detail-style")extra.attrs.style="display: none;";
+      if(variant==="native-header-hidden-detail-style-other")extra.attrs.style="private style";
+      if(variant==="native-header-hidden-detail-aria-style")extra.attrs={"aria-hidden":"true",style:"display:none"};
+      if(variant==="native-header-hidden-detail-triple")extra.attrs={"hidden":"","aria-hidden":"true",style:"display:none;"};
+      if(variant==="native-header-hidden-detail-event")extra.attrs.onclick="private event";
+      if(variant==="native-header-hidden-detail-identity")extra.attrs.id="private id";
+      if(variant==="native-header-hidden-detail-interactive")extra.attrs.tabindex="-1";
+      if(variant==="native-header-hidden-detail-unknown")extra.attrs["data-private-unknown"]="private attr";
+      if(variant==="native-header-hidden-detail-text")extra.append(new Text("private text"));
+      if(variant==="native-header-hidden-detail-element")extra.append(new El("span",{},["private child"]));
+      if(variant==="native-header-hidden-detail-forbidden")extra.attrs.role="group";
+      if(variant==="native-header-hidden-detail-class")extra.attrs.class="private class";
+      if(variant==="native-header-hidden-detail-parent-hidden")widget.attrs.hidden="";
+      if(variant==="native-header-hidden-detail-not-direct")outer.append(extra);
+      else widget.append(extra);
+    }
     if(variant==="native-header-unknown-attr")header.attrs["data-other"]="unknown";
     if(variant==="native-header-editable")header.attrs.contenteditable="true";
     if(variant==="native-header-missing-editable")delete header.attrs.contenteditable;
@@ -441,4 +464,35 @@ for(const [variant,expectedShape] of Object.entries(observations)) {
 const unrelated=makeFixture("native-header-foreign-editable"),otherObservations=[];
 assert.equal(ctx.proof(unrelated,unrelated,(reason,shape)=>otherObservations.push([reason,shape])),"");
 assert.deepEqual(JSON.parse(JSON.stringify(otherObservations)),[["structured-coverage-widget-wrapper-identity",null]]);
+const observedHiddenBase={tag:"div",box:"zero-both",display:"none",ancestry:"hidden-or-aria",children:"empty",attrs:"unknown",class_kind:"absent",owner:"widget"};
+const knownHiddenDetails={
+  "empty":["self-hidden","hidden-only-empty"],
+  "keyword":["self-hidden","hidden-only-keyword"],
+  "other":["self-hidden","hidden-only-other"],
+  "aria":["self-aria","aria-only-true"],
+  "pair":["self-both","hidden-aria-pair"],
+  "style":["self-hidden","hidden-style-pair"],
+  "style-other":["self-hidden","hidden-style-other"],
+  "aria-style":["self-aria","aria-style-pair"],
+  "triple":["self-both","hidden-aria-style"],
+  "event":["self-hidden","forbidden-event"],
+  "identity":["self-hidden","forbidden-identity"],
+  "interactive":["self-hidden","forbidden-interactive"],
+  "unknown":["self-hidden","other-multiple"],
+};
+for(const [suffix,[origin,attrs]] of Object.entries(knownHiddenDetails)) {
+  const bad=makeFixture("native-header-hidden-detail-"+suffix),observed=[];
+  assert.equal(ctx.proof(bad,bad,(reason,shape)=>observed.push([reason,shape])),"",suffix);
+  assert.deepEqual(JSON.parse(JSON.stringify(observed)),[["structured-coverage-widget-wrapper-node-not-visible",{
+    ...observedHiddenBase,hidden_detail:{hidden_origin:origin,attr_shape:attrs,parent_ancestry:"clear"}
+  }]],suffix);
+  assert.equal(JSON.stringify(observed).includes("private"),false,suffix);
+}
+for(const suffix of ["text","element","forbidden","class","not-direct","parent-hidden"]) {
+  const bad=makeFixture("native-header-hidden-detail-"+suffix),observed=[];
+  assert.equal(ctx.proof(bad,bad,(reason,shape)=>observed.push([reason,shape])),"",suffix);
+  assert.equal(observed.length,1,suffix);
+  assert.equal(Boolean(observed[0][1]?.hidden_detail),false,suffix);
+  assert.equal(JSON.stringify(observed).includes("private"),false,suffix);
+}
 console.log("native exact CodeMirror widget proof: full same-source Markdown and fail-closed boundaries passed");
