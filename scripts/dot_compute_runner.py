@@ -1695,11 +1695,23 @@ def desktop_exchange(process, command, client, cancel_event=None):
     raise TimeoutError("Desktop IPC deadline")
 
 
-def desktop_sandbox_command(name,image,owner=None,task=None,base_image=None):
+def desktop_sandbox_command(name,image,owner=None,task=None,base_image=None,restored_image=None):
+    # Generic sandbox_command continues to validate only digest-pinned registry
+    # images. A restored image is a separate, task-bound internal receipt.
     command=sandbox_command(name,image)
     command[command.index("--ulimit=fsize=1048576:1048576")]="--ulimit=fsize=25165824:25165824"
-    if desktop_rootfs_enabled() and not DESKTOP_ROOTFS_IMAGE_READY:
+    rootfs_enabled=desktop_rootfs_enabled()
+    docker_options=[]
+    run_image=image
+    if rootfs_enabled and not DESKTOP_ROOTFS_IMAGE_READY:
         raise Rejected("DOT_DESKTOP_ROOTFS_ENABLED requires a rootfs-ready desktop image")
+    if restored_image is not None:
+        if not rootfs_enabled or not DESKTOP_ROOTFS_IMAGE_READY or base_image!=image:
+            raise Rejected("Restored rootfs image requires the exact enabled desktop base image")
+        try:
+            run_image=rootfs_lifecycle.verify_restored_image_id(restored_image,owner,task,base_image)
+        except (rootfs_lifecycle.RootfsLifecycleError, ValueError) as exc:
+            raise Rejected("Restored rootfs image failed task-bound verification") from exc
     if DESKTOP_ROOTFS_IMAGE_READY:
         mounts=[
             "/home/dot/runtime:rw,nosuid,nodev,noexec,size=16m,mode=700",
@@ -1713,19 +1725,21 @@ def desktop_sandbox_command(name,image,owner=None,task=None,base_image=None):
             "/home/dot/shell-history:rw,nosuid,nodev,noexec,size=8m,mode=700",
         ]
         for mount in mounts:
-            command.extend(["--tmpfs",mount])
-        command.extend([
+            docker_options.extend(["--tmpfs",mount])
+        docker_options.extend([
             "--env","HISTFILE=/home/dot/shell-history/bash_history",
             "--env","PYTHON_HISTORY=/home/dot/shell-history/python_history",
             "--env","LESSHISTFILE=/home/dot/shell-history/lesshst",
         ])
-        if desktop_rootfs_enabled():
-            if not all(isinstance(value,str) and value for value in (owner,task,base_image)):
-                raise Rejected("Rootfs-enabled desktop requires owner/task/base-image labels")
+        if rootfs_enabled:
+            if (not isinstance(owner,str) or not re.fullmatch(r"[0-9a-f]{64}",owner)
+                    or not isinstance(task,str) or not re.fullmatch(r"[0-9a-f-]{36}",task)
+                    or not isinstance(base_image,str) or base_image!=image):
+                raise Rejected("Rootfs-enabled desktop requires exact owner/task/base-image labels")
             command.remove("--rm")
             command.remove("--read-only")
             command[command.index("--ulimit=fsize=25165824:25165824")]="--ulimit=fsize=1073741824:1073741824"
-            command.extend([
+            docker_options.extend([
                 "--env","DOT_DESKTOP_ROOTFS_REQUIRED=1",
                 "--label","chat2api.dot.desktop=1",
                 "--label","chat2api.dot.owner="+owner,
@@ -1733,10 +1747,18 @@ def desktop_sandbox_command(name,image,owner=None,task=None,base_image=None):
                 "--label","chat2api.dot.base_image="+base_image,
             ])
         else:
-            command.extend([
+            docker_options.extend([
                 "--tmpfs","/home/dot/workspace:rw,nosuid,nodev,noexec,size=128m,mode=700",
                 "--env","DOT_DESKTOP_ROOTFS_REQUIRED=0",
             ])
+    # Docker run options must precede its image operand. Everything after the
+    # image belongs to timeout/the desktop process, never Docker. Build that
+    # final argv here rather than trimming a generic sandbox command later.
+    image_index=command.index("--entrypoint")+2
+    command[image_index:]=[
+        *docker_options,run_image,"--signal=KILL",session_timeout_arg(),
+        "python3","-I","-B","/opt/dot/desktop.py",
+    ]
     return command
 
 
@@ -2018,10 +2040,7 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         if len(SESSIONS)+len(DESKTOP_SESSIONS)>=MAX_SESSIONS:
             raise Rejected("Desktop capacity reached")
         name="dot-"+uuid.uuid4().hex
-        image_to_run=rootfs_image or image_digest
-        cmd=desktop_sandbox_command(name,image_to_run,owner,task,image_digest)
-        idx=cmd.index("30s")
-        cmd[idx:]=[session_timeout_arg(),"python3","-I","-B","/opt/dot/desktop.py"]
+        cmd=desktop_sandbox_command(name,image_digest,owner,task,image_digest,rootfs_image)
         proc=start_session_process(cmd,name)
         session={"task":task,"name":name,"process":proc,"created":time.monotonic(),"last":time.monotonic(),
                  "image":image_digest,"io_lock":threading.Lock(),"autosave_thread":None,"autosave_cancel":None}

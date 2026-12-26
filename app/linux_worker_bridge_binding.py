@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import secrets
 import threading
@@ -93,6 +94,7 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
     tickets = WorkerBridgeBindingTicketStore()
     app.state.worker_bridge_binding_tickets = tickets
     app.state.linux_worker_bridge_binding_installed = True
+    claim_locks: dict[str, asyncio.Lock] = {}
 
     # Match LinuxWorkerStore.record_extension_status inputs, excluding only
     # sampling times. Status edges sync immediately, steady telemetry at 10s.
@@ -226,6 +228,8 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
         if worker.get("slot_cleanup"):
             raise HTTPException(409, "Worker 正在清理，暂停绑定")
         meta = worker.get("metadata") or {}
+        if meta.get("provision_state") == "deprovisioning":
+            raise HTTPException(409, "Worker 正在清理，暂停绑定")
         if worker.get("enabled") is False or meta.get("controller_only"):
             raise HTTPException(409, "Worker is disabled or has not been created")
         if not meta.get("worker_scoped"):
@@ -316,6 +320,23 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
         if not worker or worker.get("revoked_at"):
             raise HTTPException(409, "Worker is unavailable")
 
+        # Serialize consumed-ticket claims against scoped device lifecycle
+        # operations. A second ticket may be issued while a first claim is
+        # still awaiting durable registry/pairing writes.
+        auth = getattr(app.state, "worker_authorizations", None)
+        meta = worker.get("metadata") or {}
+        device_key = str(meta.get("device_id_v124") or "")
+        locks = getattr(auth, "locks", None)
+        lock = (locks.setdefault(device_key, asyncio.Lock())
+                if meta.get("worker_scoped") and device_key and isinstance(locks, dict)
+                else claim_locks.setdefault(binding.worker_id, asyncio.Lock()))
+        async with lock:
+            return await claim_locked(binding, body, device_id, client_id, client_token)
+
+    async def claim_locked(binding, body, device_id, client_id, client_token):
+        worker = workers.data["workers"].get(binding.worker_id)
+        if not worker or worker.get("revoked_at"):
+            raise HTTPException(409, "Worker is unavailable")
         code = await authorization(worker)
         metadata = dict(body.get("metadata") or {}) if isinstance(body.get("metadata"), dict) else {}
         safe_metadata = {
@@ -327,6 +348,80 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
             "linux_worker_binding_source": "worker-ticket-v30",
         }
         safe_metadata = {key: value for key, value in safe_metadata.items() if value not in {"", None}}
+        intent = None
+        token: str | None = None
+        if code:
+            intent = {"worker_id": binding.worker_id, "pairing_id": code.pairing_id,
+                      "device_key": code.device_key, "worker_slot": code.worker_slot,
+                      "extension_device_id": device_id}
+
+            def related_clients() -> set[str]:
+                # Also count a conflicting row with only one of the exact
+                # ownership identifiers, rather than silently creating a
+                # duplicate Bridge for an ambiguous Worker or authorization.
+                return {cid for cid, item in registry.clients.items()
+                        if (item.metadata.get("linux_worker_id") == binding.worker_id
+                            or item.pairing_id == code.pairing_id
+                            or (registry.pending_worker_registrations.get(cid) or {}).get("worker_id") == binding.worker_id
+                            or (registry.pending_worker_registrations.get(cid) or {}).get("pairing_id") == code.pairing_id)}
+
+            def scope_matches(cid: str, *, committed: bool = False) -> bool:
+                current = workers.data["workers"].get(binding.worker_id)
+                current_meta = (current or {}).get("metadata") or {}
+                live_code = app.state.pairings.get(code.pairing_id)
+                item = registry.clients.get(cid)
+                return bool(current is worker and not current.get("revoked_at") and not current.get("slot_cleanup")
+                            and current.get("enabled") is not False and current_meta.get("worker_scoped")
+                            and current_meta.get("provision_state") != "deprovisioning"
+                            and live_code is code and code.enabled
+                            and code.device_key == intent["device_key"] == "linux:" + str(current_meta.get("device_id_v124"))
+                            and code.worker_slot == intent["worker_slot"] == current_meta.get("worker_slot")
+                            and (current_meta.get("worker_pairing") or {}).get("pairing_id") == code.pairing_id
+                            and current.get("extension_client_id") in ("", None, cid)
+                            and current.get("extension_device_id") in ("", None, device_id)
+                            and code.bound_client_id in ("", None, cid)
+                            and code.bound_device_id in ("", None, device_id)
+                            and item and item.device_id == device_id and item.pairing_id == code.pairing_id
+                            and item.metadata.get("linux_worker_id") == binding.worker_id
+                            and item.metadata.get("linux_worker_binding_source") == "worker-ticket-v30"
+                            and related_clients() == {cid}
+                            and not any(cid in {str(other.get("extension_client_id") or ""),
+                                        str(((other.get("metadata") or {}).get("bridge") or {}).get("client_id") or ""),
+                                        str(((other.get("metadata") or {}).get("bridge") or {}).get("extension_id") or "")}
+                                        for wid, other in workers.data["workers"].items() if wid != binding.worker_id)
+                            and not any(other.bound_client_id == cid for other in app.state.pairings.items.values()
+                                        if other.pairing_id != code.pairing_id)
+                            and (not committed or (current.get("extension_client_id") == cid
+                                and current.get("extension_device_id") == device_id
+                                and code.bound_client_id == cid and code.bound_device_id == device_id
+                                and (current_meta.get("worker_pairing") or {}).get("status") == "bound")))
+
+            related = related_clients()
+            if len(related) > 1:
+                raise HTTPException(409, "Worker has ambiguous extension registration ownership")
+            if related:
+                prior_id = next(iter(related))
+                marker = registry.pending_worker_registrations.get(prior_id)
+                known_owner = prior_id in (worker.get("extension_client_id"), code.bound_client_id)
+                if marker is not None:
+                    prior = registry.clients[prior_id]
+                    if (marker != intent or not scope_matches(prior_id) or (client_id and client_id != prior_id)
+                            or (not known_owner and (prior.last_seen_at is not None or prior_id in registry.sockets
+                                or prior_id in registry.busy_clients or prior_id in registry.removing_worker_clients))):
+                        raise HTTPException(409, "Pending Worker registration ownership is not verified")
+                    if not client_id:
+                        # A crash after registry.register and before binding the
+                        # Worker can leave one never-connected pending row. Reuse
+                        # this ID only with its exact server-owned durable intent;
+                        # an unmarked historical row is never claimed or deleted.
+                        try:
+                            token = await registry.recover_pending_worker_registration(
+                                prior_id, intent, lambda: scope_matches(prior_id))
+                        except PermissionError as exc:
+                            raise HTTPException(409, str(exc)) from exc
+                        client_id, client_token = prior_id, token
+                elif not known_owner:
+                    raise HTTPException(409, "Worker extension registration requires ownership verification")
 
         if (code and code.bound_client_id and code.bound_client_id not in registry.clients
                 and client_id in ("", code.bound_client_id)
@@ -370,7 +465,6 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
             await clear_registry_binding_metadata(current_client_id)
 
         created = False
-        token: str | None = None
         if not client_id:
             client_id, token = await registry.register(
                 _safe_text(body.get("name"), 120) or f"Linux Worker {worker.get('name') or binding.worker_id}",
@@ -379,13 +473,14 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
                 safe_metadata,
                 device_id=device_id,
                 pairing_id=code.pairing_id if code else None,
+                **({"worker_registration_intent": intent} if intent else {}),
             )
             created = True
 
         try:
             workers.bind_extension(binding.worker_id, client_id, device_id)
         except ValueError as exc:
-            if created:
+            if created and not intent:
                 await registry.delete_client(client_id)
             raise HTTPException(409, str(exc)) from exc
 
@@ -394,9 +489,15 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
         if code:
             state = await app.state.reconcile_worker_authorization(binding.worker_id)
             if state.get("status") != "bound":
-                if created:
+                if created and not intent:
                     await registry.delete_client(client_id)
                 raise HTTPException(409, "Worker authorization could not be bound")
+            if client_id in registry.pending_worker_registrations:
+                try:
+                    await registry.complete_pending_worker_registration(
+                        client_id, intent, lambda: scope_matches(client_id, committed=True))
+                except PermissionError as exc:
+                    raise HTTPException(409, str(exc)) from exc
 
         result: dict[str, Any] = {
             "bound": True,

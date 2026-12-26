@@ -57,6 +57,9 @@ class ClientRegistry:
         self.data_dir = data_dir
         self.path = data_dir / "clients.json"
         self.clients: dict[str, PersistedClient] = {}
+        # Server-owned durable intent, separate from client-writable metadata.
+        # Older registry readers ignore this optional top-level JSON field.
+        self.pending_worker_registrations: dict[str, dict[str, Any]] = {}
         self.sockets: dict[str, WebSocket] = {}
         self.socket_locks: dict[str, asyncio.Lock] = {}
         self.busy_clients: set[str] = set()
@@ -117,6 +120,10 @@ class ClientRegistry:
                     value["last_seen_at"] = to_beijing_iso(value["last_seen_at"]) or value["last_seen_at"]
                 item = PersistedClient(**value)
                 self.clients[item.client_id] = item
+            pending = payload.get("pending_worker_registrations")
+            if isinstance(pending, dict):
+                self.pending_worker_registrations = {key: value for key, value in pending.items()
+                    if key in self.clients and isinstance(value, dict)}
             routes = payload.get("api_key_routes")
             if isinstance(routes, dict):
                 self.api_key_routes = {
@@ -126,6 +133,7 @@ class ClientRegistry:
                 }
         except (OSError, ValueError, TypeError):
             self.clients = {}
+            self.pending_worker_registrations = {}
             self.api_key_routes = {}
 
     async def save(self) -> None:
@@ -133,6 +141,7 @@ class ClientRegistry:
         payload = {
             "clients": [vars(item) for item in self.clients.values()],
             "api_key_routes": dict(self.api_key_routes),
+            "pending_worker_registrations": dict(self.pending_worker_registrations),
         }
         serialized = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
         write_private_bytes_atomic(self.path, serialized)
@@ -166,6 +175,7 @@ class ClientRegistry:
         *,
         device_id: str | None = None,
         pairing_id: str | None = None,
+        worker_registration_intent: dict[str, Any] | None = None,
     ) -> tuple[str, str]:
         async with self.lock:
             client_id = "ext_" + secrets.token_urlsafe(9).replace("-", "").replace("_", "")
@@ -181,8 +191,50 @@ class ClientRegistry:
                 device_id=str(device_id or "").strip() or None,
                 pairing_id=str(pairing_id or "").strip() or None,
             )
-            await self.save()
+            if worker_registration_intent is not None:
+                self.pending_worker_registrations[client_id] = dict(worker_registration_intent)
+            try:
+                await self.save()
+            except Exception:
+                self.clients.pop(client_id, None)
+                self.pending_worker_registrations.pop(client_id, None)
+                raise
             return client_id, token
+
+    async def recover_pending_worker_registration(self, client_id: str, intent: dict[str, Any], validate) -> str:
+        """Rotate only a never-connected, exact server-staged Worker identity."""
+        async with self.lock:
+            item = self.clients.get(client_id)
+            if (not item or self.pending_worker_registrations.get(client_id) != intent
+                    or item.pairing_id != intent.get("pairing_id") or item.device_id != intent.get("extension_device_id")
+                    or item.metadata.get("linux_worker_id") != intent.get("worker_id")
+                    or not item.connection_enabled or item.last_seen_at is not None
+                    or client_id in self.sockets or client_id in self.busy_clients
+                    or client_id in self.socket_guards or client_id in self.worker_pool_capacity_received_at
+                    or client_id in self.removing_worker_clients or client_id in self.api_key_routes.values()
+                    or not validate()):
+                raise PermissionError("Pending Worker registration ownership is not verified")
+            token = secrets.token_urlsafe(32)
+            previous = item.token_hash
+            item.token_hash = token_hash(token)
+            try:
+                await self.save()
+            except Exception:
+                item.token_hash = previous
+                raise
+            return token
+
+    async def complete_pending_worker_registration(self, client_id: str, intent: dict[str, Any], validate) -> None:
+        """Retire intent only after all durable ownership stores agree."""
+        async with self.lock:
+            if self.pending_worker_registrations.get(client_id) != intent or not validate():
+                raise PermissionError("Worker registration commitment is not verified")
+            saved = self.pending_worker_registrations.pop(client_id)
+            try:
+                await self.save()
+            except Exception:
+                self.pending_worker_registrations[client_id] = saved
+                raise
 
     async def rotate_token(
         self,
@@ -330,6 +382,7 @@ class ClientRegistry:
             item = self.clients.pop(client_id, None)
             if not item:
                 raise KeyError("Unknown client_id")
+            self.pending_worker_registrations.pop(client_id, None)
             socket = self.sockets.pop(client_id, None)
             self.socket_locks.pop(client_id, None)
             self.socket_guards.pop(client_id, None)
