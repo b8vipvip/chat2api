@@ -600,6 +600,7 @@ def test_structured_native_abort_remains_inside_existing_v291_terminal_owner():
         "structuredNativeAckMatches(active,structure,nativeIdentityAbortStructuredAck)",
         "freshStructure?.scope!==scope",
         "freshStructure?.action!==structure.action",
+        "freshStructure?.responseBodyId!==structure.responseBodyId",
         "finalIdentity.candidate_count!==1",
         "active.networkTerminalStreamId",
         "active.networkUnverifiedStreamId",
@@ -619,10 +620,15 @@ def test_native_scope_projection_never_captures_outer_wrapper_or_bypasses_termin
         "projectionVisible(wrapper)", "Number.isFinite(opacity) && opacity>0",
         "active.baselineRolelessHeadings.has(heading)",
         "scope.closest", "candidate.closest", "depth<16",
+        'forbidden.length===1 && forbidden[0]==="data-response-body"',
+        "wrapper!==candidate || child!==scope", "active.nativeVerifiedReplyScope!==scope",
+        'wrapper.getAttribute("data-response-body")!==selectionId',
+        "bodyOwners.length!==1", "selectionOwners.length!==1", "nestedSelections.length!==1",
     ):
         assert guard in geometry
     proof = request[end:request.index("  // v246:", end)]
     assert "identity.heading!==current.rolelessHeading" in proof
+    assert 'identity.id!==current.latest.getAttribute("data-response-body")' in proof
     assert "node:projection?scope:current.latest" in proof
     assert "structuredNativeSourceCovers(proof.expected,active.networkTerminalText)" in proof
     assert "structuredNativeSourceCovers(proof.expected,active.networkObservedText)" in proof

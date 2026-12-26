@@ -296,3 +296,73 @@ multiExtra.current.latest.append(new El("span",{}));
 assert.equal(multiExtra.verify(),null);
 assert.equal(multiExtra.active.nativeStructuredAbortReason,"structured-wrapper-projection-wrapper-extra-multiple");
 assert.equal(multiExtra.active.nativeStructuredAbortReason.slice(0,60),multiExtra.active.nativeStructuredAbortReason);
+
+
+// Observed native geometry: fresh assistant H4 -> DIV[class,data-response-body]
+// -> one exact live selection. The ownership marker is not a generic allowlist.
+const nativeBodyId="2115ac8a-f0a0-4d81-a392-a8e02bbc9971";
+const bodyFixture=changes=>fixture({nested:true,wrapperAttrs:{class:"native-reply","data-response-body":nativeBodyId},...changes});
+const nativeBody=bodyFixture();
+const nativeBodyProof=nativeBody.verify();
+assert.ok(nativeBodyProof,"exact same-ID direct native response-body wrapper");
+assert.equal(nativeBodyProof.node,nativeBody.scope);
+assert.equal(nativeBodyProof.structured.expected.markdown,markdown);
+for(const value of ["","other","aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",nativeBodyId+" "+nativeBodyId,nativeBodyId.toUpperCase()]) {
+ const f=bodyFixture({wrapperAttrs:{"data-response-body":value}});
+ assert.equal(f.verify(),null);
+ assert.equal(f.active.nativeStructuredAbortReason,"structured-wrapper-projection-response-body-unverified");
+}
+for(const attr of ["data-private","data-testid","role","hidden","data-chatgpt-selection-message-id"]) {
+ const f=bodyFixture({wrapperAttrs:{"data-response-body":nativeBodyId,[attr]:"foreign"}});
+ assert.equal(f.verify(),null);
+}
+for(const mode of ["inner-marker","outer-nondirect","duplicate-marker","duplicate-selection","nested-marker","foreign-scope","extra-element","extra-text"]) {
+ const f=bodyFixture();
+ const candidate=f.current.latest, scope=f.active.nativeVerifiedReplyScope;
+ if(mode==="inner-marker") {
+   delete candidate.attrs["data-response-body"];
+   candidate.childNodes=[];
+   candidate.append(new El("div",{"data-response-body":nativeBodyId},[scope]));
+ } else if(mode==="outer-nondirect") {
+   candidate.childNodes=[];
+   candidate.append(new El("div",{},[scope]));
+ } else if(mode==="duplicate-marker") {
+   f.current.rolelessRoot.append(new El("div",{"data-response-body":nativeBodyId}));
+ } else if(mode==="duplicate-selection") {
+   f.current.rolelessRoot.append(new El("div",{"data-chatgpt-selection-message-id":nativeBodyId}));
+ } else if(mode==="nested-marker") {
+   scope.append(new El("div",{"data-response-body":"other"}));
+ } else if(mode==="foreign-scope"){
+   scope.attrs["data-chatgpt-selection-message-id"]="aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
+ } else if(mode==="extra-element") candidate.append(new El("button",{},["outside"]));
+ else if(mode==="extra-text") candidate.append(new Text("outside"));
+ assert.equal(f.verify(),null,mode);
+}
+const bodyStale=bodyFixture();
+bodyStale.active.baselineNativeMessageIds.add(nativeBodyId);
+assert.equal(bodyStale.verify(),null);
+const bodyWrongStream=bodyFixture();
+bodyWrongStream.active.networkUnverifiedStreamId="other";
+assert.equal(bodyWrongStream.verify(),null);
+const bodyWrongIdentity=bodyFixture();
+const bodyIdentityHelper=bodyWrongIdentity.ctx.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__;
+bodyWrongIdentity.ctx.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__={
+ resolveRequest(...args) { return {...bodyIdentityHelper.resolveRequest(...args),id:"aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"}; }
+};
+assert.equal(bodyWrongIdentity.verify(),null,"independent live resolver ID still required");
+
+const unrelatedOldBody=bodyFixture();
+unrelatedOldBody.current.rolelessRoot.append(new El("div",{"data-response-body":"aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"}));
+assert.ok(unrelatedOldBody.verify(),"only active identity must be unique, not total response bodies");
+
+assert.equal(nativeBodyProof.structured.responseBodyId,nativeBodyId);
+const bodyAck={scope:nativeBody.scope,action:nativeBody.outerCopy,
+  markdown,requestId:nativeBody.active.requestId,streamId:"stream",revision:4,hash:"fixture-hash",responseBodyId:nativeBodyId};
+nativeBody.active.nativeRevision=4;
+nativeBody.active.nativeLastHash="fixture-hash";
+assert.equal(nativeBody.ctx.ack(nativeBody.active,nativeBodyProof.structured,bodyAck),true);
+assert.equal(nativeBody.ctx.ack(nativeBody.active,nativeBodyProof.structured,{...bodyAck,responseBodyId:"other"}),false);
+assert.equal(nativeBody.ctx.ack(nativeBody.active,nativeBodyProof.structured,{...bodyAck,responseBodyId:undefined}),false);
+const bodySettlement=nativeBody.ctx.openSettlement(null,nativeBodyProof.streamId,now,now+60000);
+assert.equal(nativeBody.ctx.pendingSettlement(bodySettlement,nativeBodyProof,nativeBodyProof.structured,markdown,now+1000),true);
+assert.equal(nativeBody.ctx.pendingSettlement(bodySettlement,{...nativeBodyProof,structured:{...nativeBodyProof.structured,responseBodyId:"other"}},nativeBodyProof.structured,markdown,now+1000),false);

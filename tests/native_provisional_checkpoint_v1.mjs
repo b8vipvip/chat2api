@@ -249,3 +249,70 @@ multiExtra.current.latest.append(new El("span",{}));
 assert.equal(multiExtra.checkpoint(),null);
 assert.equal(multiExtra.active.nativeProvisionalCheckpointGate,"checkpoint-wrapper-projection-wrapper-extra-multiple");
 assert.equal(multiExtra.active.nativeProvisionalCheckpointGate.slice(0,60),multiExtra.active.nativeProvisionalCheckpointGate);
+
+
+// Observed native geometry: fresh assistant H4 -> DIV[class,data-response-body]
+// -> one exact live selection. The ownership marker is not a generic allowlist.
+const nativeBodyId="2115ac8a-f0a0-4d81-a392-a8e02bbc9971";
+const bodyFixture=changes=>fixture({nested:true,wrapperAttrs:{class:"native-reply","data-response-body":nativeBodyId},...changes});
+const nativeBody=bodyFixture();
+const nativeBodyProof=nativeBody.checkpoint();
+assert.ok(nativeBodyProof,"exact same-ID direct native response-body wrapper");
+assert.equal(nativeBodyProof.text,result.text);
+for(const value of ["","other","aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",nativeBodyId+" "+nativeBodyId,nativeBodyId.toUpperCase()]) {
+ const f=bodyFixture({wrapperAttrs:{"data-response-body":value}});
+ assert.equal(f.checkpoint(),null);
+ assert.equal(f.active.nativeProvisionalCheckpointGate,"checkpoint-wrapper-projection-response-body-unverified");
+}
+for(const attr of ["data-private","data-testid","role","hidden","data-chatgpt-selection-message-id"]) {
+ const f=bodyFixture({wrapperAttrs:{"data-response-body":nativeBodyId,[attr]:"foreign"}});
+ assert.equal(f.checkpoint(),null);
+}
+for(const mode of ["inner-marker","outer-nondirect","duplicate-marker","duplicate-selection","nested-marker","foreign-scope","extra-element","extra-text"]) {
+ const f=bodyFixture();
+ const candidate=f.current.latest, scope=f.active.nativeVerifiedReplyScope;
+ if(mode==="inner-marker") {
+   delete candidate.attrs["data-response-body"];
+   candidate.childNodes=[];
+   candidate.append(new El("div",{"data-response-body":nativeBodyId},[scope]));
+ } else if(mode==="outer-nondirect") {
+   candidate.childNodes=[];
+   candidate.append(new El("div",{},[scope]));
+ } else if(mode==="duplicate-marker") {
+   f.current.rolelessRoot.append(new El("div",{"data-response-body":nativeBodyId}));
+ } else if(mode==="duplicate-selection") {
+   f.current.rolelessRoot.append(new El("div",{"data-chatgpt-selection-message-id":nativeBodyId}));
+ } else if(mode==="nested-marker") {
+   scope.append(new El("div",{"data-response-body":"other"}));
+ } else if(mode==="foreign-scope"){
+   scope.attrs["data-chatgpt-selection-message-id"]="aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
+ } else if(mode==="extra-element") candidate.append(new El("button",{},["outside"]));
+ else if(mode==="extra-text") candidate.append(new Text("outside"));
+ assert.equal(f.checkpoint(),null,mode);
+}
+const bodyStale=bodyFixture();
+bodyStale.active.baselineNativeMessageIds.add(nativeBodyId);
+assert.equal(bodyStale.checkpoint(),null);
+const bodyWrongStream=bodyFixture();
+bodyWrongStream.active.networkUnverifiedStreamId="other";
+assert.equal(bodyWrongStream.checkpoint(),null);
+const bodyWrongIdentity=bodyFixture();
+const bodyIdentityHelper=bodyWrongIdentity.ctx.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__;
+bodyWrongIdentity.ctx.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__={
+ resolveRequest(...args) { return {...bodyIdentityHelper.resolveRequest(...args),id:"aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"}; }
+};
+assert.equal(bodyWrongIdentity.checkpoint(),null,"independent live resolver ID still required");
+
+const unrelatedOldBody=bodyFixture();
+unrelatedOldBody.current.rolelessRoot.append(new El("div",{"data-response-body":"aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"}));
+assert.ok(unrelatedOldBody.checkpoint(),"only active identity must be unique, not total response bodies");
+
+const mutatedBody=bodyFixture();
+const mutatedBodyHelper=mutatedBody.ctx.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__;
+let mutatedBodyCalls=0;
+mutatedBody.ctx.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__={resolveRequest(...args){
+  const identity=mutatedBodyHelper.resolveRequest(...args);
+  if(++mutatedBodyCalls===2) mutatedBody.current.latest.attrs["data-response-body"]="aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
+  return identity;
+}};
+assert.equal(mutatedBody.checkpoint(),null,"marker mutation after capture must fail final identity recheck");

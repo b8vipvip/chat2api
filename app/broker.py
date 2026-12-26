@@ -704,6 +704,7 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
                 "base-gates-unverified", "structured-coverage-unverified",
                 "structured-request-active", "structured-identity-unverified",
                 "structured-scope-unverified", "structured-wrapper-projection-unverified",
+                "structured-wrapper-projection-response-body-unverified",
                 "structured-wrapper-projection-candidate-kind",
                 "structured-wrapper-projection-disconnected",
                 "structured-wrapper-projection-containment",
@@ -767,6 +768,7 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
                 and isinstance(checkpoint_gate, str) and checkpoint_gate in {
                     "identity-unverified", "unsafe-content", "incomplete-coverage",
                     "checkpoint-scope-unverified", "checkpoint-wrapper-projection-unverified",
+                "checkpoint-wrapper-projection-response-body-unverified",
                 "checkpoint-wrapper-projection-candidate-kind",
                 "checkpoint-wrapper-projection-disconnected",
                 "checkpoint-wrapper-projection-containment",
