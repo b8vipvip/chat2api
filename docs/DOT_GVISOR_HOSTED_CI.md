@@ -178,9 +178,8 @@ WM registration, never a fixed timing guess. A background-only frame change
 is not an app: mapping requires an actual Calculator map_state2, active title
 and changed frame. The old control records either mapping outcome and direct
 8x13 warning, never asserts the old runtime cannot map. If the old image maps,
-font correction is not proven to be the mapping cause. Both new-font launch
-modes must actually map; a stable-only success does not hide an unresolved
-production readiness failure. Candidate stale input and exact teardown
+font correction is not proven to be the mapping cause. The new-font no-barrier launch records either outcome as a control; only
+production-barrier runs can satisfy the mapping gate. Candidate stale input and exact teardown
 remain mandatory. No runtime or permission policy is relaxed.
 
 The controlled run exposed another oracle issue: reparenting by Openbox can
@@ -193,3 +192,16 @@ bounded diagnostic metadata only; focus is separately described. The
 unchanged real active-title/frame evidence must agree with the direct
 client, rather than mistaking a decoration frame or unrelated hash change
 for mapping. No criterion or stale-input/teardown requirement is relaxed.
+
+Production desktop startup now checks the live Openbox process and EWMH
+support-window self identity, and requires equal root pixel hashes over at
+least 500 ms before IPC. Each read-only X11 probe is isolated and bounded;
+the whole readiness wait has a five-second deadline with existing owned
+cleanup on exit/failure. No X11 mapping or override-redirect shortcut is
+used. The hosted differential uses the exact same image/configuration and
+substitutes a test-only loader omitting only the new readiness method.
+Old-font controls still record actual warning/mapping evidence; the new-font
+no-barrier control records either result and cannot make the gate pass. Two
+actual production startup/Calculator trials must directly map, one with
+mandatory stale-frame refusal and teardown. No test-side stabilization is
+used for either production-barrier trial, and no disable switch ships.

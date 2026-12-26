@@ -357,7 +357,7 @@ def observe_calculator(command,live,owner,task,image,initial):
             "final_calculator_windows":windows,"final_active_window":state.get("active_window"),"observations":observations}
 
 
-def controlled_gui_trial(image, candidate, *, expect_old, stabilize):
+def controlled_gui_trial(image, candidate, *, expect_old, stabilize, without_readiness):
     """Same corrected ownership, real IPC, same eight-second app observation."""
     assert (image != candidate)==expect_old and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./:_-]*@sha256:[0-9a-f]{64}",image)
     owner=uuid.uuid4().hex+uuid.uuid4().hex
@@ -369,6 +369,15 @@ def controlled_gui_trial(image, candidate, *, expect_old, stabilize):
     original=runner.start_session_process
     def record_start(command,name):
         names.append(name)
+        if without_readiness:
+            # Synthetic control only: exact same image and sandbox argv, but
+            # load the real child with its new readiness method omitted.
+            assert command[-4:]==["python3","-I","-B","/opt/dot/desktop.py"]
+            loader=("import importlib.util; "
+                    "s=importlib.util.spec_from_file_location('desktop','/opt/dot/desktop.py'); "
+                    "d=importlib.util.module_from_spec(s);s.loader.exec_module(d); "
+                    "d.Desktop.wait_window_manager_ready=lambda self,wm:None; d.main()")
+            command=command[:-1]+["-c",loader]
         return original(command,name)
 
     def remove_owned(name):
@@ -405,7 +414,7 @@ def controlled_gui_trial(image, candidate, *, expect_old, stabilize):
             live=runner.DESKTOP_SESSIONS[owner]["name"]
             before=xlib_state(live,owner,task,image)
             assert bool(before["bitmap_8x13"])!=expect_old, "Unexpected X11 8x13 availability"
-            label=("old-font" if expect_old else "new-font")+("-stable" if stabilize else "-immediate")
+            label=("old-font" if expect_old else "new-font")+("-stable-control" if stabilize else "-immediate")+("-no-barrier" if without_readiness else "-production-barrier")
             print("Controlled trial pre-launch:",label,json.dumps({
                 "8x13":before["bitmap_8x13"],"font_paths":before["font_paths"],
                 "wm_ready_at_first_frame":wm_ready(before),
@@ -418,7 +427,7 @@ def controlled_gui_trial(image, candidate, *, expect_old, stabilize):
                 readiness={"stable":False,"wm_ready":wm_ready(before),"wait_ms":0}
             measured=observe_calculator(command,live,owner,task,image,initial)
             measured.update({"label":label,"readiness":readiness,"8x13":before["bitmap_8x13"]})
-            if expect_old or not measured["mapped"]:
+            if expect_old or without_readiness or not measured["mapped"]:
                 report=diagnose_gui(live,owner,task,image)
                 direct=report.get("direct_xcalc") or {}
                 measured["direct_8x13_warning"]='Cannot convert string "8x13" to type FontStruct' in direct.get("stderr","")
@@ -448,14 +457,17 @@ def main():
     assert docker("context","inspect","--format","{{.Endpoints.docker.Host}}")=="unix:///var/run/docker.sock"
     image=os.environ["DOT_DESKTOP_SESSION_IMAGE"]
     old_image=os.environ["DOT_HOSTED_OLD_FONT_DESKTOP_IMAGE"]
-    old_immediate=controlled_gui_trial(old_image,image,expect_old=True,stabilize=False)
-    old_stable=controlled_gui_trial(old_image,image,expect_old=True,stabilize=True)
-    new_immediate=controlled_gui_trial(image,image,expect_old=False,stabilize=False)
-    print("Controlled comparison before required stable candidate:",json.dumps({
+    old_immediate=controlled_gui_trial(old_image,image,expect_old=True,stabilize=False,without_readiness=True)
+    old_stable=controlled_gui_trial(old_image,image,expect_old=True,stabilize=True,without_readiness=True)
+    new_immediate=controlled_gui_trial(image,image,expect_old=False,stabilize=False,without_readiness=True)
+    new_ready=controlled_gui_trial(image,image,expect_old=False,stabilize=False,without_readiness=False)
+    print("Controlled comparison before mandatory production candidate:",json.dumps({
         "old_immediate_mapped":old_immediate["mapped"],"old_stable_mapped":old_stable["mapped"],
         "old_frame_or_background_changed":old_immediate["any_frame_changed"] or old_stable["any_frame_changed"],
         "old_direct_font_warning":old_immediate.get("direct_8x13_warning") or old_stable.get("direct_8x13_warning"),
-        "new_immediate_mapped":new_immediate["mapped"],
+        "new_immediate_without_barrier_mapped":new_immediate["mapped"],
+        "new_production_barrier_mapped":new_ready["mapped"],
+        "new_direct_font_warning":new_immediate.get("direct_8x13_warning"),
         "font_causal_claim":False,
     }),flush=True)
     owner=uuid.uuid4().hex+uuid.uuid4().hex
@@ -554,10 +566,11 @@ def main():
             print("Candidate font availability:",
                   json.dumps({"8x13":before["bitmap_8x13"],"font_paths":before["font_paths"]}),flush=True)
             assert before["bitmap_8x13"], "Candidate lacks required X11 8x13 bitmap font"
-            initial,readiness=stabilize_frame(command,live,owner,task,image,result,before)
+            initial=jpeg_frame(result)
+            assert wm_ready(before), "Production start returned without WM identity"
             measured=observe_calculator(command,live,owner,task,image,initial)
-            measured["readiness"]=readiness
-            print("Mandatory candidate stable GUI result:",json.dumps(measured),flush=True)
+            measured["production_wm_ready"]=wm_ready(before)
+            print("Mandatory production-ready GUI result:",json.dumps(measured),flush=True)
             if not measured["mapped"]:
                 diagnose_gui(live,owner,task,image)
                 raise AssertionError("Calculator did not present a real changed GUI frame with map_state2")
@@ -573,12 +586,11 @@ def main():
                                 capture_output=True,text=True,timeout=15)
             assert gone.returncode!=0 and "No such" in gone.stderr
             print("PASS: actual runner synthetic task teardown (container absent)",flush=True)
-            # Stable success must not hide an immediate launch failure: the
-            # production runner currently does not impose this test-side
-            # stabilization barrier, so readiness remains unresolved in that case.
-            assert readiness["stable"] and readiness["wm_ready"], "Candidate stable-frame/WM baseline incomplete"
+            # Both real production-barrier trials must map. The no-barrier
+            # control records either outcome; it cannot satisfy acceptance.
             assert old_stable["readiness"]["stable"] and old_stable["readiness"]["wm_ready"], "Old stable-frame/WM baseline incomplete"
-            assert new_immediate["mapped"], "Candidate immediate launch failed; stable success alone is not causal/production acceptance"
+            assert new_ready["mapped"], "Candidate production readiness trial failed"
+            assert not new_immediate.get("direct_8x13_warning"), "Corrected image still reported the missing bitmap font"
             if old_immediate["mapped"] or old_stable["mapped"]:
                 print("CONTROL RESULT: old font image mapped a Calculator. Font availability improved; missing font is not proven mapping cause.",flush=True)
         finally:

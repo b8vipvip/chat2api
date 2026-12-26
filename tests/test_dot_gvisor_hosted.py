@@ -128,7 +128,10 @@ class DotGvisorHostedTests(unittest.TestCase):
         self.assertIn("XGetClassHint", harness)
         self.assertIn("XTranslateCoordinates", harness)
         self.assertIn("font_causal_claim", harness)
-        self.assertIn("Candidate immediate launch failed", harness)
+        self.assertIn("Candidate production readiness trial failed", harness)
+        self.assertIn("wait_window_manager_ready=lambda self,wm:None", harness)
+        self.assertIn("without_readiness=False", harness)
+        self.assertIn("Production start returned without WM identity", harness)
 
 
 if __name__ == "__main__":
