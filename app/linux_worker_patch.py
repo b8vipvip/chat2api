@@ -95,6 +95,14 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
             raise HTTPException(409, "Worker 正在清理，暂时不能执行其他操作")
         return worker
 
+    def fail_socket_waiters(controller_id: str, socket: WebSocket) -> None:
+        # Logical Worker IDs survive reconnect. Command ownership does not:
+        # an old transport may disconnect after the new one has accepted a
+        # different lifecycle command for the same physical controller.
+        for waiter in list(app.state.worker_command_waiters.values()):
+            if waiter[0] == controller_id and waiter[2] is socket and not waiter[1].done():
+                waiter[1].set_result({"ok": False, "error": "worker_disconnected"})
+
     def require_login_ticket(worker_id: str, request: Request, *, touch: bool = True) -> str:
         ticket = str(request.headers.get(LOGIN_TICKET_HEADER) or "")
         if not ticket:
@@ -128,9 +136,18 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
             return {"accepted": True, "request_id": request_id}
 
         future = asyncio.get_running_loop().create_future()
-        app.state.worker_command_waiters[request_id] = (controller_id, future)
+        waiter = (controller_id, future, socket)
+        app.state.worker_command_waiters[request_id] = waiter
         try:
-            await socket.send_json(payload)
+            try:
+                await socket.send_json(payload)
+            except (WebSocketDisconnect, RuntimeError, OSError):
+                # The transport may have written the command before a send
+                # failure. Never redispatch it onto a replacement socket.
+                if not future.done():
+                    future.set_result({"ok": False, "error": "worker_disconnected"})
+            if app.state.worker_sockets.get(controller_id) is not socket and not future.done():
+                future.set_result({"ok": False, "error": "worker_disconnected"})
             try:
                 result = await asyncio.wait_for(future, timeout=timeout)
             except asyncio.TimeoutError as exc:
@@ -139,7 +156,8 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                 raise HTTPException(502, "Worker returned an invalid command result")
             return {"accepted": True, "request_id": request_id, "result": result}
         finally:
-            app.state.worker_command_waiters.pop(request_id, None)
+            if app.state.worker_command_waiters.get(request_id) is waiter:
+                app.state.worker_command_waiters.pop(request_id, None)
 
     # Later, narrowly-scoped patches (for example the diagnostics download
     # endpoint) reuse the authenticated command transport instead of duplicating
@@ -680,21 +698,39 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
             await websocket.close(code=4401)
             return
         await websocket.accept()
+        # Authentication may have changed while ASGI accepted the handshake.
+        if not store.authenticate(worker_id, token):
+            await websocket.close(code=4401)
+            return
+        previous = app.state.worker_sockets.get(worker_id)
         app.state.worker_sockets[worker_id] = websocket
-        authorizations = getattr(app.state, "worker_authorizations", None)
-        if authorizations:
-            # A reconnect is fresh evidence, even during a previous retry delay.
-            if any((w.get("slot_cleanup") or {}).get("controller_id") == worker_id
-                   for w in store.data["workers"].values()):
-                authorizations.retry_at.pop(worker_id, None)
-            authorizations.schedule(worker_id)
         try:
-            while True:
+            if previous is not None and previous is not websocket:
+                fail_socket_waiters(worker_id, previous)
+                try:
+                    await asyncio.wait_for(previous.close(code=4001, reason="Worker controller reconnected"), 1)
+                except (WebSocketDisconnect, RuntimeError, OSError, asyncio.TimeoutError):
+                    pass
+            # Another handshake may have replaced us while the old close
+            # was pending. Never schedule work or accept telemetry on it.
+            if app.state.worker_sockets.get(worker_id) is not websocket:
+                return
+            authorizations = getattr(app.state, "worker_authorizations", None)
+            if authorizations:
+                # A reconnect is fresh evidence, even during a previous retry delay.
+                if any((w.get("slot_cleanup") or {}).get("controller_id") == worker_id
+                       for w in store.data["workers"].values()):
+                    authorizations.retry_at.pop(worker_id, None)
+                authorizations.schedule(worker_id)
+            while app.state.worker_sockets.get(worker_id) is websocket:
                 message = await websocket.receive_json()
+                if app.state.worker_sockets.get(worker_id) is not websocket:
+                    break
                 message_type = message.get("type")
                 if message_type == "heartbeat":
                     await websocket.send_json({"type": "heartbeat.ack", "worker": store.heartbeat(worker_id, message.get("data") or {})})
-                    if authorizations and worker_id in authorizations.retry_at:
+                    if (app.state.worker_sockets.get(worker_id) is websocket
+                            and authorizations and worker_id in authorizations.retry_at):
                         authorizations.schedule(worker_id)
                 elif message_type == "worker.heartbeat":
                     child_id = str(message.get("worker_id") or "")
@@ -705,17 +741,20 @@ def install_linux_worker_patch(app: FastAPI) -> FastAPI:
                 elif message_type == "command.result":
                     request_id = str(message.get("request_id") or "")
                     waiter = app.state.worker_command_waiters.get(request_id)
-                    if waiter and waiter[0] == worker_id and not waiter[1].done():
+                    if waiter and waiter[0] == worker_id and waiter[2] is websocket and not waiter[1].done():
                         waiter[1].set_result(message.get("result") or {})
         except WebSocketDisconnect:
             pass
+        except RuntimeError:
+            # ASGI may reject receive/send after a replacement closed this
+            # transport. Only suppress that obsolete-socket condition.
+            if app.state.worker_sockets.get(worker_id) is websocket:
+                raise
         finally:
             if app.state.worker_sockets.get(worker_id) is websocket:
                 app.state.worker_sockets.pop(worker_id, None)
-            login_sessions.revoke(worker_id)
-            for request_id, waiter in list(app.state.worker_command_waiters.items()):
-                if waiter[0] == worker_id and not waiter[1].done():
-                    waiter[1].set_result({"ok": False, "error": "worker_disconnected"})
+                login_sessions.revoke(worker_id)
+            fail_socket_waiters(worker_id, websocket)
 
     @app.get("/bootstrap/linux-worker.sh", include_in_schema=False)
     async def bootstrap_script() -> Response:
