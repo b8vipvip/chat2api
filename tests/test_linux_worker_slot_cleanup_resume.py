@@ -123,6 +123,9 @@ def scenario(step):
                 assert ids[1] not in state.registry.clients and ids[0] in state.registry.clients
                 assert not state.registry.removing_worker_clients
                 assert not state.pairings.get(pairing_id)
+                # This server process restarted after pairing deletion. The
+                # old add request remains closed despite slot 2 being free.
+                api("admin/unified-devices/workers", {"device_key": key, "request_id": "2"}, status=409)
                 replacement = api("admin/unified-devices/workers", {"device_key": key, "request_id": "replacement"})
                 assert replacement["worker"]["worker_slot"] == 2 and replacement["worker_id"] != child
                 command = ws.receive_json()
@@ -130,6 +133,9 @@ def scenario(step):
                 assert command["arguments"]["worker_id"] == replacement["worker_id"]
                 ws.send_json({"type": "command.result", "request_id": command["request_id"],
                               "result": {"ok": True, "worker_id": replacement["worker_id"], "worker_slot": 2}})
+                api("admin/unified-devices/workers", {"device_key": key, "request_id": "2"}, status=409)
+                replay = api("admin/unified-devices/workers", {"device_key": key, "request_id": "replacement"})
+                assert replay["reused"] and replay["worker_id"] == replacement["worker_id"]
             return
 
         if step in {"verified", "legacy-reverified"}:

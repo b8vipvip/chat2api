@@ -1,5 +1,12 @@
 # chat2api 版本契约
 
+## v0.22.426
+
+- #1193 对 Linux 已关闭新增请求保留设备作用域固定摘要与私有 write-ahead sidecar，防止延迟重试重新占用 Slot；失败删除保留原配对幂等性，旧二进制不能强制新保护，旧写入不能清除已落盘历史。严格 16MiB 上限拒绝新的历史写入，不淘汰旧记录。
+- #974 Dot 任务只接受同请求、同账户、实际 Mode 1 Worker 的正式完成正文；拒绝 Web Chat HTTP 200 兜底、异身份、无 Worker 完成证明，保留取消优先与禁止不确定重放；不改普通 Web Chat。
+- #1210 .425 真实长代码 Copy payload 与完整代码逐字一致，原生快照和独立表格验收通过。混合与短代码原生证明仍不通过，新增仅固定枚举的原生代码头部/包装节点细分拒绝原因，保留同请求流最具体阶段；拒绝延迟 Worker 通用诊断覆盖服务端权威快照 revision/commit/persist/terminal_complete 四字段，不改变终态与源一致性门禁。
+- Server runtime、Chrome Bridge、Worker Bundle / manifest 同步升级至0.22.426；Linux Worker Agent 0.3.20、Python package 0.7.4、Realtime Voice 协议不变。精确 CI 与正式发布门禁通过之后才部署。
+
 ## v0.22.425
 
 - #1210 .423真实标准ID长代码已经具有正向完整可信editor doc、native canonical integration和最终ACK，owner native200/verified-final，但实际快照漏掉现代CodeMirror的Copy控制（原serializer只找实时PRE，规范化PRE不能证明raw按钮）。新版仅在唯一实际已verified native scope和唯一同widget当前已解析完整可信editor source与copy marker逐字节一致时，从已验证完整文档生成inert local Copy；严格exact aria/type/属性、唯一同toolbar及固定四控件归属、静态同源SVG/use和可见/非虚拟化边界，拒绝歧义/外部/错误对象/未解析来源。旧legacy PRE路径保持。不改变editor state origin、正文证据、原生终态ACK或短代码状态解析。实际生产仍需独立Copy及正文/卡片验收。

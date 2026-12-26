@@ -8,7 +8,7 @@ import time
 
 from fastapi import FastAPI, HTTPException
 
-from .pairing import PairingCode
+from .pairing import ClosedWorkerReservation, PairingCode
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +108,8 @@ class WorkerAuthorizations:
                 raise HTTPException(404, "Linux 设备已完成卸载")
             if uninstall_state in {"scheduling", "scheduled", "schedule_unknown"}:
                 raise HTTPException(409, "Linux 设备正在卸载，暂时不能新增 Worker")
+            if self.codes.linux_worker_request_closed(key, request_id):
+                raise HTTPException(409, "此 Worker 新增请求已关闭，请使用新的请求 ID")
             await self.sync(install)
             name = install["metadata"]["device_name"]
         else:
@@ -131,7 +133,10 @@ class WorkerAuthorizations:
             slot = next((n for n in range(1, (33 if linux else len(slots) + 2)) if n not in occupied), None)
             if slot is None:
                 raise HTTPException(409, "此设备已达到 32 个 Worker 上限")
-            row, _ = await self.codes.create(name, device_key=key, worker_slot=slot, request_id=request_id)
+            try:
+                row, _ = await self.codes.create(name, device_key=key, worker_slot=slot, request_id=request_id)
+            except ClosedWorkerReservation as exc:
+                raise HTTPException(409, "此 Worker 新增请求已关闭，请使用新的请求 ID") from exc
         worker_id = None
         if linux:
             await self.sync(install)

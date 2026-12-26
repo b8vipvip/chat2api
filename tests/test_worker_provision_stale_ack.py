@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 from app.worker_authorization import WorkerAuthorizations
 
@@ -65,7 +65,8 @@ def test_provision_requires_current_authorization():
 def test_new_reservations_drain_during_sibling_backoff_without_duplicate_commands():
     async def scenario():
         install = dict(worker_id="main", metadata=dict(install_kind="device", device_name="test"))
-        codes = SimpleNamespace(ensure_loaded=AsyncMock(), create=AsyncMock())
+        codes = SimpleNamespace(ensure_loaded=AsyncMock(), create=AsyncMock(),
+                                linux_worker_request_closed=Mock(return_value=False))
         state = SimpleNamespace(linux_workers=None, linux_worker_installs={"d": install},
                                 pairings=codes, worker_sockets={"main": object()})
         auth = WorkerAuthorizations(SimpleNamespace(state=state), {}, "v")
@@ -94,6 +95,8 @@ def test_new_reservations_drain_during_sibling_backoff_without_duplicate_command
         assert seen == [{"a"}, {"b"}]
         assert not auth.tasks and not auth.new_workers
         assert auth.retry_at["main"] == float("inf")
+        assert codes.linux_worker_request_closed.call_args_list == [
+            call("linux:d", "first"), call("linux:d", "second")]
         auth.schedule("main")
         assert not auth.tasks
 
