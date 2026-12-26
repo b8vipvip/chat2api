@@ -1913,6 +1913,26 @@
       && value === proof.expected.markdown);
   }
 
+  // Give an already verified structured candidate time to satisfy the
+  // unchanged stability and native ACK gates. One bounded window per exact
+  // stream; a changing/repeated candidate cannot renew an expired window.
+  function structuredAbortSettlementWindow(previous, streamId, now, hardDeadline) {
+    if (!streamId || !Number.isFinite(now) || !Number.isFinite(hardDeadline)) return previous;
+    // A later stream may not borrow or renew this request's one qualified
+    // settlement opportunity. Normal clean-stream completion is unaffected.
+    if (previous) return previous;
+    return {streamId, deadlineAt:Math.min(now + 20000,hardDeadline)};
+  }
+
+  function structuredAbortSettlementPending(window, candidate, proof, captured, now) {
+    return Boolean(window && candidate?.structured && proof && captured
+      && candidate.streamId === window.streamId && now < window.deadlineAt
+      && candidate.scope === proof.scope
+      && candidate.structured.action === proof.action
+      && candidate.structured.expected.markdown === proof.expected.markdown
+      && captured === proof.expected.markdown);
+  }
+
   function structuredNativeAckMatches(active, proof, ack) {
     return Boolean(proof && ack && ack.scope===proof.scope && ack.action===proof.action
       && ack.markdown===proof.expected.markdown && ack.requestId===active.requestId
@@ -1961,13 +1981,145 @@
     return {expected, action, scope, node:current.latest};
   }
 
+  // A failed reply can contain useful text even when its clone never proves
+  // completion. This is terminal-only provisional text from the live exact
+  // assistant Message ID, not a generic native-tree/DOM reconstruction.
+  function exactNativeFailureCheckpoint(active,current) {
+    const reject = reason => { active.nativeProvisionalCheckpointGate = reason; return null; };
+    const scope = active?.nativeVerifiedReplyScope;
+    const streamId = String(active?.networkStreamResponseId || "");
+    const helper = globalThis.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__;
+    const identify = () => helper?.resolveRequest?.(active,current?.latest,document,visible);
+    if (!active?.requestId || current?.reason !== "fresh-roleless-compact-div-v248"
+        || !current.isNew || !current.latest?.isConnected || !scope?.isConnected
+        || !scope.contains?.(current.latest) || active.nativeMessageIdentityBound !== true
+        || active.nativeMessageIdentityReason !== "verified-native-message-id"
+        || !streamId || streamId !== active.networkTerminalStreamId
+        || streamId !== active.networkUnverifiedStreamId
+        || !active.submitStartedAt || Number(active.networkObservedAt || 0) < active.submitStartedAt
+        || active.networkTerminalTransportErrorReason !== "network-observer-read-AbortError"
+        || promptStillPresent(active) || active.cancelled)
+      return reject("identity-unverified");
+    const identity = identify();
+    if (!identity?.ok || identity.candidate_count !== 1 || identity.node !== scope)
+      return reject("identity-unverified");
+    const unsafe = "a,button,input,textarea,select,form,nav,aside,header,footer,[role='dialog'],[role='button'],[contenteditable],img,picture,svg,canvas,video,audio,iframe,math,.katex,.cm-editor,.monaco-editor,[data-message-author-role='user'],[data-testid='user-message'],[data-conversation-role='user']";
+    if (scope.closest?.(unsafe) || scope.querySelector(unsafe) || hasUntrustedReplyInput(scope))
+      return reject("unsafe-content");
+    const bodies = [...scope.querySelectorAll("[data-markdown-text-style='assistant-message']")];
+    if (bodies.length !== 1 || !bodies[0].isConnected || !visible(bodies[0]))
+      return reject("incomplete-coverage");
+    const body = bodies[0];
+    const selector = "h1,h2,h3,h4,h5,h6,p,table,pre,blockquote";
+    const blocks = [...body.querySelectorAll(selector)].filter(visible)
+      .filter(node=>!node.parentElement?.closest("pre,table,blockquote"));
+    if (!blocks.length || blocks.length > 64) return reject("incomplete-coverage");
+    // Reject omitted visible text outside approved semantic blocks. Never
+    // fall back to page/selection innerText, HTML, links or control labels.
+    let scanned = 0;
+    const todo = [body];
+    while (todo.length) {
+      const node = todo.pop();
+      if (++scanned > 2400) return reject("bounded-text-rejected");
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (normalize(node.nodeValue) && node.parentElement && visible(node.parentElement)) {
+          if (!blocks.some(block=>block.contains(node))) return reject("incomplete-coverage");
+          const table = node.parentElement.closest("table");
+          if (table && !node.parentElement.closest("td,th")) return reject("incomplete-coverage");
+        }
+      } else if (node.childNodes) todo.push(...node.childNodes);
+    }
+    const readText = block => {
+      const parts = [];
+      const visit = node => {
+        if (node.nodeType === Node.TEXT_NODE) {
+          if (node.parentElement && visible(node.parentElement)) parts.push(String(node.nodeValue || ""));
+          return;
+        }
+        for (const child of node.childNodes || []) visit(child);
+      };
+      visit(block);
+      return parts.join("").replace(/\r\n?/g,"\n").trim();
+    };
+    const parts = [];
+    for (const block of blocks) {
+      if (block.tagName === "TABLE") {
+        // Inert Markdown-table text preserves the exact visible cell order.
+        // A streamed "|" prefix can therefore remain compatible with the
+        // journal, but a conflicting prefix still fails closed server-side.
+        if (block.querySelector("table,caption,[colspan],[rowspan],[hidden],[aria-hidden='true']"))
+          return reject("incomplete-coverage");
+        const tableVisible = node => {
+          if (!visible(node)) return false;
+          try {
+            for (let cursor = node; cursor && scope.contains(cursor); cursor = cursor.parentElement) {
+              const style = getComputedStyle(cursor);
+              if (style.visibility !== "visible" || style.display === "none"
+                  || style.contentVisibility === "hidden" || Number(style.opacity) === 0) return false;
+              if (cursor === scope) return true;
+            }
+          } catch (_) {}
+          return false;
+        };
+        if (!tableVisible(block)) return reject("incomplete-coverage");
+        const rows = [...block.querySelectorAll("tr")];
+        if (!rows.length || rows.length > 32) return reject("bounded-text-rejected");
+        if (rows.some(row=>!tableVisible(row))) return reject("incomplete-coverage");
+        let width = 0;
+        for (const [index,row] of rows.entries()) {
+          const cells = [...row.children];
+          if (!cells.length || cells.length > 12 || (index && cells.length !== width)
+              || cells.some(cell=>!tableVisible(cell) || cell.tagName !== (index === 0 ? "TH" : "TD")))
+            return reject("incomplete-coverage");
+          width = cells.length;
+          const values = [];
+          for (const cell of cells) {
+            // No hidden text, nested block structure or ambiguous line-break
+            // representation in this deliberately narrow simple-table lane.
+            if ([...cell.querySelectorAll("*")].some(node=>!tableVisible(node)
+                 || !/^(SPAN|STRONG|B|EM|I|CODE|S|DEL|U|SMALL|SUB|SUP)$/.test(node.tagName)))
+              return reject("incomplete-coverage");
+            const value = readText(cell);
+            if (/[\r\n\t]/.test(value)) return reject("incomplete-coverage");
+            values.push(value.replace(/\\/g,"\\\\").replace(/\|/g,"\\|"));
+          }
+          parts.push("| " + values.join(" | ") + " |");
+          if (index === 0) parts.push("| " + cells.map(()=> "---").join(" | ") + " |");
+        }
+      } else {
+        const value = readText(block);
+        if (value) parts.push(value);
+      }
+    }
+    const text = parts.join("\n").trim();
+    const normalized = normalize(text);
+    const prompt = String(active.promptNormalized || "").trim();
+    if (!normalized || text.length > 32000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)
+        || /(?:https?:\/\/|data:|blob:|javascript:|\bBearer\s+[^\s]+|\b(?:sk|key)[_-][A-Za-z0-9_-]{6,})/i.test(text)
+        || (prompt.length >= 4 && prompt.length <= 100 && normalized.includes(prompt))
+        || (prompt.length >= 12 && normalized.includes(prompt.slice(0,100)))
+        || (prompt.length >= 12 && normalized.includes(prompt.slice(-100)))
+        || transientText(normalized) || internalToolPayload(normalized))
+      return reject("bounded-text-rejected");
+    const recheck = identify();
+    if (!recheck?.ok || recheck.candidate_count !== 1 || recheck.node !== scope
+        || recheck.id !== identity.id || !scope.isConnected
+        || streamId !== String(active.networkStreamResponseId || ""))
+      return reject("identity-unverified");
+    active.nativeProvisionalCheckpointGate = "checkpoint-captured";
+    return {version:1,stream_id:streamId,text};
+  }
+
   function verifiedNativeIdentityAbortedShortCandidate(active,current,generating) {
     const text=normalize(String(current?.text||""));
     const structured = current?.reason === "fresh-roleless-compact-div-v248";
-    if (structured) active.nativeStructuredAbortReason = "base-gates-unverified";
     const terminalText=normalize(String(active?.networkTerminalText||""));
     const observed=normalize(String(active?.networkObservedText||""));
     const streamId=String(active?.networkTerminalStreamId||"");
+    if (structured) {
+      active.nativeStructuredAbortReason = "base-gates-unverified";
+      active.nativeStructuredAbortReasonStreamId = streamId;
+    }
     const scope=active?.nativeVerifiedReplyScope;
     const terminalAt=Number(active?.networkTerminalAt||0);
     const errorAt=Number(active?.networkTerminalTransportErrorAt||0);
@@ -3530,8 +3682,10 @@
     let abortedRenderedCandidateSince = null;
     let lastAbortedRenderedCaptureAt = 0;
     let nativeIdentityAbortCandidate = "";
+    let nativeIdentityAbortCandidateStreamId = "";
     let nativeIdentityAbortStructuredProof=null;
     let nativeIdentityAbortStructuredAck=null;
+    let nativeIdentityAbortSettlement=null;
     let nativeIdentityAbortCandidateSince = null;
     let lastNativeIdentityAbortCaptureAt = 0;
     let lastNativeIdentityFinalCaptureAttemptAt = 0;
@@ -4057,7 +4211,11 @@
           && Date.now()-active.networkTerminalTransportErrorAt>=5000
           && active.networkObservedAt && Date.now()-active.networkObservedAt>=12000
         ? verifiedNativeIdentityAbortedShortCandidate(active,current,generating) : null;
-      if(nativeIdentityAbort && Date.now()-lastNativeIdentityAbortCaptureAt>=750) {
+      const structuredSettlementExpired = Boolean(nativeIdentityAbort?.structured
+        && nativeIdentityAbortSettlement?.streamId === nativeIdentityAbort.streamId
+        && Date.now() >= nativeIdentityAbortSettlement.deadlineAt);
+      if(nativeIdentityAbort && !structuredSettlementExpired
+          && Date.now()-lastNativeIdentityAbortCaptureAt>=750) {
         lastNativeIdentityAbortCaptureAt=Date.now();
         try {
           const captured=await finalNodeText(nativeIdentityAbort.node);
@@ -4086,12 +4244,16 @@
             nativeIdentityAbortCandidate="";
             nativeIdentityAbortCandidateSince=null;
           } else if(capturedText!==nativeIdentityAbortCandidate
+              || (structure && nativeIdentityAbortCandidateStreamId!==nativeIdentityAbort.streamId)
               || (structure && (nativeIdentityAbortStructuredProof?.scope!==scope
                 || nativeIdentityAbortStructuredProof?.action!==structure.action))) {
             nativeIdentityAbortCandidate=capturedText;
+            nativeIdentityAbortCandidateStreamId=nativeIdentityAbort.streamId;
             nativeIdentityAbortStructuredProof=structure;
             nativeIdentityAbortStructuredAck=null;
             nativeIdentityAbortCandidateSince=abortedReplyMonotonicNow();
+            if (structure) nativeIdentityAbortSettlement=structuredAbortSettlementWindow(
+              nativeIdentityAbortSettlement,nativeIdentityAbort.streamId,Date.now(),startedAt+timeoutMs);
           } else if(abortedReplyStableSince(nativeIdentityAbortCandidateSince,
               {shortTextVerified:!structure})) {
             const bounded=assistantOnlyReplyText(active,capturedText);
@@ -4124,7 +4286,10 @@
               let finalCaptureSettled=false;
               await Promise.race([
                 native.capture(active,true).then(()=>{finalCaptureSettled=true;}),
-                delay(nativeIdentityAbortFinalCaptureTimeoutMs),
+                delay(structure && nativeIdentityAbortSettlement?.streamId === nativeIdentityAbort.streamId
+                  ? Math.min(nativeIdentityAbortFinalCaptureTimeoutMs,
+                    Math.max(1,nativeIdentityAbortSettlement.deadlineAt-Date.now()))
+                  : nativeIdentityAbortFinalCaptureTimeoutMs),
               ]);
               if (structure && finalCaptureSettled && active.nativeFinalCaptureCommitted===true
                   && active.nativeChunkComplete===true && !active.nativeTransportAckError
@@ -4182,6 +4347,11 @@
               });
               continue;
             }
+            if (structure && nativeIdentityAbortSettlement?.streamId === nativeIdentityAbort.streamId
+                && Date.now() >= nativeIdentityAbortSettlement.deadlineAt) {
+              active.nativeStructuredAbortReason = "structured-settlement-budget-expired";
+              continue;
+            }
             responseStarted=await ensureResponseStarted(active,responseStarted,
               "verified-aborted-sse-native-message-id-v291");
             await emit({
@@ -4216,12 +4386,20 @@
             response_recovery_final_capture_error:true,
           });
         }
-      } else if(!nativeIdentityAbort) {
+      } else if(!nativeIdentityAbort || structuredSettlementExpired) {
+        if (structuredSettlementExpired)
+          active.nativeStructuredAbortReason = "structured-settlement-budget-expired";
         nativeIdentityAbortStructuredProof=null;
         nativeIdentityAbortStructuredAck=null;
         nativeIdentityAbortCandidate="";
         nativeIdentityAbortCandidateSince=null;
       }
+
+      // Reserve the extra window for the strict structured branch alone;
+      // do not let an unrelated fallback commit during this opportunity.
+      const structuredSettlementPending = structuredAbortSettlementPending(
+        nativeIdentityAbortSettlement,nativeIdentityAbort,nativeIdentityAbortStructuredProof,
+        nativeIdentityAbortCandidate,Date.now());
 
       // v200: Chrome can abort an SSE response clone after ChatGPT has rendered
       // the actual final answer. The observer has no completion authority and
@@ -4230,7 +4408,7 @@
       // pre-submit baseline, new answer toolbar, quiet network, no Stop button,
       // and an independently stable rich-text capture. The request-v6 controller
       // remains the one and only owner of chat.completed/chat.error.
-      if (!captureMedia && !fileCreationRequested && !imageCreationRequested
+      if (!structuredSettlementPending && !captureMedia && !fileCreationRequested && !imageCreationRequested
           && !confirmedTransportTerminal(active)
           && active.networkTerminalTransportErrorAt
           && Date.now() - active.networkTerminalTransportErrorAt >= 5000
@@ -4485,10 +4663,24 @@
           network_unverified_assistant_scope: Boolean(active.nativeVerifiedReplyScope?.isConnected),
         });
       }
-      if (unverifiedNetworkFailureReady(active, Date.now(), upstreamStillWorking(),
+      // Previously the quiet-page error gate could fire on the SAME tick a
+      // strict structured capture first started its stability timer. Delay
+      // failure only while that exact verified capture is in its bounded
+      // settlement window; none of the success authority gates is weakened.
+      if (!structuredSettlementPending && unverifiedNetworkFailureReady(active, Date.now(), upstreamStillWorking(),
           generating, captureMedia, imageCreationRequested)) {
+        let provisionalCheckpoint = null;
+        // Optional preview extraction must never delay/change the sole
+        // fail-closed terminal if the live DOM has become unavailable.
+        try {
+          if (!captureMedia && !fileCreationRequested && !imageCreationRequested)
+            provisionalCheckpoint = exactNativeFailureCheckpoint(active,current);
+        } catch (_) {
+          active.nativeProvisionalCheckpointGate = "capture-failed";
+        }
         await emit({
           type: "chat.error", request_id: active.requestId,
+          ...(provisionalCheckpoint ? {native_provisional_checkpoint_v1:provisionalCheckpoint} : {}),
           error_code: "network_stream_unverified_terminal",
           error: "ChatGPT network stream ended without a verified assistant completion",
           diagnostics: {
@@ -4525,7 +4717,12 @@
               && active.networkTerminalStreamId === active.networkUnverifiedStreamId
               && active.nativeVerifiedReplyScope?.isConnected),
             native_identity_abort_candidate_seen: Boolean(nativeIdentityAbortCandidate),
-            native_structured_abort_gate: String(active.nativeStructuredAbortReason || "").slice(0,60),
+            native_structured_abort_gate: current?.reason === "fresh-roleless-compact-div-v248"
+              ? (active.nativeStructuredAbortReasonStreamId === String(active.networkStreamResponseId || "")
+                ? String(active.nativeStructuredAbortReason || "structured-candidate-not-invoked").slice(0,60)
+                : "structured-candidate-not-invoked")
+              : "",
+            native_provisional_checkpoint_gate: String(active.nativeProvisionalCheckpointGate || "").slice(0,60),
             native_identity_abort_candidate_stable_ms: nativeIdentityAbortCandidateSince === null
               ? 0 : Math.max(0, abortedReplyMonotonicNow() - nativeIdentityAbortCandidateSince),
             native_identity_abort_final_capture_attempted: Number(lastNativeIdentityFinalCaptureAttemptAt || 0) > 0,

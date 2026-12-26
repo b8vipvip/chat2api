@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import re
 import sqlite3
 import time
 from contextlib import closing
@@ -18,6 +20,9 @@ from .chat_stream_delivery_v194 import FINAL_CHUNK_CHARS
 from .chat_tool_references_v1 import extract_tool_references, normalize_tool_references
 
 
+logger = logging.getLogger(__name__)
+
+
 _MAX_TEXT_CHARS = 2_000_000
 _MAX_EVENT_CHARS = 1_000_000
 _MAX_TOOL_TEXT_CHARS = 8_000
@@ -27,6 +32,41 @@ _RETENTION_SECONDS = 7 * 24 * 60 * 60
 
 def _text(value: Any, limit: int) -> str:
     return value[:limit] if isinstance(value, str) else ""
+
+
+def _native_provisional_checkpoint(event: dict[str, Any]) -> str:
+    # Only the exact authenticated failed Worker event may contribute this
+    # bounded inert checkpoint. No terminal proof or canonical answer follows.
+    if event.get("type") != "chat.error" or event.get("error_code") != "network_stream_unverified_terminal":
+        return ""
+    checkpoint = event.get("native_provisional_checkpoint_v1")
+    diagnostics = event.get("diagnostics")
+    if not isinstance(checkpoint, dict) or set(checkpoint) != {"version", "stream_id", "text"} or type(checkpoint.get("version")) is not int or checkpoint["version"] != 1:
+        return ""
+    if not isinstance(diagnostics, dict):
+        return ""
+    stream = checkpoint["stream_id"]
+    text = checkpoint["text"]
+    if (not isinstance(stream, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,180}", stream)
+            or any(diagnostics.get(key) != stream for key in (
+                "network_stream_id", "network_unverified_stream_id", "network_terminal_stream_id"))
+            or diagnostics.get("network_terminal_transport_error") != "network-observer-read-AbortError"
+            or diagnostics.get("native_message_identity_bound") is not True
+            or diagnostics.get("native_message_identity_reason") != "verified-native-message-id"
+            or diagnostics.get("native_reply_scope_bound") is not True
+            or diagnostics.get("native_identity_abort_base_gates_satisfied") is not True
+            or diagnostics.get("native_boundary_candidate_kind") != "fresh-roleless-compact-div-v248"
+            or diagnostics.get("native_provisional_checkpoint_gate") != "checkpoint-captured"
+            or not isinstance(text, str) or not text.strip() or len(text) > 32000
+            or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", text)
+            or re.search(r"(?:https?://|data:|blob:|javascript:|\bBearer\s+[^\s]+|\b(?:sk|key)[_-][A-Za-z0-9_-]{6,})", text, re.I)):
+        return ""
+    try:
+        if len(text.encode("utf-8")) > 128000:
+            return ""
+    except UnicodeError:
+        return ""
+    return text
 
 
 def _json_payload(value: dict[str, Any]) -> str:
@@ -264,11 +304,15 @@ class WebChatEventJournal:
                     payload["references"] = references
             return "worker.terminal", payload
         if event_type in {"chat.error", "chat.cancelled", "image.error", "image.cancelled"}:
-            return "worker.terminal", {
+            payload = {
                 "status": "cancelled" if event_type in {"chat.cancelled", "image.cancelled"} else "error",
                 "kind": "image" if event_type.startswith("image.") else "chat",
                 "message": _text(event.get("error") or event.get("reason"), 500),
             }
+            checkpoint = _native_provisional_checkpoint(event)
+            if checkpoint:
+                payload["native_partial_text"] = checkpoint
+            return "worker.terminal", payload
         return None
 
     async def append_worker_event(
@@ -277,6 +321,8 @@ class WebChatEventJournal:
         if not request_id or not owner_key_id or not isinstance(event, dict):
             return None
         record = self._worker_record(event)
+        if record and "native_partial_text" in record[1] and event.get("request_id") != request_id:
+            record[1].pop("native_partial_text", None)
         if record is None:
             return None
         source_event_id = _text(event.get("worker_event_id"), 128)
@@ -507,6 +553,22 @@ class WebChatEventJournal:
             sequences: list[int] = []
             for event_type, payload in records:
                 stored_payload = dict(payload)
+                if event_type == "worker.terminal" and "native_partial_text" in stored_payload:
+                    native_partial = stored_payload["native_partial_text"]
+                    if (not terminal_status and not worker_truncated
+                            and native_partial.startswith(worker_text)
+                            and native_partial.startswith(delivered_text)):
+                        stored_payload["native_checkpoint_status"] = "compatible-prefix"
+                        stored_payload["native_partial_text_unverified"] = True
+                    else:
+                        # Do not retain incompatible native text, overwrite a
+                        # distinct durable prefix, or amend an existing terminal.
+                        stored_payload.pop("native_partial_text", None)
+                        stored_payload["native_checkpoint_status"] = (
+                            "terminal-already-recorded" if terminal_status else "conflicting-prefix"
+                        )
+                        logger.info("Mode 1 native provisional checkpoint rejected request_id=%s reason=%s",
+                                    request_id, stored_payload["native_checkpoint_status"])
                 if event_type == "worker.delta":
                     # JavaScript string offsets are UTF-16 code units; persist
                     # the matching offset so replay can deduplicate even when a
@@ -558,6 +620,10 @@ class WebChatEventJournal:
                         # regress or splice unrelated provisional text.
                         pass
                 elif event_type == "worker.terminal":
+                    if stored_payload.get("native_checkpoint_status") == "compatible-prefix":
+                        # This is the existing owner-scoped unverified lane,
+                        # not delivered_text or a successful terminal.
+                        worker_text = stored_payload["native_partial_text"]
                     if payload.get("status") == "completed" and payload.get("kind") == "chat":
                         terminal_text = _text(payload.get("text"), 50_000)
                         if terminal_text:

@@ -1,0 +1,123 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import vm from "node:vm";
+const source=readFileSync("chrome_extension/content_request_v6.js","utf8");
+const identitySource=readFileSync("chrome_extension/content_native_message_identity_v291.js","utf8");
+const start=source.indexOf("  function exactNativeFailureCheckpoint(");
+const end=source.indexOf("  function verifiedNativeIdentityAbortedShortCandidate(",start);
+assert.ok(start>0&&end>start);
+class Text {
+  constructor(value){this.nodeType=3;this.nodeValue=value;this.parentElement=null;}
+  get textContent(){return this.nodeValue;}
+}
+class El {
+  constructor(tag, attrs={}, children=[]){
+    this.nodeType=1;this.tagName=tag.toUpperCase();this.attrs=attrs;
+    this.childNodes=[];this.parentElement=null;this.isConnected=true;this.style={};
+    for(const child of children)this.append(typeof child==="string"?new Text(child):child);
+  }
+  append(child){this.childNodes.push(child);child.parentElement=this;return child;}
+  get children(){return this.childNodes.filter(n=>n.nodeType===1);}
+  get className(){return this.attrs.class||"";}
+  get textContent(){return this.childNodes.map(n=>n.textContent).join("");}
+  get innerText(){return this.childNodes.map(n=>n.textContent).join(" ");}
+  get nextElementSibling(){const a=this.parentElement?.children||[];return a[a.indexOf(this)+1]||null;}
+  getAttribute(key){return this.attrs[key]??null;}
+  contains(target){for(let n=target;n;n=n.parentElement)if(n===this)return true;return false;}
+  matches(selector){
+    return selector.split(",").some(raw=>{
+      const s=raw.trim();
+      const tag=s.match(/^[a-z][\w-]*/i)?.[0];
+      if(tag&&tag.toUpperCase()!==this.tagName)return false;
+      if(s.startsWith("."))return this.className.split(/\s+/).includes(s.slice(1));
+      if(s.startsWith("#"))return this.getAttribute("id")===s.slice(1);
+      const attrs=[...s.matchAll(/\[([\w-]+)(?:([*^$~|]?=)['"]?([^'"\]]+)['"]?)?\]/g)];
+      if(s==="*")return true;
+      if(!tag&&!attrs.length)return false;
+      return attrs.every(([,key,op,value])=>{
+        const actual=this.getAttribute(key);
+        return actual!==null&&(!op||(op==="="&&actual===value)||(op==="*="&&actual.includes(value)));
+      });
+    });
+  }
+  closest(selector){for(let n=this;n;n=n.parentElement)if(n.matches(selector))return n;return null;}
+  querySelectorAll(s){
+    if(s.startsWith(":scope > "))return this.children.filter(n=>n.matches(s.replaceAll(":scope > ","")));
+    const out=[];const walk=node=>{for(const child of node.children){if(child.matches(s))out.push(child);walk(child);}};
+    walk(this);return out;
+  }
+  querySelector(s){return this.querySelectorAll(s)[0]||null;}
+}
+
+
+function fixture({unsafe=null,old=false,wrongStream=false,wrongScope=false,prompt=null,uncovered=false,tableVariant=null}={}){
+  const id="2115ac8a-f0a0-4d81-a392-a8e02bbc9971";
+  const user=new El("h4",{"data-conversation-role":"user"},["You said:"]);
+  const heading=new El("h4",{"data-conversation-role":"assistant"},["ChatGPT said:"]);
+  const table=new El("table",{},[
+    new El("tr",{},[new El("th",{},["Name"]),new El("th",{},["Value"])]),
+    new El("tr",{},[new El("td",{},["A"]),new El("td",{},["7"])]),
+    new El("tr",{},[new El("td",{},["B"]),new El("td",{},["8"])]),
+  ]);
+  if(tableVariant==="ragged")table.children[1].append(new El("td",{},["extra"]));
+  if(tableVariant==="span")table.children[1].children[0].attrs.colspan="2";
+  if(tableVariant==="hidden-row")table.children[1].attrs.hidden="";
+  if(tableVariant==="hidden-cell")table.children[1].children[0].attrs["aria-hidden"]="true";
+  if(tableVariant==="invisible-descendant")table.children[1].children[0].append(new El("span",{invisible:"true"},["hidden"]));
+  if(tableVariant==="transparent")table.children[1].children[0].attrs.opacity="0";
+  if(tableVariant==="collapsed")table.children[1].attrs.visibility="collapse";
+  if(tableVariant==="nested")table.children[1].children[0].append(new El("table"));
+  if(tableVariant==="multiline")table.children[1].children[0].append(new Text("\nsecond line"));
+  if(tableVariant==="escape")table.children[1].children[0].append(new Text("|\\tail"));
+  const tail=new El("p",{},["END-TABLE-17"]);
+  const dil=new El("div",{"data-dil-message-id":id},[table,tail]);
+  if(unsafe)dil.append(unsafe);
+  if(uncovered)dil.append(new El("div",{},["uncovered text"]));
+  const scope=new El("div",{"data-chatgpt-selection-message-id":id},
+    [new El("div",{"data-markdown-text-style":"assistant-message"},[dil])]);
+  const wrap=new El("article",{"data-chatgpt-search-message-ids":id},[heading,scope]);
+  const main=new El("main",{},[new El("article",{},[user]),wrap]);
+  const ctx={
+    Node:{TEXT_NODE:3,ELEMENT_NODE:1},Element:El,
+    document:{querySelectorAll:s=>main.querySelectorAll(s)},
+    normalize:x=>String(x||"").replace(/\s+/g," ").trim(),
+    getComputedStyle:node=>({visibility:node.getAttribute("visibility")||"visible",display:"block",opacity:node.getAttribute("opacity")||"1",contentVisibility:"visible"}),
+    visible:node=>node?.getAttribute?.("invisible")!=="true",promptStillPresent:()=>false,hasUntrustedReplyInput:()=>false,
+    transientText:()=>false,internalToolPayload:()=>false,
+  };
+  vm.runInNewContext(identitySource,ctx);
+  vm.runInNewContext(source.slice(start,end)+"\nthis.checkpoint=exactNativeFailureCheckpoint;",ctx);
+  const active={requestId:"own-test",submitStartedAt:100,baselineCapturedAt:99,networkStreamSeen:true,
+    networkObservedAt:130,networkTerminalTransportErrorReason:"network-observer-read-AbortError",
+    networkTerminalStreamId:"stream",networkStreamResponseId:"stream",networkUnverifiedStreamId:wrongStream?"old":"stream",
+    baselineNativeMessageIds:new Set(old?[id]:[]),baselineNativeSelectionNodes:new Set(),
+    baselineRolelessHeadings:new Set(),nativeMessageIdentityBound:true,nativeMessageIdentityReason:"verified-native-message-id",
+    nativeVerifiedReplyScope:wrongScope?wrap:scope,options:{},promptNormalized:prompt||"unrelated synthetic request prompt"};
+  const current={reason:"fresh-roleless-compact-div-v248",latest:scope,isNew:true};
+  return {active,checkpoint:()=>ctx.checkpoint(active,current)};
+}
+const good=fixture(),result=good.checkpoint();
+assert.ok(result);
+assert.equal(result.version,1);
+assert.equal(result.stream_id,"stream");
+assert.equal(result.text,"| Name | Value |\n| --- | --- |\n| A | 7 |\n| B | 8 |\nEND-TABLE-17");
+assert.equal(fixture({tableVariant:"escape"}).checkpoint().text,
+  "| Name | Value |\n| --- | --- |\n| A\\|\\\\tail | 7 |\n| B | 8 |\nEND-TABLE-17");
+for(const tableVariant of ["ragged","span","hidden-row","hidden-cell","invisible-descendant","transparent","collapsed","nested","multiline"])
+  assert.equal(fixture({tableVariant}).checkpoint(),null,tableVariant);
+assert.equal(good.active.nativeProvisionalCheckpointGate,"checkpoint-captured");
+assert.deepEqual(Object.keys(result).sort(),["stream_id","text","version"]);
+for(const opts of [
+  {old:true},{wrongStream:true},{wrongScope:true},{uncovered:true},{prompt:"END-TABLE-17"},
+  {unsafe:new El("button",{},["Run code"])},
+  {unsafe:new El("a",{href:"https://example.invalid/private"},["private link"])},
+  {unsafe:new El("div",{role:"dialog"},["portal content"])},
+  {unsafe:new El("img",{src:"secret"})},
+  {unsafe:new El("p",{},["https://example.invalid/private"])},
+  {unsafe:new El("p",{"data-message-author-role":"user"},["private prompt"])},
+]) {
+  const f=fixture(opts);
+  assert.equal(f.checkpoint(),null);
+  assert.notEqual(f.active.nativeProvisionalCheckpointGate,"checkpoint-captured");
+}
+console.log("Native provisional checkpoint: exact live ID, inert table text and fail-closed scope passed");

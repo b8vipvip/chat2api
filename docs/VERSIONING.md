@@ -1,5 +1,14 @@
 # chat2api 版本契约
 
+## v0.22.417
+
+- #1210 富结构 AbortError 失败诊断只保存准确同stream/同request的固定无内容枚举；已获严格结构候选只获得一次不续期、最多20s且不越原hard timeout的稳定和最终ACK机会，不放宽来源、唯一身份、外部回复级操作及正式终态证明。
+- #1210 持久化未决恢复不依赖最近展示缓存；最新未决归档索引按到期deadline和位置分页，有界读取兼顾早期保护任务与续期，真实WebSocket已验证既有认证终态、owner/worker/stream及用量证明，错误/未经证实不冒充成功。
+- #1210 对 exact live native assistant 唯一MessageID、同次stream和独立scope核实的安全无控件/链接/媒体正文，允许终态错误事件携带有界、明示未验证plaintext；简单表格按准确可见单元格生成惰性文字分隔符，兼容原始管道符等已有前缀，只有同owner日志两前缀兼容才延长，冲突或身份/内容不确定保留旧记录，不直接公开已拒绝历史native快照，不改变正式正文或终态。
+- #1220 CI Playwright OS依赖的sudo位于有界GNU timeout外层，控制本attempt apt进程组；等待真实POSIX apt/dpkg锁释放纳入原预算，不kill其它所有者、不删锁、不扩大时限，三浏览器加载/真实启动门禁保持。
+- Server runtime、Chrome Bridge、Worker Bundle / manifest 同步升级至 0.22.417；Python package 0.7.4、Linux Worker Agent 0.3.19、Realtime Voice 协议保持。
+- 生产完整富内容/长正文、Owner恢复、Worker与云电脑实机均按准确部署分别验收，未证明项不得视为成功。
+
 ## v0.22.416
 
 - #1210 修复 Worker 等待模型预检期间的取消串行竞争：仅未尝试发给内容脚本的精确请求可前置取消；已尝试发送仍由 Broker 等待真实终态。真实 request-v6 accepted ACK 仅由对应内容控制器确认，未知/重路由仅诊断。
@@ -182,9 +191,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.416`
-- Chrome Bridge：`0.22.416`
-- Chrome Bundle / manifest：`0.22.416`
+- Server runtime / console：`0.22.417`
+- Chrome Bridge：`0.22.417`
+- Chrome Bundle / manifest：`0.22.417`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
@@ -216,14 +225,14 @@ GET /version
   "contract_version": 1,
   "server": {
     "package_version": "0.7.4",
-    "runtime_version": "0.22.416",
-    "expected_runtime_version": "0.22.416",
+    "runtime_version": "0.22.417",
+    "expected_runtime_version": "0.22.417",
     "entrypoint": "app.entry:app",
     "runtime_aligned": true
   },
   "chrome_bridge": {
-    "version": "0.22.416",
-    "bundle_version": "0.22.416",
+    "version": "0.22.417",
+    "bundle_version": "0.22.417",
     "multimodal_revision": 85
   },
   "protocols": {

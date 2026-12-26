@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import shutil
 import subprocess
+import sys
 
 import pytest
 import yaml
@@ -71,12 +72,128 @@ def test_browser_setup_retries_exact_command_and_exhaustion_fails(tmp_path, phas
         encoding="utf-8",
     )
     timeout.chmod(0o755)
+    sudo_calls = tmp_path / "sudo-calls"
+    sudo = tmp_path / "sudo"
+    sudo.write_text('#!/bin/bash\nset -e\nprintf "%s\\n" "$*" >> "$SUDO_CALLS"\n[[ "$1" == "-n" && "$2" == "--" ]]\nshift 2\nexec "$@"\n', encoding="utf-8")
+    sudo.chmod(0o755)
     sleep = tmp_path / "sleep"
     sleep.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
     sleep.chmod(0o755)
     env = {**os.environ, "PATH": f"{tmp_path}:{os.environ.get('PATH', '')}",
-           "CALLS": str(calls), "FAILURES": str(failures)}
+           "CALLS": str(calls), "FAILURES": str(failures), "SUDO_CALLS": str(sudo_calls)}
     result = subprocess.run(["bash", str(SCRIPT), phase], cwd=ROOT, env=env, timeout=10, capture_output=True, text=True)
     assert result.returncode == expected_exit, result.stderr
-    expected = f"--kill-after=15s {limit} python -m playwright {command} chromium firefox webkit"
+    if phase == "deps":
+        expected = f"--kill-after=15s {limit} {shutil.which('python')} -I {SCRIPT.parent / 'ci_playwright_deps_guard.py'}"
+        if os.geteuid() != 0:
+            assert sudo_calls.read_text().splitlines() == [f"-n -- {timeout} {expected}"] * attempts
+        else:
+            assert not sudo_calls.exists()
+    else:
+        expected = f"--kill-after=15s {limit} python -m playwright {command} chromium firefox webkit"
+        assert not sudo_calls.exists()
     assert calls.read_text().splitlines() == [expected] * attempts
+
+
+def load_deps_guard():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ci_playwright_deps_guard", SCRIPT.parent / "ci_playwright_deps_guard.py")
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    return guard
+
+
+HOLDER = """
+import fcntl, sys
+with open(sys.argv[1], 'r+') as file:
+    fcntl.lockf(file, fcntl.LOCK_EX)
+    print('LOCKED', flush=True)
+    sys.stdin.read()
+"""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="APT uses Linux POSIX record locks")
+def test_real_fcntl_lock_wait_refuses_busy_owner_then_accepts_release(tmp_path):
+    guard = load_deps_guard()
+    lock = tmp_path / "lock-frontend"
+    lock.write_text("untouched")
+    missing = tmp_path / "absent-lock"
+    owner = subprocess.Popen([sys.executable, "-c", HOLDER, str(lock)],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                             start_new_session=True)
+    try:
+        assert owner.stdout.readline().strip() == "LOCKED"
+        assert guard.wait_for_locks([missing, lock], max_wait=0) is False
+        assert owner.poll() is None
+
+        def release(_delay):
+            owner.stdin.close()
+            owner.wait(timeout=5)
+
+        assert guard.wait_for_locks([lock, missing], max_wait=5, poll=0.1, sleep=release) is True
+        assert lock.read_text() == "untouched"
+        assert not missing.exists()
+    finally:
+        if owner.poll() is None:
+            owner.stdin.close()
+            owner.wait(timeout=5)
+        owner.stdout.close()
+
+
+@pytest.mark.skipif(os.name != "posix" or not shutil.which("timeout"),
+                    reason="requires Linux GNU timeout and POSIX record locks")
+def test_root_equivalent_timeout_releases_own_child_lock_and_leaves_unrelated_owner(tmp_path):
+    guard = load_deps_guard()
+    related = tmp_path / "related-lock"
+    unrelated = tmp_path / "unrelated-lock"
+    related.write_text("one")
+    unrelated.write_text("two")
+    unrelated_owner = subprocess.Popen([sys.executable, "-c", HOLDER, str(unrelated)],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      text=True, start_new_session=True)
+    try:
+        assert unrelated_owner.stdout.readline().strip() == "LOCKED"
+        # A normal child of the timed process, like apt launched by already
+        # root Playwright, remains in the same GNU timeout process group.
+        parent = """
+import subprocess, sys
+child = subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]],
+                         stdin=subprocess.PIPE)
+child.wait()
+"""
+        result = subprocess.run(
+            ["timeout", "--kill-after=1s", "1s", sys.executable, "-c", parent, HOLDER, str(related)],
+            capture_output=True, text=True, timeout=6)
+        assert result.returncode == 124, result.stderr
+        assert "LOCKED" in result.stdout
+        assert guard.wait_for_locks([related], max_wait=2, poll=0.05)
+        assert not guard.locks_available([unrelated])
+        assert unrelated_owner.poll() is None
+        assert related.read_text() == "one" and unrelated.read_text() == "two"
+    finally:
+        unrelated_owner.stdin.close()
+        unrelated_owner.wait(timeout=5)
+        unrelated_owner.stdout.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Linux root dependency guard")
+def test_root_guard_never_executes_apt_while_busy_and_execs_exact_engines(monkeypatch):
+    guard = load_deps_guard()
+    monkeypatch.setattr(guard.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(guard, "wait_for_locks", lambda: False)
+    monkeypatch.setattr(guard.os, "execv", lambda *_: pytest.fail("must not execute while apt locks are held"))
+    assert guard.main() == 75
+    monkeypatch.setattr(guard, "wait_for_locks", lambda: True)
+
+    class ExecCalled(Exception):
+        pass
+
+    def execv(path, argv):
+        assert path == sys.executable
+        assert argv == [sys.executable, "-I", "-m", "playwright", "install-deps",
+                        "chromium", "firefox", "webkit"]
+        raise ExecCalled
+
+    monkeypatch.setattr(guard.os, "execv", execv)
+    with pytest.raises(ExecCalled):
+        guard.main()

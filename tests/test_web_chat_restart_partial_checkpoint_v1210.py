@@ -19,7 +19,7 @@ def test_restart_recovery_keeps_full_bounded_partial_answer(tmp_path):
             )
 
         telemetry = TelemetryStore(tmp_path)
-        telemetry._remember({
+        await telemetry.upsert({
             "request_id": "req_long_partial_1210",
             "api_key_id": "owner-1210",
             "web_chat_mode": True,
@@ -28,6 +28,9 @@ def test_restart_recovery_keeps_full_bounded_partial_answer(tmp_path):
             "diagnostics": {},
         })
 
+        # Reconstruct the store after durable persistence as in a real restart.
+        telemetry = TelemetryStore(tmp_path)
+        await telemetry.load()
         assert await telemetry.recover_running_after_restart(
             active_request_ids=set(), event_journal=journal,
         ) == 1
@@ -85,7 +88,7 @@ def test_truncated_terminal_does_not_erase_longer_worker_delta_checkpoint(tmp_pa
 def test_stalled_terminal_keeps_more_than_50k_provisional_text(tmp_path):
     async def scenario():
         telemetry = TelemetryStore(tmp_path)
-        telemetry._remember({
+        await telemetry.upsert({
             "request_id": "req_provisional_1210",
             "api_key_id": "owner-1210",
             "web_chat_mode": True,
@@ -123,7 +126,7 @@ def test_restart_grace_extends_delivered_prefix_and_persists_new_worker_deltas(t
             )
         await journal.append_delivery(request_id, owner, initial[:4000])
         telemetry = TelemetryStore(tmp_path)
-        telemetry._remember({
+        await telemetry.upsert({
             "request_id": request_id,
             "api_key_id": owner,
             "web_chat_mode": True,
@@ -133,6 +136,9 @@ def test_restart_grace_extends_delivered_prefix_and_persists_new_worker_deltas(t
             "diagnostics": {},
         })
 
+        # Reconstruct the store after durable persistence as in a real restart.
+        telemetry = TelemetryStore(tmp_path)
+        await telemetry.load()
         assert await telemetry.recover_running_after_restart(set(), journal) == 1
         recovering = telemetry.get(request_id)
         assert recovering["status"] == "recovering"
@@ -173,7 +179,7 @@ def test_restart_keeps_existing_conflicting_forensic_prefix(tmp_path):
         )
         await journal.append_delivery(request_id, owner, "不相容的交付文本")
         telemetry = TelemetryStore(tmp_path)
-        telemetry._remember({
+        await telemetry.upsert({
             "request_id": request_id,
             "api_key_id": owner,
             "web_chat_mode": True,
@@ -182,6 +188,9 @@ def test_restart_keeps_existing_conflicting_forensic_prefix(tmp_path):
             "response_text_provisional": original,
             "diagnostics": {},
         })
+        # Reconstruct the store after durable persistence as in a real restart.
+        telemetry = TelemetryStore(tmp_path)
+        await telemetry.load()
         assert await telemetry.recover_running_after_restart(set(), journal) == 1
         row = telemetry.get(request_id)
         assert row["response_text_provisional"] == original
@@ -200,7 +209,7 @@ def test_expiry_rechecks_deadline_after_journal_snapshot(tmp_path):
         journal = WebChatEventJournal(tmp_path)
         await journal.open()
         telemetry = TelemetryStore(tmp_path)
-        telemetry._remember({
+        await telemetry.upsert({
             "request_id": request_id,
             "api_key_id": owner,
             "web_chat_mode": True,

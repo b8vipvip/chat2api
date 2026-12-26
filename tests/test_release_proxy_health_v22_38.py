@@ -115,7 +115,16 @@ def test_release_workflow_creates_one_release_per_runtime_version() -> None:
     assert "workflow_dispatch:" in workflow
     assert "contents: write" in workflow
     assert 'tag=v{server}' in workflow
-    assert 'gh release view "$TAG"' in workflow
+    # An authenticated paginated release list also includes drafts. The old
+    # view-only check treated an API error as absence and allowed image push
+    # and manifest replacement on subsequent successful workflow triggers.
+    assert 'gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100"' in workflow
+    assert 'chat2api_release_state.py inspect "$work/releases.json" "$TAG"' in workflow
+    assert "steps.existing.outputs.action == 'create'" in workflow
+    assert "steps.existing.outputs.action == 'reuse'" in workflow
+    assert '--draft' in workflow
+    assert '--verify-tag' in workflow
+    assert '--clobber' not in workflow
     assert 'gh release create "$TAG"' in workflow
     assert '--target "$SOURCE_SHA"' in workflow
     assert '--generate-notes' in workflow
