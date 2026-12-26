@@ -458,6 +458,8 @@ jobs:
       # be installed on each fresh runner, regardless of the cache result.
       - name: Restore exact Playwright browser archives
         id: playwright-cache
+        # A cache service failure is a miss, never a reason to skip install.
+        continue-on-error: true
         uses: actions/cache/restore@v4
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: 3
@@ -471,6 +473,7 @@ jobs:
         # three engines, even on a cache hit or an interrupted restore.
         run: bash scripts/install_ci_playwright.sh browsers
       - name: Verify all three installed browser engines launch
+        id: playwright-smoke
         run: |
           timeout --kill-after=15s 2m python - <<'PY'
           from playwright.sync_api import sync_playwright
@@ -487,7 +490,9 @@ jobs:
       # Seed a reusable cache only from a successful exact browser setup on
       # trusted main. Other shards/PRs still download normally on a miss.
       - name: Save exact verified Playwright browser archives
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 0 && steps.playwright-cache.outputs.cache-hit != 'true'
+        if: success() && steps.playwright-smoke.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 0 && steps.playwright-cache.outputs.cache-hit != 'true'
+        # Cache storage is an optimization; the mandatory test still runs.
+        continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/ms-playwright

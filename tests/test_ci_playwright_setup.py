@@ -30,6 +30,17 @@ def test_ci_exact_browser_cache_and_unconditional_engine_setup():
     assert restore["with"]["path"] == save["with"]["path"] == "~/.cache/ms-playwright"
     assert "restore-keys" not in restore["with"]
     assert "refs/heads/main" in save["if"] and "matrix.shard == 0" in save["if"]
+    assert "steps.playwright-smoke.outcome == 'success'" in save["if"]
+    assert smoke["id"] == "playwright-smoke"
+    # The two optional cache actions alone can fail; every following setup
+    # step is still mandatory and unconditional on cache outcome.
+    assert restore["continue-on-error"] is True
+    assert save["continue-on-error"] is True
+    assert [step["name"] for step in steps if step.get("continue-on-error")] == [
+        restore["name"], save["name"]]
+    assert not job.get("continue-on-error")
+    assert not workflow["jobs"]["ci-gate"].get("continue-on-error")
+    assert all(not step.get("continue-on-error") for step in workflow["jobs"]["ci-gate"]["steps"])
     assert deps["run"] == "bash scripts/install_ci_playwright.sh deps"
     assert browsers["run"] == "bash scripts/install_ci_playwright.sh browsers"
     assert '("chromium", "firefox", "webkit")' in smoke["run"]
