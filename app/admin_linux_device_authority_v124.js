@@ -372,11 +372,16 @@
         t.disabled=true;const original=t.textContent;t.textContent="预检中…";
         try{
           const {preview,confirmation}=await api("/api/admin/linux-devices/"+encodeURIComponent(deviceId)+"/cleanup-preview",{method:"POST",body:{}});
-          if(!confirmation||!preview?.preview||!Number.isSafeInteger(preview.estimated_bytes))throw new Error("清理预检失败，请更新设备 Agent");
+          if(!confirmation||preview?.preview!==true||preview.scope_version!==1||
+            !["estimated_bytes","apt_cache_estimated_bytes","temp_estimated_bytes","temp_files","limited"].every(k=>Number.isSafeInteger(preview[k])&&preview[k]>=0)||
+            preview.estimated_bytes!==preview.apt_cache_estimated_bytes+preview.temp_estimated_bytes||
+            preview.apt_cache_estimate_complete!==false||preview.journal_estimated_bytes!==null||
+            preview.journal_retention_days!==14||preview.temp_files>128||![0,1].includes(preview.limited))throw new Error("清理预检失败，请更新设备 Agent");
           const message="设备："+(device.device_name||deviceId)+"，启用中的子 Worker："+active.length+
-            "\n预计可回收 "+Number(preview.estimated_bytes).toLocaleString()+" 字节，包含 APT 下载缓存和 "+Number(preview.temp_files||0)+" 个过期 Worker 下载文件。"+
-            (preview.limited?"已达到扫描上限，估算仅包含已扫描部分。":"")+
-            "\n同时清理超过 14 天的归档日志，日志空间未计入估算。保留所有浏览器登录数据、代理和运行中的服务。\n确认清理？";
+            "\nAPT 下载缓存已扫描 "+preview.apt_cache_estimated_bytes.toLocaleString()+" 字节；实际 APT 清理可能包含未扫描的缓存。"+
+            "\n过期 Worker 下载文件 "+preview.temp_files+" 个，已扫描 "+preview.temp_estimated_bytes.toLocaleString()+" 字节。"+
+            (preview.limited?"\n已达到扫描上限。":"")+
+            "\n同时清理超过 14 天的归档日志，日志空间未知。以上估算不是总释放空间或删除上限；清理时重新检查文件。保留所有浏览器登录数据、代理和运行中的服务。\n确认以上清理范围？";
           if(!confirm(message))return;
           t.textContent="清理中…";
           const result=await api("/api/admin/linux-devices/"+encodeURIComponent(deviceId)+"/cleanup",{method:"POST",body:{confirmation}});

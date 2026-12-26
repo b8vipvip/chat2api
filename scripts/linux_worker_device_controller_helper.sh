@@ -291,7 +291,7 @@ cleanup_device() {
 
   # Staging downloads have a dedicated prefix. Never walk arbitrary /tmp
   # trees, follow symlinks or unlink an entry whose identity has changed.
-  local counts estimated candidates removed busy failed limited
+  local counts estimated candidates removed busy failed limited apt_estimated temp_estimated
   if ! command -v fuser >/dev/null 2>&1; then skipped+=("system_temp_cleanup_requires_fuser"); fi
   counts="$(timeout 20 python3 -I - "$preview" <<'CLEANUP_PY'
 import os, re, shutil, stat, subprocess, sys, time
@@ -299,7 +299,7 @@ import os, re, shutil, stat, subprocess, sys, time
 preview = sys.argv[1] == "1"
 fuser = shutil.which("fuser")
 deadline = time.monotonic() + 12
-estimated = candidates = removed = busy = failed = limited = temp_bytes = 0
+estimated = candidates = removed = busy = failed = limited = temp_bytes = apt_estimated = temp_estimated = 0
 pattern = re.compile(r"chat2api-worker-(?:bundle|manifest)\.[A-Za-z0-9]{10}")
 for root, days in (("/var/cache/apt/archives", 0), ("/tmp", 7), ("/var/tmp", 30)):
     if not fuser and days:
@@ -326,6 +326,7 @@ for root, days in (("/var/cache/apt/archives", 0), ("/tmp", 7), ("/var/tmp", 30)
                             or info.st_dev != directory.st_dev):
                         continue
                     if not days:
+                        apt_estimated += info.st_blocks * 512
                         estimated += info.st_blocks * 512
                         continue
                     if info.st_mtime >= time.time() - days * 86400 or info.st_mode & 0o077:
@@ -344,6 +345,7 @@ for root, days in (("/var/cache/apt/archives", 0), ("/tmp", 7), ("/var/tmp", 30)
                         continue
                     candidates += 1
                     temp_bytes += info.st_size
+                    temp_estimated += info.st_blocks * 512
                     estimated += info.st_blocks * 512
                     if not preview:
                         os.unlink(entry.name, dir_fd=fd)
@@ -352,12 +354,14 @@ for root, days in (("/var/cache/apt/archives", 0), ("/tmp", 7), ("/var/tmp", 30)
                     failed += 1
     finally:
         os.close(fd)
-print(estimated, candidates, removed, busy, failed, limited)
+print(estimated, candidates, removed, busy, failed, limited, apt_estimated, temp_estimated)
 CLEANUP_PY
 )" || { echo "temporary cache scan failed" >&2; exit 4; }
-  read -r estimated candidates removed busy failed limited <<<"$counts"
+  read -r estimated candidates removed busy failed limited apt_estimated temp_estimated <<<"$counts"
   if (( preview )); then
-    printf '{"ok":true,"preview":true,"estimated_bytes":%s,"temp_files":%s,"limited":%s}\n' "$estimated" "$candidates" "$limited"
+    # Estimates cover scanned candidates only. APT may clean additional
+    # cache entries and journal vacuum has no reliable byte estimate.
+    printf '{"ok":true,"preview":true,"scope_version":1,"estimated_bytes":%s,"apt_cache_estimated_bytes":%s,"temp_estimated_bytes":%s,"apt_cache_estimate_complete":false,"journal_estimated_bytes":null,"journal_retention_days":14,"temp_files":%s,"limited":%s}\n' "$estimated" "$apt_estimated" "$temp_estimated" "$candidates" "$limited"
     return 0
   fi
   (( removed == 0 )) || cleaned+=("stale_worker_downloads:${removed}")
@@ -382,7 +386,7 @@ CLEANUP_PY
   after="$(df -PB1 / | awk 'NR==2 {print $4}')"
   [[ "$after" =~ ^[0-9]+$ ]] || { echo "cannot verify root filesystem free space" >&2; exit 1; }
   freed=$(( after > before ? after - before : 0 ))
-  printf '{"ok":true,"freed_bytes":%s,"cleaned":[' "$freed"
+  printf '{"ok":true,"scope_version":1,"freed_bytes":%s,"cleaned":[' "$freed"
   local first=1 item
   for item in "${cleaned[@]}"; do
     (( first )) || printf ','

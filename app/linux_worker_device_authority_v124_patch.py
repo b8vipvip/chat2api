@@ -33,6 +33,25 @@ LEGACY_LINUX_ASSET_RE = re.compile(
 logger = logging.getLogger(__name__)
 
 
+def _cleanup_preview_scope_v1(result: dict[str, Any]) -> bool:
+    """Only issue confirmation for a disclosed, versioned cleanup policy.
+
+    The byte sum is a partial point-in-time scan, not a total or deletion
+    budget; apt may remove additional cache files and journal size is unknown.
+    """
+    if (result.get("preview") is not True or type(result.get("scope_version")) is not int
+            or result["scope_version"] != 1
+            or result.get("apt_cache_estimate_complete") is not False
+            or "journal_estimated_bytes" not in result or result["journal_estimated_bytes"] is not None
+            or type(result.get("journal_retention_days")) is not int or result["journal_retention_days"] != 14):
+        return False
+    for key in ("estimated_bytes", "apt_cache_estimated_bytes", "temp_estimated_bytes", "temp_files", "limited"):
+        if type(result.get(key)) is not int or result[key] < 0:
+            return False
+    return (result["estimated_bytes"] == result["apt_cache_estimated_bytes"] + result["temp_estimated_bytes"]
+            and result["temp_files"] <= 128 and result["limited"] in (0, 1))
+
+
 def _utc_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -919,7 +938,7 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
             return create_install(request, pairing=pairing, pairing_code=pairing_code, proxy=proxy)
 
     # Single-use confirmations are deliberately lost on restart.
-    cleanup_previews: dict[str, tuple[str, str, float]] = {}
+    cleanup_previews: dict[str, tuple[str, str, float, Any]] = {}
 
     @app.post("/api/admin/linux-devices/{device_id}/cleanup-preview")
     async def preview_linux_device_cleanup(device_id: str, request: Request) -> dict[str, Any]:
@@ -953,10 +972,12 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
                     or str(controller_meta.get("worker_slot") or 1) != "1"
                     or controller_meta.get("controller_worker_id")):
                 raise HTTPException(409, "Linux 设备总控 Agent 当前离线，不能执行清理")
+            controller_socket = app.state.worker_sockets.get(controller_id)
             if not preview:
                 issued = cleanup_previews.get(device_id)
                 supplied = body.get("confirmation")
                 if (not issued or issued[0] != controller_id or time.monotonic() >= issued[2]
+                        or issued[3] is not controller_socket
                         or not isinstance(supplied, str) or not supplied.isascii()
                         or not secrets.compare_digest(issued[1], supplied)):
                     raise HTTPException(409, "请重新预检并确认清理范围")
@@ -976,13 +997,14 @@ def install_linux_worker_device_authority_v124_patch(app: FastAPI) -> FastAPI:
                 detail = str((result or {}).get("error") or "device_cleanup_unconfirmed") if isinstance(result, dict) else "device_cleanup_unconfirmed"
                 raise HTTPException(502, "设备清理未通过验证：" + detail[:160])
             if preview:
-                if (result.get("preview") is not True or type(result.get("estimated_bytes")) is not int
-                        or result["estimated_bytes"] < 0):
+                if not _cleanup_preview_scope_v1(result) or app.state.worker_sockets.get(controller_id) is not controller_socket:
                     raise HTTPException(502, "清理预检未通过，请先更新设备 Agent")
                 confirmation = secrets.token_urlsafe(24)
-                cleanup_previews[device_id] = (controller_id, confirmation, time.monotonic() + 120)
+                cleanup_previews[device_id] = (controller_id, confirmation, time.monotonic() + 120, controller_socket)
                 return {"ok": True, "device_id": device_id, "preview": result, "confirmation": confirmation}
-            if result.get("preview") or type(result.get("freed_bytes")) is not int or result["freed_bytes"] < 0:
+            if (result.get("preview") or type(result.get("scope_version")) is not int
+                    or result["scope_version"] != 1
+                    or type(result.get("freed_bytes")) is not int or result["freed_bytes"] < 0):
                 raise HTTPException(502, "设备清理缺少空间核对结果")
             logger.info("Linux device cleanup verified device_id=%s freed_bytes=%s", device_id,
                         result["freed_bytes"])
