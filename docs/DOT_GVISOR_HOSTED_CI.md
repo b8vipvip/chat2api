@@ -68,3 +68,18 @@ and measures the rejected Docker archive through a bounded streaming tar
 reader (4 GiB diagnostic ceiling and 180-second subprocess limit, no
 payload extraction/storage). The original failure is propagated. The
 1 GiB production snapshot budget is unchanged.
+
+gVisor's official filesystem documentation for the pinned release describes
+its default root:self overlay as an application-hidden file in the container
+root and recommends `--overlay2=none` for changes that must propagate to the
+underlying container filesystem. The diagnostic now verifies the last
+synthetic task layer in the measured Docker manifest and records only its
+nested tar metadata. If the default rootfs gate fails, a distinct experimental
+step registers a **separate** runtime alias using the same verified gVisor
+binary and precisely this supported setting on the ephemeral VM; the
+original default runsc mapping and its four-image isolation proof remain
+unchanged. The experiment still uses no host mounts, no network, no
+capabilities, exact image identity, two authenticated generations and the
+existing 1 GiB quota. The default failure still fails the workflow; even a
+successful experiment cannot establish production acceptance or silently
+authorize an operator's runtime configuration change.

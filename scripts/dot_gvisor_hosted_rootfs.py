@@ -73,12 +73,33 @@ def diagnose_budget(base_image, tag):
     try:
         stream = BoundedArchiveReader(process.stdout)
         sizes = []
+        large_layer_metadata = {}
+        manifest = None
         with tarfile.open(fileobj=stream, mode="r|") as archive:
             for member in archive:
                 if member.isfile():
                     sizes.append((member.size, member.name))
                     if len(sizes) > 1000:
                         raise RuntimeError("Archive diagnostic exceeded member-count ceiling")
+                    if member.name == "manifest.json":
+                        if not 0 < member.size <= 64 * 1024:
+                            raise RuntimeError("Unexpected diagnostic manifest size")
+                        manifest = json.load(archive.extractfile(member))
+                    elif (member.size > checkpoint.MAX_ROOTFS_BYTES
+                          and re.fullmatch(r"blobs/sha256/[0-9a-f]{64}", member.name)):
+                        # Synthetic container only: inspect nested tar metadata,
+                        # never read/print/extract file content to disk.
+                        entries = []
+                        with tarfile.open(fileobj=archive.extractfile(member), mode="r|*") as layer:
+                            for entry in layer:
+                                if len(entries) >= 100:
+                                    raise RuntimeError("Diagnostic layer metadata count exceeded")
+                                entries.append({
+                                    "name": entry.name, "logical_bytes": entry.size,
+                                    "type": entry.type.decode("ascii", errors="replace"),
+                                    "sparse": bool(entry.sparse),
+                                })
+                        large_layer_metadata[member.name] = entries
         while stream.read(1024 * 1024):
             pass
         if process.wait(timeout=5):
@@ -90,6 +111,13 @@ def diagnose_budget(base_image, tag):
                 {"bytes": size, "name": name} for size, name in sorted(sizes, reverse=True)[:15]
             ],
         }), flush=True)
+        if isinstance(manifest, list) and len(manifest) == 1:
+            layers = manifest[0].get("Layers")
+            if isinstance(layers, list) and layers and layers[-1] in large_layer_metadata:
+                print(json.dumps({
+                    "verified_added_synthetic_layer": layers[-1],
+                    "added_synthetic_layer_tar_metadata": large_layer_metadata[layers[-1]],
+                }), flush=True)
     finally:
         if process.poll() is None:
             process.kill()
@@ -111,6 +139,13 @@ def main():
     if docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}") != "unix:///var/run/docker.sock":
         raise RuntimeError("FAIL: refusing remote Docker daemon")
     image = os.environ["DOT_DESKTOP_SESSION_IMAGE"]
+    runtime = os.environ.get("DOT_HOSTED_ROOTFS_RUNTIME", "runsc")
+    if runtime not in {"runsc", "runsc-dot-rootfs"}:
+        raise RuntimeError("Unexpected hosted rootfs runtime")
+    runtime_config = json.loads(docker("info", "--format", "{{json .Runtimes}}"))
+    if os.path.realpath(runtime_config[runtime].get("path", "")) != "/opt/chat2api-hosted-gvisor/runsc":
+        raise RuntimeError("Runtime is not the verified hosted runsc executable")
+    print("Hosted rootfs runtime:", runtime, flush=True)
     owner, task = uuid.uuid4().hex + uuid.uuid4().hex, str(uuid.uuid4())
     tag = checkpoint.image_tag(owner, task)
     key = os.urandom(32)
@@ -126,7 +161,7 @@ def main():
     def run(image_ref, code, *, detach=False):
         name = "dot-" + uuid.uuid4().hex
         names.append(name)
-        args = ["run", "--name", name, "--runtime=runsc", "--pull=never",
+        args = ["run", "--name", name, "--runtime=" + runtime, "--pull=never",
                 "--network=none", "--init", "--cap-drop=ALL",
                 "--security-opt=no-new-privileges", "--user=65532:65532",
                 "--pids-limit=128", "--memory=512m", "--memory-swap=512m",
@@ -172,7 +207,10 @@ def main():
             f"assert pathlib.Path({marker!r}).read_text()=={expected!r};"
             f"assert not pathlib.Path({transient!r}).exists();"
             "assert int(next(l.split()[1] for l in open('/proc/self/status') if l.startswith('CapEff:')),16)==0;"
-            "print('PASS: authenticated rootfs content + excluded tmpfs + UID/caps')"
+            "assert 'ro' not in next(l.split()[3] for l in open('/proc/mounts') if l.split()[1]=='/').split(',');"
+            "exec(\"try:\\n socket.getaddrinfo('example.com',443,type=socket.SOCK_STREAM)\\nexcept OSError:\\n pass\\nelse:\\n raise AssertionError('DNS unexpectedly available')\");"
+            "exec(\"try:\\n socket.create_connection(('1.1.1.1',443),timeout=1)\\nexcept OSError:\\n pass\\nelse:\\n raise AssertionError('Network unexpectedly available')\");"
+            "print('PASS: authenticated rootfs content + excluded tmpfs + UID/caps + network isolation')"
         )
         name, output = run(identity, code)
         print(output, flush=True)
