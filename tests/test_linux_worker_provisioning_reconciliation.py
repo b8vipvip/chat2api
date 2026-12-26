@@ -169,12 +169,7 @@ def test_remove_worker_slot_requires_server_authorized_exact_orphan_identity(tmp
     monkeypatch.setattr(controller, "_run_helper", lambda *args, **kwargs: CompletedProcess(
         args[0] if args else [], 0, '{"ok":true,"slot":2,"removed":["chrome_unit","xvfb_unit","chrome_profile"]}\n', ""
     ))
-    monkeypatch.setattr(controller, "_slot_runtime_ready", lambda slot: {
-        "xvfb_active": False, "chrome_active": False, "profile_process": False,
-        "cdp_ready": False, "cdp_browser": "",
-    })
-    profile = controller.Path(controller._slot_layout(2)["profile"])
-    monkeypatch.setattr(controller.Path, "exists", lambda self: False if str(self) == str(profile) else False)
+    monkeypatch.setattr(controller, "_removed_slot_artifacts", lambda slot: [])
     monkeypatch.setattr(controller, "_load_remote_modules", lambda slot: (None, None))
 
     target = {"worker_id": "wrk_controller", "worker_slot": 1, "device_name": "tx-03a"}
@@ -313,3 +308,103 @@ def test_slot_locks_use_same_root_managed_directory_inside_agent_sandbox():
     for var in ("SLOT", "slot"):
         assert "/etc/chat2api-worker/.slot-locks/chat2api-worker-slot-${" + var + "}.lock" in helper
     assert "/run/lock/chat2api-worker-slot-" not in helper
+
+
+@pytest.mark.parametrize("kind", ["registered", "orphan", "missing"])
+@pytest.mark.parametrize(("fault", "expected"), [
+    ("none", None),
+    ("profile_symlink", "profile_present"),
+    ("unit_file", "chrome_unit_present"),
+    ("unit_state", "unit_still_present_or_active"),
+    ("systemctl_error", "unit_state_unverified"),
+    ("chrome", "worker_process_present"),
+    ("xvfb", "worker_process_present"),
+    ("ps_error", "process_state_unverified"),
+    ("ss_listener", "cdp_listener_present"),
+    ("ss_timeout", "cdp_port_unverified"),
+])
+def test_slot_removal_independently_verifies_all_host_artifacts(tmp_path, monkeypatch, kind, fault, expected):
+    from subprocess import CompletedProcess, TimeoutExpired
+
+    registry = tmp_path / "workers.json"
+    monkeypatch.setattr(controller, "REGISTRY", registry)
+    controller._register_child("wrk_sibling", 3, "same-device")
+    if kind != "missing":
+        controller._register_child("wrk_target" if kind == "registered" else "wrk_orphan", 2, "same-device")
+    before = registry.read_bytes()
+    calls = []
+    helper_calls = []
+    monkeypatch.setattr(controller, "_run_helper", lambda *args, **kwargs: (
+        helper_calls.append(args) or CompletedProcess([], 0, '{"ok":true,"slot":2}', "")
+    ))
+
+    layout = controller._slot_layout(2)
+    profile = tmp_path / "child-profile"
+    layout["profile"] = str(profile)
+    monkeypatch.setattr(controller, "_slot_layout", lambda slot: layout)
+    if fault == "profile_symlink":
+        profile.symlink_to(tmp_path / "absent-target")
+        assert not profile.exists() and profile.is_symlink()
+
+    original_lstat = Path.lstat
+    unit_paths = {
+        Path("/etc/systemd/system") / layout["chrome_unit"],
+        Path("/etc/systemd/system") / layout["xvfb_unit"],
+    }
+
+    def lstat(path, *args, **kwargs):
+        if path in unit_paths:
+            if fault == "unit_file" and path.name == layout["chrome_unit"]:
+                return object()
+            raise FileNotFoundError(str(path))
+        return original_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+
+    def run(args, **kwargs):
+        calls.append(args)
+        assert kwargs["timeout"] == 5
+        if args[0] == "systemctl":
+            assert args[-1] in (layout["chrome_unit"], layout["xvfb_unit"])
+            if fault == "systemctl_error":
+                return CompletedProcess(args, 1, "", "bus failed")
+            output = "LoadState=not-found\nActiveState=inactive\n"
+            if fault == "unit_state" and args[-1] == layout["chrome_unit"]:
+                output = "LoadState=loaded\nActiveState=active\n"
+            return CompletedProcess(args, 0, output, "")
+        if args[0] == "ps":
+            # Sibling activity must not block target removal.
+            output = "/usr/bin/Xvfb :101 -nolisten tcp\nchrome --user-data-dir=/home/chat2api/.config/chat2api-chrome-worker-03\n"
+            if fault == "chrome":
+                output += f"chrome --user-data-dir={profile}\n"
+            if fault == "xvfb":
+                output += f"/usr/bin/Xvfb {layout['display']} -nolisten tcp\n"
+            if fault == "ps_error":
+                return CompletedProcess(args, 1, "", "")
+            return CompletedProcess(args, 0, output, "")
+        if args[0] == "ss":
+            assert args[-1] == f"sport = :{layout['cdp']}"
+            if fault == "ss_timeout":
+                raise TimeoutExpired(args, kwargs["timeout"])
+            return CompletedProcess(args, 0, "LISTEN 0 128 127.0.0.1:9223\n" if fault == "ss_listener" else "", "")
+        pytest.fail(f"unexpected subprocess: {args!r}")
+
+    monkeypatch.setattr(controller.subprocess, "run", run)
+    target = {"worker_id": "wrk_controller", "worker_slot": 1}
+    args = {"worker_id": "wrk_target", "worker_slot": 2}
+    if kind == "orphan":
+        args["expected_previous_worker_id"] = "wrk_orphan"
+    result = controller._execute({"worker_id": "wrk_controller"}, target, "remove_worker_slot", args)
+
+    assert len(calls) == 4  # independent systemd, process and listener probes
+    assert helper_calls == ([] if kind == "missing" else [("remove-worker", 2)])
+    if expected:
+        assert result["ok"] is False
+        assert expected in result["artifacts"]
+        assert registry.read_bytes() == before
+    else:
+        assert result["ok"] is True
+        assert result["host_cleanup_verified"] is True
+        assert controller._registry_rows() == [
+            {"worker_id": "wrk_sibling", "worker_slot": 3, "device_name": "same-device"},
+        ]
