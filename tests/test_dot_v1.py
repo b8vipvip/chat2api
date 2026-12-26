@@ -7,6 +7,31 @@ import pytest
 from app.dot_v1 import DotGoal, DotProfile, DotStore
 
 
+def _worker_reply(state, request_id, content, principal=None, owner="a"):
+    """Synthetic adapter fixture with the real Mode 1 terminal/identity shape."""
+    from types import SimpleNamespace
+    from fastapi.responses import JSONResponse
+
+    key = getattr(principal, "key_id", None) or owner + "-key"
+    if not hasattr(state, "_test_worker_rows"):
+        rows = state._test_worker_rows = {}
+        owners = state._test_worker_owners = {}
+        state.telemetry = SimpleNamespace(
+            get=rows.get,
+            get_many_persisted=lambda ids: {rid: rows[rid] for rid in ids if rid in rows},
+        )
+        state.user_accounts = SimpleNamespace(owns_key=lambda uid, kid: owners.get(kid) == uid)
+    state._test_worker_owners[key] = owner
+    state._test_worker_rows[request_id] = {
+        "request_id": request_id, "status": "completed", "api_key_id": key,
+        "web_chat_mode": True, "response_text_available": True, "response_text": content,
+    }
+    return JSONResponse({
+        "choices": [{"message": {"content": content}}],
+        "chat2api": {"request_id": request_id, "api_key": {"key_id": key}, "diagnostics": {}},
+    })
+
+
 def goal():
     return DotGoal(goal="审查项目", model="default", idempotency_key=uuid.uuid4())
 
@@ -86,7 +111,7 @@ def test_dot_api_auth_and_real_adapter_boundary(tmp_path, monkeypatch):
         assert request.scope["chat2api_web_chat_user_id"] == principal.key_id
         assert body.stream is False
         calls.append((body, rid, principal.key_id))
-        return JSONResponse({"choices": [{"message": {"content": "真实 adapter 结果"}}]})
+        return _worker_reply(app.state, rid, "真实 adapter 结果", principal, owner=principal.key_id)
 
     app.state.chat_completions_adapter = adapter
     module.install_dot_v1(app)
@@ -191,8 +216,9 @@ def test_global_capacity_and_original_terminal_recovery(tmp_path, monkeypatch):
 
         def get_many_persisted(self, ids):
             assert ids == {rid}
-            return {rid: {"status": "completed", "api_key_id": "a-key",
-                          "web_chat_mode": True, "response_text": "persisted response"}}
+            return {rid: {"request_id": rid, "status": "completed", "api_key_id": "a-key",
+                          "web_chat_mode": True, "response_text": "persisted response",
+                          "response_text_available": True}}
 
     class Journal:
         async def snapshot(self, request_id, owner):
@@ -265,7 +291,7 @@ def test_multi_agent_synthesis_reconciles_exact_worker_delivery_after_restart(tm
     runtime.model_result=capture_result
 
     assert asyncio.run(runtime.reconcile(preserved)) is False
-    telemetry.row={"status":"completed","api_key_id":"a-key","web_chat_mode":True}
+    telemetry.row={"request_id":request_id,"status":"completed","api_key_id":"a-key","web_chat_mode":True}
     assert asyncio.run(runtime.reconcile(preserved)) is True
     assert delivered==[(request_id,"completed","exact synthesized delivery")]
     final=store.list("a")[0]
@@ -283,8 +309,9 @@ def test_runtime_rejects_other_owner_terminal(tmp_path, monkeypatch):
     task = store.create("a", goal())
     store.schedule("a", task["id"])
     running = store.claim("a", task["id"], scheduled=True)
-    telemetry = SimpleNamespace(get=lambda rid: {"status": "completed", "api_key_id": "b-key",
-                                                "web_chat_mode": True, "response_text": "private"})
+    telemetry = SimpleNamespace(get=lambda rid: {"request_id": rid, "status": "completed", "api_key_id": "b-key",
+                                                "web_chat_mode": True, "response_text": "private",
+                                                "response_text_available": True})
     app = SimpleNamespace(state=SimpleNamespace(telemetry=telemetry,
                           user_accounts=SimpleNamespace(owns_key=lambda owner, key: False)))
     runtime = module.DotRuntime(app, store)
@@ -361,7 +388,7 @@ def test_agent_runtime_tool_result_restarts_from_checkpoint(tmp_path, monkeypatc
         else:
             assert payload["untrusted_tool_evidence"][0]["result"]["data"][0]["proof"] == "source evidence"
             content = '{"action":"final","answer":"verified result"}'
-        return JSONResponse({"choices":[{"message":{"content":content}}]})
+        return _worker_reply(app.state,rid,content,principal)
 
     async def execute(user, selected, name, arguments):
         assert user["user_id"] == "a"
@@ -585,7 +612,7 @@ def test_multi_agent_runtime_runs_parallel_roles_and_synthesis(tmp_path):
     async def adapter(body,request,receive,request_id,principal):
         calls.append(request_id)
         content="synthesized answer" if request_id==task["request_id"] else "independent finding"
-        return JSONResponse({"choices":[{"message":{"content":content}}]})
+        return _worker_reply(runtime.app.state,request_id,content,principal)
     async def scenario():
         result=await runtime.multi_agent_analysis(task,adapter,None,None,"")
         assert result=="synthesized answer"
@@ -1533,30 +1560,30 @@ def test_read_agent_runtime_parallel_provider_isolation(tmp_path,monkeypatch):
         await asyncio.sleep(0)
         return JSONResponse({"data":[{"evidence":provider+"-private"}]})
     runtime=module.DotRuntime(SimpleNamespace(state=SimpleNamespace(execute_plugin_provider_tool=execute)),store)
-    def reply(content):
-        return JSONResponse({"choices":[{"message":{"content":content}}]})
+    def reply(rid,principal,content):
+        return _worker_reply(runtime.app.state,rid,content,principal)
     async def adapter(body,request,unused,rid,principal):
         index=runtime.agent_request_ids(task)
         raw=json.dumps([m.model_dump() for m in body.messages],ensure_ascii=False)
         if rid==index[0]:
             assert "gmail-private" not in raw
-            return reply(json.dumps({"action":"tool","name":"github.get_repository","arguments":{"repository":"a/b"}}))
+            return reply(rid,principal,json.dumps({"action":"tool","name":"github.get_repository","arguments":{"repository":"a/b"}}))
         if rid==index[1]:
             assert "github-private" not in raw
-            return reply(json.dumps({"action":"tool","name":"gmail.search_messages","arguments":{"query":"test"}}))
+            return reply(rid,principal,json.dumps({"action":"tool","name":"gmail.search_messages","arguments":{"query":"test"}}))
         if rid==index[3]:
             assert "github-private" in raw and "gmail-private" not in raw
-            return reply(json.dumps({"action":"final","answer":"github finding"}))
+            return reply(rid,principal,json.dumps({"action":"final","answer":"github finding"}))
         if rid==index[4]:
             assert "gmail-private" in raw and "github-private" not in raw
-            return reply(json.dumps({"action":"final","answer":"gmail finding"}))
+            return reply(rid,principal,json.dumps({"action":"final","answer":"gmail finding"}))
         if rid==index[2]:
             assert "github-private" not in raw and "gmail-private" not in raw
-            return reply("analysis")
+            return reply(rid,principal,"analysis")
         assert rid==task["request_id"]
         assert "github-private" in raw and "gmail-private" in raw
         assert "No external tools" in raw
-        return reply(json.dumps({"action":"final","answer":"combined evidence"}))
+        return reply(rid,principal,json.dumps({"action":"final","answer":"combined evidence"}))
     async def scenario():
         result=await runtime.multi_agent_analysis(task,adapter,None,None,"")
         assert result
@@ -1718,27 +1745,27 @@ def test_dynamic_dependency_graph_runtime_keeps_provider_isolation(tmp_path,monk
     plan=default_agent_work_plan("github,gmail")
     plan[2]["depends_on"]=[0,1]
     calls=[]
-    def reply(content):
-        return JSONResponse({"choices":[{"message":{"content":content}}]})
+    def reply(rid,principal,content):
+        return _worker_reply(runtime.app.state,rid,content,principal)
     async def adapter(body,request,unused,rid,principal):
         ids=runtime.agent_request_ids(task)
         raw=json.dumps([m.model_dump() for m in body.messages],ensure_ascii=False)
         if rid==ids[-1]:
-            return reply(json.dumps({"assignments":plan}))
+            return reply(rid,principal,json.dumps({"assignments":plan}))
         if rid in (ids[0],ids[1]):
             assert "github-finding" not in raw and "gmail-finding" not in raw
             name="github" if rid==ids[0] else "gmail"
             calls.append(name)
             await asyncio.sleep(0)
-            return reply(json.dumps({"action":"final","answer":name+"-finding"}))
+            return reply(rid,principal,json.dumps({"action":"final","answer":name+"-finding"}))
         if rid==ids[2]:
             assert set(calls)=={"github","gmail"}
             assert "github-finding" in raw and "gmail-finding" in raw
             assert "github.get_repository" not in raw and "gmail.search_messages" not in raw
             calls.append("analysis")
-            return reply("dependent analysis")
+            return reply(rid,principal,"dependent analysis")
         assert rid==task["request_id"] and calls[-1]=="analysis"
-        return reply(json.dumps({"action":"final","answer":"combined"}))
+        return reply(rid,principal,json.dumps({"action":"final","answer":"combined"}))
     asyncio.run(runtime.multi_agent_analysis(task,adapter,None,None,""))
     assert calls[-1]=="analysis"
 
@@ -1763,17 +1790,17 @@ def test_dynamic_dependency_graph_skips_failed_upstream(tmp_path,monkeypatch):
     plan=default_agent_work_plan("github,gmail")
     plan[2]["depends_on"]=[0,1]
     calls=[]
-    def reply(content):
-        return JSONResponse({"choices":[{"message":{"content":content}}]})
+    def reply(rid,principal,content):
+        return _worker_reply(runtime.app.state,rid,content,principal)
     async def adapter(body,request,unused,rid,principal):
         ids=runtime.agent_request_ids(task)
         calls.append(rid)
         if rid==ids[-1]:
-            return reply(json.dumps({"assignments":plan}))
+            return reply(rid,principal,json.dumps({"assignments":plan}))
         if rid==ids[0]:
             return JSONResponse({"error":"upstream failed"},status_code=502)
         if rid==ids[1]:
-            return reply(json.dumps({"action":"final","answer":"gmail finding"}))
+            return reply(rid,principal,json.dumps({"action":"final","answer":"gmail finding"}))
         pytest.fail("Blocked dependent or synthesis was dispatched")
     assert asyncio.run(runtime.multi_agent_analysis(task,adapter,None,None,"")) is None
     assert set(calls)=={runtime.agent_request_ids(task)[i] for i in (0,1,-1)}
@@ -2425,7 +2452,7 @@ def test_agent_local_runtime_plans_waits_and_analyzes_after_approval(tmp_path,mo
         serialized=json.dumps([m.model_dump() for m in body.messages],ensure_ascii=False)
         calls.append(serialized)
         content=json.dumps({"action":"request","tool":"read_text"}) if len(calls)==1 else "verified analysis"
-        return JSONResponse({"choices":[{"message":{"content":content}}]})
+        return _worker_reply(runtime.app.state,rid,content,principal)
     runtime=module.DotRuntime(SimpleNamespace(state=SimpleNamespace(chat_completions_adapter=adapter)),store)
     asyncio.run(runtime.run(store.claim("a",row["id"])))
     assert len(calls)==1 and "approved evidence" not in calls[0]
@@ -2552,7 +2579,7 @@ def test_agent_local_input_loop_uses_fresh_post_action_frames_and_budget(tmp_pat
     calls=[]
     async def adapter(body,request,unused,rid,principal):
         calls.append(json.dumps([message.model_dump() for message in body.messages]))
-        return JSONResponse({"choices":[{"message":{"content":"Local interaction completed"}}]})
+        return _worker_reply(runtime.app.state,rid,"Local interaction completed",principal)
     runtime=module.DotRuntime(SimpleNamespace(state=SimpleNamespace(chat_completions_adapter=adapter)),store)
     asyncio.run(runtime.run(task))
     assert len(calls)==1

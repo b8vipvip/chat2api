@@ -1380,7 +1380,7 @@ class DotStore:
                 (renewed_until,task["owner"],task["id"],task["request_id"],now)).rowcount
             return renewed_until if changed==1 else None
 
-    def finish(self, owner, task_id, request_id, status, result="", error=""):
+    def finish(self, owner, task_id, request_id, status, result="", error="", *, cancel_on_stop=False):
         if status not in {"completed", "failed", "interrupted", "cancelled"}:
             raise ValueError("invalid terminal status")
         with self.tx() as db:
@@ -1392,9 +1392,11 @@ class DotStore:
             # A committed stop request wins an in-flight model response. This
             # is the atomic boundary for evidence revocation, policy disable,
             # and user cancellation: no late "completed" result may survive.
-            if status=="completed" and lease["stop_requested"]:
+            if lease["stop_requested"] and (status=="completed" or cancel_on_stop):
                 status="cancelled"
                 result=""
+                if cancel_on_stop:
+                    error=""
             changed = db.execute("""UPDATE dot_tasks SET status=?,result=?,error=?,updated=?,lease_until=0,
                 device_evidence_id=CASE WHEN ?='cancelled' THEN '' ELSE device_evidence_id END,
                 local_device_id=CASE WHEN ?='cancelled' THEN '' ELSE local_device_id END,
@@ -3023,6 +3025,20 @@ class DotStore:
             return True
 
 
+class DotModelFallback(RuntimeError):
+    """A terminal transport notice is not a model answer."""
+
+
+def _dot_model_fallback(value):
+    if not isinstance(value, dict):
+        return False
+    diagnostics = value.get("diagnostics")
+    return bool(
+        value.get("fallback") or value.get("web_chat_fallback_available")
+        or (isinstance(diagnostics, dict) and diagnostics.get("web_chat_fallback_v1"))
+    )
+
+
 class DotRuntime:
     """One bounded executor per app lifespan; SQLite claims fence dispatch.
 
@@ -3095,10 +3111,11 @@ class DotRuntime:
             return True
         return False
 
-    async def finish(self, task, status, result="", error=""):
+    async def finish(self, task, status, result="", error="", *, cancel_on_stop=False):
         try:
             return await asyncio.to_thread(self.store.finish, task["owner"], task["id"],
-                                           task["request_id"], status, result, error)
+                                           task["request_id"], status, result, error,
+                                           cancel_on_stop=cancel_on_stop)
         except ValueError:
             # Another reconciler has committed a terminal state.
             return None
@@ -3108,6 +3125,76 @@ class DotRuntime:
             await asyncio.to_thread(self.store.checkpoint, task, **kwargs)
         except ValueError:
             pass  # another executor committed this exact step
+
+    async def _owned_model_row(self, task, request_id, principal=None):
+        """Read only the exact owner-bound Mode 1 request, never another lease."""
+        telemetry = getattr(self.app.state, "telemetry", None)
+        accounts = getattr(self.app.state, "user_accounts", None)
+        if telemetry is None or accounts is None:
+            return None
+        row = telemetry.get(request_id)
+        if row is None:
+            row = (await asyncio.to_thread(
+                telemetry.get_many_persisted, {request_id}
+            )).get(request_id)
+        if not isinstance(row, dict) or row.get("request_id") != request_id:
+            return None
+        key_id = str(row.get("api_key_id") or "")
+        expected_key = getattr(principal, "key_id", None)
+        if (not key_id or (expected_key is not None and key_id != expected_key)
+                or row.get("web_chat_mode") is not True
+                or not accounts.owns_key(task["owner"], key_id)):
+            return None
+        return row
+
+    async def _completed_model_text(self, row):
+        """Use the durable Worker terminal and exact delivery projection."""
+        if row.get("status") != "completed" or _dot_model_fallback(row):
+            return ""
+        journal = getattr(self.app.state, "web_chat_event_journal", None)
+        snapshot = (await journal.snapshot(row["request_id"], row["api_key_id"])
+                    if journal else {})
+        # Legacy rows may have only a complete journal projection. Neither a
+        # provisional prefix nor a transport fallback is completion evidence.
+        available = (row.get("response_text_available") is True
+                     or (snapshot.get("terminal_status") == "completed"
+                         and snapshot.get("delivered_text_truncated") is not True
+                         and isinstance(snapshot.get("delivered_text"), str)
+                         and bool(snapshot["delivered_text"].strip())))
+        text = _completed_delivery_text(row, snapshot) if available else ""
+        return text if isinstance(text, str) and text.strip() else ""
+
+    async def _model_reply_text(self, task, request_id, principal, response):
+        """HTTP 200 does not prove a model completed (Web Chat can return a notice)."""
+        if not isinstance(response, JSONResponse) or response.status_code != 200:
+            raise RuntimeError("Model transport failed")
+        payload = json.loads(response.body)
+        if not isinstance(payload, dict):
+            raise RuntimeError("Invalid model response")
+        meta = payload.get("chat2api")
+        if meta is not None:
+            expected_key = getattr(principal, "key_id", None)
+            if (not isinstance(meta, dict) or meta.get("request_id") != request_id
+                    or (expected_key is not None and (
+                        not isinstance(meta.get("api_key"), dict)
+                        or meta["api_key"].get("key_id") != expected_key))):
+                raise RuntimeError("Model response identity mismatch")
+        if _dot_model_fallback(meta):
+            raise DotModelFallback("Server fallback; no completed model result")
+        row = await self._owned_model_row(task, request_id, principal)
+        if row is not None and _dot_model_fallback(row):
+            raise DotModelFallback("Original Worker request returned a server fallback")
+        text = await self._completed_model_text(row) if row is not None else ""
+        if not text:
+            raise RuntimeError("Owned Worker terminal result unavailable")
+        return text
+
+    async def _finish_model_fallback(self, task):
+        # Resolve stop intent inside the terminal CAS, not in a read that
+        # could race a concurrent owner Stop before the failure commits.
+        await self.finish(task, "failed",
+                          error="Original Worker request returned a server fallback",
+                          cancel_on_stop=True)
 
     async def model_result(self, task, text):
         if task.get("origin")=="proactive":
@@ -3266,11 +3353,11 @@ class DotRuntime:
                                                       "slots":defaults},ensure_ascii=False)}]
             body=ChatCompletionRequest(model=task["model"],messages=messages,stream=False,timeout=120)
             sub_request=Request(dict(request.scope,headers=list(request.scope["headers"]))) if request is not None else None
-            reply=await adapter(body,sub_request,None,self.agent_request_ids(task)[-1],current)
-            if isinstance(reply,JSONResponse) and reply.status_code==200:
-                raw=json.loads(reply.body)["choices"][0]["message"]["content"]
-                if isinstance(raw,str) and len(raw)<=12000:
-                    plan=validate_agent_work_plan(json.loads(raw),task["provider"])
+            sub_id=self.agent_request_ids(task)[-1]
+            reply=await adapter(body,sub_request,None,sub_id,current)
+            raw=await self._model_reply_text(task,sub_id,current,reply)
+            if len(raw)<=12000:
+                plan=validate_agent_work_plan(json.loads(raw),task["provider"])
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -3316,9 +3403,7 @@ class DotRuntime:
             sub_id=ids[index] if ordinal==0 else ids[base_count+(ordinal-1)*3+index]
             sub_request=Request(dict(request.scope,headers=list(request.scope["headers"]))) if request is not None else None
             response=await adapter(body,sub_request,None,sub_id,current_principal)
-            if not isinstance(response,JSONResponse) or response.status_code!=200:
-                raise RuntimeError("Read agent model request failed")
-            content=json.loads(response.body)["choices"][0]["message"]["content"]
+            content=await self._model_reply_text(task,sub_id,current_principal,response)
             plan=parse_plan(content,context)
             if plan["action"]=="final":
                 return {"role":provider+" 只读 Agent","content":plan["answer"][:4000]}
@@ -3413,11 +3498,7 @@ class DotRuntime:
                 # Request across simultaneous sub-agents.
                 sub_request=Request(dict(request.scope, headers=list(request.scope["headers"]))) if request is not None else None
                 result=await adapter(body,sub_request,None,sub_id,current_principal)
-                if not isinstance(result,JSONResponse) or result.status_code!=200:
-                    raise RuntimeError("Sub-agent model request failed")
-                content=json.loads(result.body)["choices"][0]["message"]["content"]
-                if not isinstance(content,str) or not content.strip():
-                    raise RuntimeError("Sub-agent returned empty analysis")
+                content=await self._model_reply_text(task,sub_id,current_principal,result)
                 return {"role":role,"content":content[:4000]}
             async def call_agent(index,role,focus,dependencies):
                 if task.get("multi_agent"):
@@ -3495,17 +3576,14 @@ class DotRuntime:
             task["agent_state"]="synthesizing"
             try:
                 result=await adapter(body,request,None,task["request_id"],principal)
+                content=await self._model_reply_text(task,task["request_id"],principal,result)
             except asyncio.CancelledError:
                 raise
+            except DotModelFallback:
+                await self._finish_model_fallback(task)
+                return None
             except Exception:
                 await self.reconcile(task)
-                return None
-            if not isinstance(result,JSONResponse) or result.status_code!=200:
-                await self.finish(task,"failed",error="Multi-agent synthesis request failed")
-                return None
-            content=json.loads(result.body)["choices"][0]["message"]["content"]
-            if not isinstance(content,str) or not content.strip():
-                await self.finish(task,"failed",error="Multi-agent synthesis returned empty output")
                 return None
             await asyncio.to_thread(self.store.complete_agent_synthesis,task)
             task["agent_state"]="completed"
@@ -3626,12 +3704,10 @@ class DotRuntime:
                 await self.finish(task,"interrupted",error="Multi-agent state uncertain; not replayed")
                 return
             result = await adapter(body, request, None, rid, principal)
-            if not isinstance(result, JSONResponse) or result.status_code != 200:
-                raise RuntimeError("Unexpected model response")
-            content = json.loads(result.body)["choices"][0]["message"]["content"]
-            if not isinstance(content, str) or not content.strip():
-                raise RuntimeError("Empty model response")
+            content = await self._model_reply_text(task, rid, principal, result)
             await self.model_result(task, content)
+        except DotModelFallback:
+            await self._finish_model_fallback(task)
         except asyncio.CancelledError:
             # The adapter may have detached an in-flight Worker. Keep the
             # durable request ID for next startup's terminal reconciliation.
@@ -3677,17 +3753,14 @@ class DotRuntime:
                     return True
                 return await asyncio.to_thread(self.store.retry_tool, task, "Expired read-only tool lease; bounded recovery", expired=True)
             return False
-        telemetry = getattr(self.app.state, "telemetry", None)
-        accounts = getattr(self.app.state, "user_accounts", None)
-        row = telemetry.get(rid) if telemetry else None
-        if row is None and telemetry is not None:
-            row = (await asyncio.to_thread(telemetry.get_many_persisted, {rid})).get(rid)
-        if row and accounts and accounts.owns_key(task["owner"], str(row.get("api_key_id") or "")) and row.get("web_chat_mode") is True:
+        row = await self._owned_model_row(task, rid)
+        if row is not None:
             status = row.get("status")
             if status == "completed":
-                journal = getattr(self.app.state, "web_chat_event_journal", None)
-                snapshot = await journal.snapshot(rid, row["api_key_id"]) if journal else {}
-                text = _completed_delivery_text(row, snapshot)
+                if _dot_model_fallback(row):
+                    await self._finish_model_fallback(task)
+                    return True
+                text = await self._completed_model_text(row)
                 if text:
                     if task.get("agent_state")=="synthesizing":
                         try:
@@ -3697,9 +3770,13 @@ class DotRuntime:
                         task["agent_state"]="completed"
                     await self.model_result(task, text)
                     return True
-            elif status in {"cancelled", "error", "stalled"}:
-                await self.finish(task, {"cancelled":"cancelled", "error":"failed", "stalled":"interrupted"}[status],
-                                  error="Original Worker request: " + status)
+            elif status in {"cancelled", "error", "stalled", "timeout"}:
+                final = {"cancelled":"cancelled", "error":"failed",
+                         "stalled":"interrupted", "timeout":"interrupted"}[status]
+                # A known failed Worker terminal can settle a committed Stop;
+                # a stalled/timeout terminal still retains its uncertainty.
+                await self.finish(task, final, error="Original Worker request: " + status,
+                                  cancel_on_stop=status=="error")
                 return True
         if task["lease_until"] <= time.time():
             broker = getattr(self.app.state, "broker", None)
