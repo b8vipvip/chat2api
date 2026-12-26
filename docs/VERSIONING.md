@@ -1,5 +1,12 @@
 # chat2api 版本契约
 
+## v0.22.419
+
+- #1193/#1220 Worker控制器 WebSocket 换连接时，按准确socket绑定生命周期命令waiter及心跳/result；旧连接只失败自己的命令，不能撤销新连接会话或污染新状态。握手后复验凭据，有界关闭旧连接，发送不确定不自动重发。保留原权限/清理保护。
+- #974 DOT桌面子进程保存拒绝既支持严格旧版422形状也支持准确有界诊断形状；真实IPC拒绝保留活跃桌面、手工保存与自动保存状态，不错误关闭/提交rootfs，不把异常当成功。
+- Server runtime、Chrome Bridge、Worker Bundle / manifest 同步升级至 0.22.419；Python package 0.7.4、Linux Worker Agent 0.3.19、Realtime Voice 协议保持。
+- 正式发布需通过准确联合及主线CI/镜像、真实健康与回滚预检；真实富内容、正文归档、Worker生命周期、生产云电脑和更新器仍须逐项独立取证。
+
 ## v0.22.418
 
 - #1210 对已证明exact live assistant唯一身份、同次stream与严格局部单PRE/CODE包装所拥有的明确代码UI控件，只忽略可信控件的惰性标签；未知/外部/隐藏/嵌套/额外语义仍拒绝，不点击或执行内容，保留完整正文覆盖、兼容前缀和未验证状态，不改变正式终态证明。
@@ -200,9 +207,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.418`
-- Chrome Bridge：`0.22.418`
-- Chrome Bundle / manifest：`0.22.418`
+- Server runtime / console：`0.22.419`
+- Chrome Bridge：`0.22.419`
+- Chrome Bundle / manifest：`0.22.419`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
@@ -234,14 +241,14 @@ GET /version
   "contract_version": 1,
   "server": {
     "package_version": "0.7.4",
-    "runtime_version": "0.22.418",
-    "expected_runtime_version": "0.22.418",
+    "runtime_version": "0.22.419",
+    "expected_runtime_version": "0.22.419",
     "entrypoint": "app.entry:app",
     "runtime_aligned": true
   },
   "chrome_bridge": {
-    "version": "0.22.418",
-    "bundle_version": "0.22.418",
+    "version": "0.22.419",
+    "bundle_version": "0.22.419",
     "multimodal_revision": 85
   },
   "protocols": {
