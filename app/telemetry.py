@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from contextvars import ContextVar
 import json
+import logging
 import os
 import re
 import stat
@@ -18,6 +19,9 @@ from .request_archive_index import RequestArchiveIndex
 from .private_storage import read_private_bytes
 from .runtime_code_identity import runtime_code_sha
 from .timezone_utils import beijing_now_iso, to_beijing_iso
+
+
+logger = logging.getLogger(__name__)
 
 
 class DuplicateRequestIdentity(RuntimeError):
@@ -427,7 +431,12 @@ class TelemetryStore:
                         "Worker terminal replay grace expired after server restart",
                     )
                 expired += 1
-            except Exception:
+            except Exception as error:
+                # Do not falsely report a stalled terminal when persistence
+                # was rejected. Keep recovery retryable and surface a bounded
+                # diagnostic instead of silently hiding every failed tick.
+                logger.warning("Mode 1 restart recovery finalization failed request_id=%s error_type=%s",
+                               request_id, type(error).__name__)
                 continue
         return expired
 
