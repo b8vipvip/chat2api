@@ -1,5 +1,12 @@
 # chat2api 版本契约
 
+## v0.22.421
+
+- #1193 设备清理预检明确版本化范围：APT缓存扫描仅部分估算、Worker临时文件分项、14天旧journal空间未知，明确非总量/删除上限；保留原固定维护策略，不支持任意命令/路径。严格类型和同当前控制器WebSocket一次性确认，旧Agent模糊预检不发确认，重连必须重新预检。
+- #1193 Linux Worker Agent 升至0.3.20，确保在GitHub compare不可用、扩展单独升级显示新Bridge的情况下，旧0.3.19 Agent仍触发受控完整bundle同步，包含helper。必须通过真实scope-v1预检回执确认helper升级，不以名义版本或模拟验收替代。
+- 0.22.421 的正式发布须准确CI、镜像与实际生产安全更新后方可验收；保留0.22.420生产验收独立证据。禁止未经预检或确认执行设备清理。
+- Server runtime、Chrome Bridge、Worker Bundle / manifest 同步升级至 0.22.421；Python package 0.7.4、Realtime Voice 协议保持。
+
 ## v0.22.420
 
 - #974 Desktop私有tmpfs保持原0700、noexec/nosuid/nodev和资源限制，使用原unprivileged UID/GID65532，避免挂载覆盖目录属主造成真实启动拒绝；补充xfonts-base以提供实际8x13/X11字体，不把缺字体误称为窗口未映射唯一原因。
@@ -220,9 +227,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.420`
-- Chrome Bridge：`0.22.420`
-- Chrome Bundle / manifest：`0.22.420`
+- Server runtime / console：`0.22.421`
+- Chrome Bridge：`0.22.421`
+- Chrome Bundle / manifest：`0.22.421`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
@@ -254,14 +261,14 @@ GET /version
   "contract_version": 1,
   "server": {
     "package_version": "0.7.4",
-    "runtime_version": "0.22.420",
-    "expected_runtime_version": "0.22.420",
+    "runtime_version": "0.22.421",
+    "expected_runtime_version": "0.22.421",
     "entrypoint": "app.entry:app",
     "runtime_aligned": true
   },
   "chrome_bridge": {
-    "version": "0.22.420",
-    "bundle_version": "0.22.420",
+    "version": "0.22.421",
+    "bundle_version": "0.22.421",
     "multimodal_revision": 85
   },
   "protocols": {
