@@ -134,7 +134,7 @@ def test_running_mode1_request_is_marked_stalled_after_broker_restart(tmp_path):
             {"type": "chat.completed", "text": "full Worker terminal answer"},
         )
         telemetry = TelemetryStore(tmp_path)
-        telemetry._remember({
+        await telemetry.upsert({
             "request_id": "req_restart_123",
             "api_key_id": "key-restart",
             "web_chat_mode": True,
@@ -143,6 +143,9 @@ def test_running_mode1_request_is_marked_stalled_after_broker_restart(tmp_path):
             "diagnostics": {},
         })
 
+        # Restart from authoritative JSONL rather than an artificial cache row.
+        telemetry = TelemetryStore(tmp_path)
+        await telemetry.load()
         recovered = await telemetry.recover_running_after_restart(
             active_request_ids=set(), event_journal=journal,
         )
@@ -170,11 +173,11 @@ def test_running_mode1_request_is_marked_stalled_after_broker_restart(tmp_path):
         assert snapshot["terminal_status"] == "stalled"
 
         # Mode 2 and already terminal requests are not rewritten by this path.
-        telemetry._remember({
+        await telemetry.upsert({
             "request_id": "req_mode2_123", "api_key_id": "master",
             "web_chat_mode": False, "status": "running",
         })
-        telemetry._remember({
+        await telemetry.upsert({
             "request_id": "req_done_123", "api_key_id": "key-restart",
             "web_chat_mode": True, "status": "completed",
         })
