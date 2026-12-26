@@ -6,6 +6,7 @@
 - #1210 终态恢复的未验证正文仅作为独立纯文本预览、明确提示未确认完整；同源 GET 按原请求恢复，账户/存储范围/请求/会话一致才显示，安全缓存有界且在退出/删除时清理。
 - #1210 富结构原生回复的 v291 AbortError 终态复核要求同一请求唯一 Message ID、完整顺序 Markdown 与两份同流网络证据匹配、真实外部回复级完成动作、稳定期及新最终快照 ACK；代码块按钮/未对应正文/旧 ACK 不构成回复完成。现有 terminal owner 保持，不降低门槛。
 - #1241/#1220 精确 SHA CI 传输不完整（含 HTTP IncompleteRead）依原有有限预算重试；无/非法终态明示 unavailable，不接受部分响应或降低最新 CI 门槛。
+- #1220/#1241 post-merge reconcile 复用已登记的同 canonical workflow、默认分支和精确 SHA 的在途/成功 CI，不再重复派发；无可复用或确认终态失败才核实分支 tip 与最新代次、避免与旧在途任务冲突。现有安全门槛保持。
 - #1241 本地已有不可变 release digest 仅在完整 image identity/OCI revision/platform 校验通过才复用；缺失或不可信仍拉预期 digest 后完整验证，两镜像均通过方可切换。
 - #1193 首次创建新 Worker Slot 必须独立证明本地注册表、主机 Profile/Unit/进程/CDP 等无残留，并在 helper 同一 slot 锁内重复检查；现有 exact-owned Worker 恢复不扩大，首次未确认 ACK/超时不认领未知运行时；Linux Worker Agent 升至 0.3.19，配套 controller/helper 同步部署。
 - #974 GitHub Artifact 卡片本地时区过期日期回归校验加强，不改变产品订单、授权、展示逻辑。
