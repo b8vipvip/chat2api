@@ -162,12 +162,20 @@ run_upgrade() {
   # The request arrives through the Agent. Give it time to return command.result
   # before bootstrap restarts the primary chat2api-worker-agent.service.
   sleep 2
+  local bootstrap rc
   install -d -m 0755 "$STATE_DIR"
-  : >"$LOG_FILE"
+  : >"$LOG_FILE" || {
+    rc=$?
+    report failed starting 2 "无法初始化 Worker 更新日志，未开始下载安装器"
+    return "$rc"
+  }
   report running starting 2 "正在准备在线更新 Worker"
 
-  local bootstrap rc
-  bootstrap="$(mktemp)"
+  bootstrap="$(mktemp)" || {
+    rc=$?
+    report failed starting 2 "无法创建临时安装器文件，未开始下载"
+    return "$rc"
+  }
   trap 'rm -f "$bootstrap"' EXIT
   report running download 4 "从中心服务器下载最新 Worker 安装器"
   if ! curl -fSL --retry 3 --retry-delay 1 --retry-all-errors --connect-timeout 8 --max-time 60 \

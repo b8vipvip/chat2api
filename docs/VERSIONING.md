@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.431
+
+- #1210 Worker updater 日志初始化/临时安装器创建失败的已知本地失败路径，在尚未下载或安装前沿用既有report机制报告真实 failed/starting并非零退出；保持原锁、正常进度、授权、网络/超时/回退及未知结果保护。实际 Bash function 合成红绿回归通过，未证明 .429 真实设备升级终态丢失的根因。
+- #1220 同机逻辑等待新增只读分项计数及固定leader证据枚举；旧scheduled和原attention-required策略保持，区别真实进度、已验证leader完成待child证据、主机身份未证实、server stale-timeout但物理结果未知。不改变调度、状态栏原兼容计数、承诺或未知结果不重放。实际组合协调器合成回归：stale leader failed1、children waiting2/unknown2，existing scheduled2、no nonwaiter scheduled、零新派发，children记录不变。
+- Server runtime、Chrome Bridge、Worker Bundle / manifest 同步升级至0.22.431；Linux Worker Agent 0.3.20、Python package 0.7.4、Realtime Voice 协议不变。生产.429当前实体旧Worker升级结果未知，不因正式版可用而强行重复派发或绕过预检。
+
 ## v0.22.430
 
 - #1220 后台文本模型任务 v147 的两个只读接口仅在已有授权、活动且可见的页面读取；合并重复轮询，离开/会话变更取消旧读并隔离 epoch，显式写后刷新只排一个新读，避免旧数据覆盖新状态，失败时取消同批另一读。写操作、原API超时/授权及v146独立选择器轮询保持不变。实际源码合成验证，不声称已定位生产CPU根因。

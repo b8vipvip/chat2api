@@ -124,6 +124,72 @@ class SharedHostWaitTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertEqual(store.data["workers"]["child"]["metadata"]["server_update_sync"]["last_synced_commit"], PREVIOUS)
 
+    def test_status_separates_logical_waiters_from_scheduled_primary(self):
+        from copy import deepcopy
+        for variant, expected, unknown in (
+            ("server-timeout", "leader-server-timeout-result-unknown", 2),
+            ("fresh-progress", "leader-progress-reported", 0),
+            ("terminal-proof", "leader-completion-verified-child-pending", 0),
+            ("wrong-target", "leader-result-unverified", 2),
+            ("wrong-host", "leader-authority-unverified", 2),
+            ("offline-leader", "leader-authority-unverified", 2),
+        ):
+            with self.subTest(variant=variant):
+                leader, child, second = self.persisted_waiters(child_state="shared-host-waiting")
+                sync = leader["metadata"]["server_update_sync"]
+                upgrade = leader["metadata"]["worker_upgrade"]
+                if variant == "server-timeout":
+                    sync.update(state="failed", attempts=18, last_synced_commit=PREVIOUS)
+                    upgrade.update(state="failed", stage="stale-timeout", percent=2)
+                elif variant == "fresh-progress":
+                    sync.update(state="scheduled", attempts=1, last_synced_commit=PREVIOUS)
+                    upgrade.update(state="running", stage="scheduled", percent=2)
+                elif variant == "wrong-target":
+                    sync.update(target_commit=PREVIOUS, scheduled_commit=PREVIOUS)
+                elif variant == "wrong-host":
+                    child["metadata"]["device_id_v124"] = "unrelated"
+                    second["metadata"]["device_id_v124"] = "unrelated"
+                coordinator, store, calls = self.setup_coordinator([leader, child, second])
+                if variant == "offline-leader":
+                    coordinator.app.state.worker_sockets.clear()
+                before = deepcopy(store.data)
+                status = coordinator._summary(TARGET, True, {"known": True})
+                self.assertEqual(status["shared_host_waiting"], 2)
+                self.assertEqual(status["shared_host_result_unverified"], unknown)
+                if variant == "server-timeout":
+                    self.assertEqual(status["scheduled"], 2)  # legacy compatibility
+                    self.assertEqual(status["scheduled_non_waiters"], 0)
+                    self.assertEqual(status["failed"], 1)
+                elif variant == "fresh-progress":
+                    self.assertEqual(status["scheduled"], 3)
+                    self.assertEqual(status["scheduled_non_waiters"], 1)
+                children = [r for r in status["workers"] if r["worker_id"] in {"child", "second"}]
+                self.assertEqual(len(children), 2)
+                self.assertTrue(all(r["shared_host_wait_evidence"] == expected for r in children))
+                self.assertTrue(all(r["state"] == "shared-host-waiting" for r in children))
+                self.assertEqual(store.data, before)
+                self.assertEqual(calls, [])
+
+    def test_stale_leader_status_neither_releases_waiters_nor_runs_new_attempt(self):
+        from copy import deepcopy
+        leader, child, second = self.persisted_waiters(child_state="shared-host-waiting")
+        leader["metadata"]["server_update_sync"].update(
+            state="failed", attempts=18, last_synced_commit=PREVIOUS)
+        leader["metadata"]["worker_upgrade"].update(
+            state="failed", stage="stale-timeout", percent=2)
+        coordinator, store, calls = self.setup_coordinator([leader, child, second])
+        before = deepcopy({name: store.data["workers"][name]["metadata"] for name in ("child", "second")})
+        result = asyncio.run(coordinator.run_once())
+        self.assertEqual(result["state"], "attention-required")
+        self.assertEqual(result["scheduled"], 2)
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(result["shared_host_waiting"], 2)
+        self.assertEqual(result["shared_host_result_unverified"], 2)
+        self.assertEqual(result["scheduled_non_waiters"], 0)
+        self.assertEqual(coordinator.status()["shared_host_result_unverified"], 2)
+        self.assertEqual(calls, [])
+        self.assertEqual({name: store.data["workers"][name]["metadata"] for name in ("child", "second")}, before)
+
     def test_reject_wrong_attempt_target_authority_or_leader(self):
         for variant in ("prior-attempt", "wrong-target", "wrong-device", "wrong-leader", "stale-leader",
                         "wrong-version", "stale-bridge", "foreign-bridge", "unbound-bridge", "offline-bridge",
