@@ -98,7 +98,11 @@ def test_native_provisional_checkpoint_has_no_completion_authority():
     end = owner.index("  function verifiedNativeIdentityAbortedShortCandidate(", start)
     helper = owner[start:end]
     assert "identity.node !== scope" in helper
-    assert "scope.querySelector(unsafe)" in helper
+    assert "scope.querySelectorAll(unsafe)" in helper
+    assert "ignoredCodeControls.has(node.parentElement.closest" in helper
+    assert "owner.pre !== pre" in helper
+    assert "control.tagName !== \"BUTTON\"" in helper
+    assert ".click(" not in helper and ".dispatchEvent(" not in helper
     assert "nativeProvisionalCheckpointGate" in helper
     assert "return {version:1,stream_id:streamId,text}" in helper
     assert "type:" not in helper

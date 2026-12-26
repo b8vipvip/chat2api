@@ -2004,12 +2004,111 @@
     if (!identity?.ok || identity.candidate_count !== 1 || identity.node !== scope)
       return reject("identity-unverified");
     const unsafe = "a,button,input,textarea,select,form,nav,aside,header,footer,[role='dialog'],[role='button'],[contenteditable],img,picture,svg,canvas,video,audio,iframe,math,.katex,.cm-editor,.monaco-editor,[data-message-author-role='user'],[data-testid='user-message'],[data-conversation-role='user']";
-    if (scope.closest?.(unsafe) || scope.querySelector(unsafe) || hasUntrustedReplyInput(scope))
+    if (scope.closest?.(unsafe) || hasUntrustedReplyInput(scope))
       return reject("unsafe-content");
     const bodies = [...scope.querySelectorAll("[data-markdown-text-style='assistant-message']")];
     if (bodies.length !== 1 || !bodies[0].isConnected || !visible(bodies[0]))
       return reject("incomplete-coverage");
     const body = bodies[0];
+    // Native code chrome can accompany the exact live PRE. Ignore only
+    // positively labelled, local control text; no action is invoked and no
+    // unknown label, link, media, portal or extra semantic block is ignored.
+    const ignoredCodeControls = new Set();
+    const knownCodeControls = new Set(["Enable word wrap","Run code","Scroll to bottom"]);
+    const controlLabels = new Map();
+    const controlOwners = new Map();
+    const codeVisible = node => {
+      if (!node?.isConnected || !visible(node)) return false;
+      try {
+        for (let cursor=node; cursor && scope.contains(cursor); cursor=cursor.parentElement) {
+          const style = getComputedStyle(cursor);
+          if (cursor.matches?.("[hidden],[aria-hidden='true']")
+              || style.visibility !== "visible" || style.display === "none"
+              || style.contentVisibility === "hidden" || Number(style.opacity) === 0) return false;
+          if (cursor === scope) return true;
+        }
+      } catch (_) {}
+      return false;
+    };
+    const unsafeNodes = [...scope.querySelectorAll(unsafe)];
+    if (unsafeNodes.length > 24) return reject("unsafe-content");
+    for (const control of unsafeNodes) {
+      if (control.tagName !== "BUTTON" || !body.contains(control) || !codeVisible(control)
+          || control.closest("pre,code,table,blockquote,p,h1,h2,h3,h4,h5,h6")
+          || control.parentElement?.closest("button,[role='button']")
+          || control.getAttribute("role") && control.getAttribute("role") !== "button")
+        return reject("unsafe-content");
+      const aria = control.getAttribute("aria-label");
+      const title = control.getAttribute("title");
+      const label = aria || title;
+      if (!knownCodeControls.has(label) || (aria !== null && aria !== label)
+          || (title !== null && title !== label)
+          || (control.getAttribute("type") !== null && control.getAttribute("type") !== "button")
+          || control.getAttribute("form") !== null || control.getAttribute("formaction") !== null
+          || control.getAttribute("aria-labelledby") !== null
+          || control.getAttribute("aria-describedby") !== null
+          || control.getAttribute("aria-controls") !== null
+          || control.getAttribute("aria-haspopup") !== null
+          || (control.getAttribute("aria-pressed") !== null
+              && (label !== "Enable word wrap" || !/^(true|false)$/.test(control.getAttribute("aria-pressed")))))
+        return reject("unsafe-content");
+      // Exact known plain label or iconless empty button. Anything else,
+      // including SVG/media, unverified badge text or hidden nested text,
+      // remains rejected rather than guessed from a sanitized snapshot.
+      const nested = [...control.querySelectorAll("*")];
+      if (nested.length > 12 || nested.some(node=>node.tagName !== "SPAN" || !codeVisible(node))
+          || (normalize(control.textContent) && normalize(control.textContent) !== label))
+        return reject("unsafe-content");
+      let wrapper = null;
+      let pre = null;
+      for (let cursor=control.parentElement, depth=0;
+           cursor && cursor !== body && depth<8; cursor=cursor.parentElement, depth++) {
+        if (cursor.tagName !== "DIV" || !codeVisible(cursor)
+            || cursor.matches("[role],[contenteditable],[data-message-author-role],[data-conversation-role],[data-chatgpt-selection-message-id],[data-chatgpt-search-message-ids],[data-dil-message-id]")) break;
+        const pres = [...cursor.querySelectorAll("pre")];
+        if (pres.length > 1) break;
+        if (pres.length === 1) { wrapper=cursor; pre=pres[0]; break; }
+      }
+      if (!wrapper || !pre || !body.contains(wrapper) || pre.contains(control)
+          || !codeVisible(pre) || pre.parentElement?.closest("table,blockquote,p,h1,h2,h3,h4,h5,h6"))
+        return reject("unsafe-content");
+      const codes = [...wrapper.querySelectorAll("code")];
+      if (codes.length !== 1 || pre.children.length !== 1 || pre.children[0] !== codes[0]
+          || !codeVisible(codes[0])
+          || [...pre.childNodes].some(node=>node.nodeType === Node.TEXT_NODE && normalize(node.nodeValue)))
+        return reject("unsafe-content");
+      const code = codes[0];
+      if ([...code.querySelectorAll("*")].some(node=>!codeVisible(node)
+          || !/^(SPAN|B|I|EM|STRONG|U|S)$/.test(node.tagName)))
+        return reject("unsafe-content");
+      const used = controlOwners.get(pre) || new Set();
+      if (used.has(label)) return reject("unsafe-content");
+      used.add(label);
+      controlOwners.set(pre,used);
+      ignoredCodeControls.add(control);
+      controlLabels.set(control,{wrapper,pre});
+    }
+    for (const {wrapper,pre} of controlLabels.values()) {
+      // The nearest single-PRE wrapper owns only that PRE and known controls.
+      // Even if another exact label occurs elsewhere, it cannot be borrowed
+      // into this wrapper or hide an uncovered response text/structure.
+      const descendants = [...wrapper.querySelectorAll("*")];
+      if (descendants.length > 1200) return reject("bounded-text-rejected");
+      for (const node of descendants) {
+        if (pre.contains(node)) continue;
+        const localControl = node.closest("button");
+        if (localControl) {
+          const owner = controlLabels.get(localControl);
+          if (!owner || owner.pre !== pre || !wrapper.contains(localControl))
+            return reject("unsafe-content");
+          continue;
+        }
+        if (!/^(DIV|SPAN)$/.test(node.tagName)
+            || node.matches("[role],[contenteditable],[data-message-author-role],[data-conversation-role],[data-chatgpt-selection-message-id],[data-chatgpt-search-message-ids],[data-dil-message-id]")
+            || !codeVisible(node)) return reject("unsafe-content");
+      }
+    }
+
     const selector = "h1,h2,h3,h4,h5,h6,p,table,pre,blockquote";
     const blocks = [...body.querySelectorAll(selector)].filter(visible)
       .filter(node=>!node.parentElement?.closest("pre,table,blockquote"));
@@ -2023,6 +2122,7 @@
       if (++scanned > 2400) return reject("bounded-text-rejected");
       if (node.nodeType === Node.TEXT_NODE) {
         if (normalize(node.nodeValue) && node.parentElement && visible(node.parentElement)) {
+          if (ignoredCodeControls.has(node.parentElement.closest("button"))) continue;
           if (!blocks.some(block=>block.contains(node))) return reject("incomplete-coverage");
           const table = node.parentElement.closest("table");
           if (table && !node.parentElement.closest("td,th")) return reject("incomplete-coverage");
