@@ -203,11 +203,15 @@ assert.equal(coverageRetained.active.nativeStructuredAbortReason,"structured-cov
 const shapeRetained=fixture({outside:false});
 const shape={tag:"div",box:"zero-both",display:"block",ancestry:"clear",children:"empty",attrs:"none",class_kind:"absent",owner:"outer"};
 shapeRetained.ctx.rememberGate(shapeRetained.active,"stream","structured-coverage-widget-wrapper-node-not-visible",12,shape);
+const hiddenShape={tag:"div",box:"zero-both",display:"none",ancestry:"hidden-or-aria",children:"empty",attrs:"unknown",class_kind:"absent",owner:"widget",hidden_detail:{hidden_origin:"self-hidden",attr_shape:"hidden-only-empty",parent_ancestry:"clear"}};
+shapeRetained.ctx.rememberGate(shapeRetained.active,"stream","structured-coverage-widget-wrapper-node-not-visible",12,hiddenShape);
+shapeRetained.ctx.rememberGate(shapeRetained.active,"stream","structured-coverage-widget-wrapper-node-not-visible",12,shape);
+assert.equal(shapeRetained.active.nativeStructuredWrapperObservation,hiddenShape);
 shapeRetained.ctx.rememberGate(shapeRetained.active,"stream","structured-coverage-widget-wrapper-node-not-visible",12);
 shapeRetained.ctx.rememberGate(shapeRetained.active,"stream","structured-coverage-header-absent-wrapper-identity",12);
-assert.equal(shapeRetained.active.nativeStructuredWrapperObservation,shape);
+assert.equal(shapeRetained.active.nativeStructuredWrapperObservation,hiddenShape);
 shapeRetained.ctx.rememberGate(shapeRetained.active,"other-stream","same-stream-structure-unverified",15);
-assert.equal(shapeRetained.active.nativeStructuredWrapperObservation,shape);
+assert.equal(shapeRetained.active.nativeStructuredWrapperObservation,hiddenShape);
 shapeRetained.ctx.rememberGate(shapeRetained.active,"stream","same-stream-structure-unverified",15);
 assert.equal(shapeRetained.active.nativeStructuredWrapperObservation,null);
 shapeRetained.active.networkStreamResponseId="new-stream";
