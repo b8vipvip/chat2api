@@ -235,6 +235,29 @@ def _removed_slot_artifacts(slot: int) -> list[str]:
     return sorted(set(problems))
 
 
+def _fresh_slot_artifacts(slot: int) -> list[str]:
+    """A missing local identity is not permission to reuse a host profile."""
+    layout = _slot_layout(slot)
+    problems = _removed_slot_artifacts(slot)
+    display = str(layout["display"]).removeprefix(":")
+    extra_paths = (
+        ("display_socket", Path("/tmp/.X11-unix") / ("X" + display)),
+        ("display_lock", Path("/tmp") / (".X" + display + "-lock")),
+        ("chrome_unit_wants", Path("/etc/systemd/system/multi-user.target.wants") / str(layout["chrome_unit"])),
+        ("xvfb_unit_wants", Path("/etc/systemd/system/multi-user.target.wants") / str(layout["xvfb_unit"])),
+    )
+    for name, path in extra_paths:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            problems.append(name + "_unverified")
+        else:
+            problems.append(name + "_present")
+    return sorted(set(problems))
+
+
 def _registry_rows() -> list[dict[str, Any]]:
     try:
         raw = REGISTRY.read_text(encoding="utf-8")
@@ -485,8 +508,9 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
         provision_event("received")
         # Retries after a lost websocket acknowledgement must converge on the
         # existing host registration, never replace a different Worker in slot N.
-        registered = next((row for row in _registry_rows() if row["worker_id"] == worker_id), None)
-        slot_owner = next((row for row in _registry_rows() if int(row["worker_slot"]) == child_slot), None)
+        rows = _registry_rows()
+        registered = next((row for row in rows if row["worker_id"] == worker_id), None)
+        slot_owner = next((row for row in rows if int(row["worker_slot"]) == child_slot), None)
         if registered:
             if int(registered["worker_slot"]) != child_slot:
                 provision_event("identity_conflict", existing_slot=int(registered["worker_slot"]))
@@ -518,15 +542,33 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
                     "reason": reconciliation.get("reason"),
                     "runtime": reconciliation.get("runtime"),
                 }
-        provision_event("helper_started", timeout_seconds=120)
+        # An unregistered Slot may still hold another login profile after
+        # a crash or a damaged registry. Never restart/reuse that Slot on
+        # the strength of a new central reservation alone. The new helper
+        # repeats the proof under its host lifecycle lock before mutation.
+        fresh = registered is None
+        if fresh:
+            artifacts = _fresh_slot_artifacts(child_slot)
+            if artifacts:
+                provision_event("unregistered_slot_artifacts", artifacts=artifacts)
+                return {"ok": False, "error": "worker_unregistered_slot_artifacts_present",
+                        "worker_slot": child_slot, "artifacts": artifacts}
+            if any(row["worker_id"] == worker_id or int(row["worker_slot"]) == child_slot
+                   for row in _registry_rows()):
+                return {"ok": False, "error": "worker_slot_ownership_changed", "worker_slot": child_slot}
+        helper_action = "provision-new" if fresh else "provision"
+        provision_event("helper_started", timeout_seconds=120, mode="fresh" if fresh else "owned")
         try:
-            result = _run_helper("provision", child_slot, timeout=120)
+            result = _run_helper(helper_action, child_slot, timeout=120, extra_args=(worker_id,))
         except subprocess.TimeoutExpired:
             # If systemd completed despite the helper timeout, finish the
             # registry commit. Otherwise keep the server-side identity pending.
             layout = _slot_layout(child_slot)
             runtime = _slot_runtime_ready(child_slot)
-            if runtime["ready"]:
+            if not fresh and runtime["ready"]:
+                # Only a durable pre-existing exact local identity can
+                # recover a lost helper ACK. A new unregistered runtime may
+                # have appeared while the helper was blocked on the lock.
                 try:
                     _register_child(worker_id, child_slot, device_name)
                     _load_remote_modules(child_slot)
@@ -542,6 +584,17 @@ def _execute(config: dict[str, Any], target: dict[str, Any], command: str, argum
             provision_event("helper_failed", exit_code=int(result.returncode),
                             elapsed_ms=int((time.monotonic()-started)*1000), detail=detail)
             return {"ok": False, "error": "worker_provision_failed", "helper_exit_code": int(result.returncode), "detail": detail[-600:]}
+        layout = _slot_layout(child_slot)
+        try:
+            receipt = json.loads((result.stdout or "").strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            receipt = None
+        if (not isinstance(receipt, dict) or receipt.get("ok") is not True
+                or type(receipt.get("slot")) is not int or receipt["slot"] != child_slot
+                or receipt.get("profile") != layout["profile"]
+                or type(receipt.get("cdp_port")) is not int or receipt["cdp_port"] != layout["cdp"]):
+            provision_event("helper_receipt_unverified")
+            return {"ok": False, "error": "worker_provision_receipt_unverified", "worker_slot": child_slot}
         provision_event("helper_succeeded", elapsed_ms=int((time.monotonic()-started)*1000),
                         stdout=(result.stdout or "")[-500:])
         try:
