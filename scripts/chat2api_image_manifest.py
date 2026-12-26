@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import time
+from urllib.parse import urlencode
 
 REPOSITORY = "b8vipvip/chat2api"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -44,7 +45,121 @@ def validate_manifest(payload, commit, release):
         refs[service] = expected
     return refs
 
-def pull_with_progress(args, *, idle_timeout=PULL_IDLE_SECONDS, max_timeout=PULL_MAX_SECONDS):
+def engine_pull_command(reference, run=subprocess.run):
+    """Opt-in anonymous pull through the same default local socket as Docker CLI."""
+    prefixes = ("ghcr.io/" + REPOSITORY + "@", "ghcr.io/" + REPOSITORY + "-video-renderer@")
+    if not any(reference.startswith(prefix) and DIGEST.fullmatch(reference[len(prefix):])
+               for prefix in prefixes):
+        raise ValueError("Engine progress requires a fixed public release digest")
+    # Do not bypass explicit Docker context/host/TLS configuration.
+    if any(os.environ.get(name) for name in
+           ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_TLS", "DOCKER_API_VERSION")):
+        raise ValueError("Engine progress does not support Docker host/context/TLS overrides")
+    def query(*args):
+        return run(list(args), check=True, timeout=10, capture_output=True, text=True).stdout.strip()
+    if query("docker", "context", "show") != "default":
+        raise ValueError("Engine progress requires the default Docker context")
+    if query("docker", "context", "inspect", "default", "--format",
+             "{{.Endpoints.docker.Host}}") != "unix:///var/run/docker.sock":
+        raise ValueError("Engine progress requires the explicit local Docker Unix socket")
+    version = query("docker", "version", "--format", "{{.Server.APIVersion}}")
+    if not re.fullmatch(r"[0-9]{1,2}\.[0-9]{1,2}", version) or tuple(map(int, version.split("."))) < (1, 32):
+        raise ValueError("unsupported Docker Engine API version")
+    query_string = urlencode({"fromImage": reference, "platform": "linux/amd64"})
+    url = f"http://localhost/v{version}/images/create?{query_string}"
+    # Ignore curlrc/proxy settings; no redirect or private credential lookup.
+    # e30= is the base64url representation of an empty JSON auth object.
+    return ["curl", "--disable", "--unix-socket", "/var/run/docker.sock",
+            "--noproxy", "*", "--proto", "=http", "--connect-timeout", "10",
+            "--silent", "--show-error", "--fail", "--no-buffer", "--request", "POST",
+            "--header", "X-Registry-Auth: e30=", "--data", "", url]
+
+
+class EnginePullProgress:
+    """Only authenticated-by-local-daemon, advancing layer byte/milestone events renew idle."""
+
+    def __init__(self, expected_digest):
+        if not DIGEST.fullmatch(expected_digest):
+            raise ValueError("invalid expected Engine pull digest")
+        self.expected_digest = expected_digest
+        self.announced = set()
+        self.stages = {}
+        self.downloads = {}
+        self.last_log = {}
+        self.seen_digest = False
+
+    def consume(self, line):
+        if not line.strip():
+            return False
+
+        def unique(entries):
+            result = {}
+            for key, value in entries:
+                if key in result:
+                    raise ValueError("duplicate Engine progress field")
+                result[key] = value
+            return result
+
+        def nonfinite(_value):
+            raise ValueError("invalid Engine progress value")
+
+        try:
+            event = json.loads(line.decode("utf-8"), object_pairs_hook=unique, parse_constant=nonfinite)
+        except (UnicodeError, ValueError):
+            raise ValueError("invalid Docker Engine progress record") from None
+        if not isinstance(event, dict):
+            raise ValueError("invalid Docker Engine progress record")
+        if event.get("errorDetail") is not None or event.get("error") not in (None, ""):
+            # Never echo registry errors that might contain URLs or credentials.
+            raise ValueError("Docker Engine reported a pull error")
+        status = event.get("status")
+        if isinstance(status, str) and status.startswith("Digest: "):
+            if status != "Digest: " + self.expected_digest:
+                raise ValueError("Docker Engine returned a different pull digest")
+            self.seen_digest = True
+            return False
+        layer = event.get("id")
+        if not isinstance(layer, str) or not re.fullmatch(r"[0-9a-f]{12}", layer):
+            return False
+        if status == "Pulling fs layer":
+            self.announced.add(layer)
+            if len(self.announced) > 512:
+                raise ValueError("too many Docker Engine layer announcements")
+            return False
+        if layer not in self.announced:
+            return False
+        stage = {"Download complete": 1, "Pull complete": 2}.get(status) if isinstance(status, str) else None
+        if stage is not None and stage > self.stages.get(layer, 0):
+            self.stages[layer] = stage
+            print(f"Engine layer {layer}: {status}", file=sys.stderr, flush=True)
+            return True
+        if status != "Downloading" or self.stages.get(layer, 0):
+            return False
+        detail = event.get("progressDetail")
+        if not isinstance(detail, dict):
+            return False
+        current, total = detail.get("current"), detail.get("total")
+        if type(current) is not int or type(total) is not int or not 0 < current <= total:
+            return False
+        previous, previous_total = self.downloads.get(layer, (0, total))
+        if total != previous_total or current <= previous:
+            return False
+        self.downloads[layer] = current, total
+        now = time.monotonic()
+        if layer not in self.last_log or now - self.last_log[layer] >= 10 or current == total:
+            print(f"Engine layer {layer}: Downloading {current}/{total} bytes",
+                  file=sys.stderr, flush=True)
+            self.last_log[layer] = now
+        return True
+
+    def finish(self):
+        # An empty or prematurely terminated response is not pull evidence.
+        if not self.seen_digest:
+            raise ValueError("Docker Engine pull ended without exact digest evidence")
+
+
+def pull_with_progress(args, *, idle_timeout=PULL_IDLE_SECONDS, max_timeout=PULL_MAX_SECONDS,
+                       engine_digest=None):
     """Bound a Linux Docker CLI pull by inactivity and an absolute deadline.
 
     The CLI emits completed layer milestones in non-interactive mode. Only a
@@ -55,6 +170,7 @@ def pull_with_progress(args, *, idle_timeout=PULL_IDLE_SECONDS, max_timeout=PULL
     hard_deadline = start + max_timeout
     idle_deadline = start + idle_timeout
     stages = {}
+    engine = EnginePullProgress(engine_digest) if engine_digest is not None else None
     pending = b""
     discard_line = False
     with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -80,8 +196,9 @@ def pull_with_progress(args, *, idle_timeout=PULL_IDLE_SECONDS, max_timeout=PULL
                     remaining()
                     if not chunk:
                         break
-                    sys.stderr.write(chunk.decode("utf-8", errors="replace"))
-                    sys.stderr.flush()
+                    if engine is None:
+                        sys.stderr.write(chunk.decode("utf-8", errors="replace"))
+                        sys.stderr.flush()
                     # Only complete newline-delimited status records count.
                     # Cap pending record memory and skip oversized records.
                     lines = chunk.split(b"\n")
@@ -90,10 +207,16 @@ def pull_with_progress(args, *, idle_timeout=PULL_IDLE_SECONDS, max_timeout=PULL
                         if not discard_line:
                             pending += part
                             if len(pending) > 4096:
+                                if engine is not None:
+                                    raise ValueError("oversized Docker Engine progress record")
                                 pending = b""
                                 discard_line = True
                         if complete:
-                            if not discard_line:
+                            if not discard_line and engine is not None:
+                                if engine.consume(pending):
+                                    remaining()
+                                    idle_deadline = time.monotonic() + idle_timeout
+                            elif not discard_line:
                                 match = LAYER_PROGRESS.fullmatch(pending.rstrip(b"\r"))
                                 if match:
                                     layer, milestone = match.groups()
@@ -104,6 +227,8 @@ def pull_with_progress(args, *, idle_timeout=PULL_IDLE_SECONDS, max_timeout=PULL
                                         idle_deadline = time.monotonic() + idle_timeout
                             pending = b""
                             discard_line = False
+            if engine is not None and pending:
+                raise ValueError("incomplete Docker Engine progress record")
             returncode = process.wait(timeout=remaining())
         except BaseException:
             # The Docker CLI may have spawned helpers. Kill the dedicated
@@ -116,6 +241,8 @@ def pull_with_progress(args, *, idle_timeout=PULL_IDLE_SECONDS, max_timeout=PULL
             raise
         if returncode:
             raise subprocess.CalledProcessError(returncode, args)
+        if engine is not None:
+            engine.finish()
 
 
 def inspect_verified_image(service, reference, commit, run=subprocess.run):
@@ -162,7 +289,11 @@ def pull_verified_images(payload, commit, release, run=subprocess.run, pull=pull
             # release. Pull only the exact immutable reference and recheck.
             print(f"cached release image unavailable or unverified: {service} "
                   f"({type(exc).__name__}); pulling immutable reference", file=sys.stderr)
-        pull(["docker", "pull", "--platform", "linux/amd64", reference])
+        if os.getenv("CHAT2API_UPDATE_ENGINE_PROGRESS") == "1":
+            args = engine_pull_command(reference, run=run)
+            pull(args, engine_digest=reference.rsplit("@", 1)[1])
+        else:
+            pull(["docker", "pull", "--platform", "linux/amd64", reference])
         verified[service] = inspect_verified_image(service, reference, commit, run=run)
     return verified
 
