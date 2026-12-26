@@ -24,7 +24,7 @@ if [[ ! "$probe_seconds" =~ ^[1-9][0-9]{0,2}$ ]] || (( probe_seconds > 300 )); t
   echo "FAIL: DOT_GVISOR_PROBE_TIMEOUT_SECONDS must be an integer from 1 to 300" >&2
   exit 2
 fi
-if ! command -v timeout >/dev/null; then
+if ! type -P timeout >/dev/null; then
   echo "FAIL: GNU timeout is required to bound Docker acceptance probes" >&2
   exit 2
 fi
