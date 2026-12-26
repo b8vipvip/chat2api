@@ -39,7 +39,9 @@ def _enable_rootfs(monkeypatch):
     monkeypatch.setenv("DOT_DESKTOP_SESSION_ENABLED", "1")
     monkeypatch.setenv("DOT_DESKTOP_PERSISTENCE_ENABLED", "1")
     monkeypatch.setenv("DOT_DESKTOP_ROOTFS_ENABLED", "1")
+    monkeypatch.setenv("DOT_DESKTOP_ROOTFS_RUNTIME", "runsc-dot-rootfs")
     monkeypatch.setattr(runner, "DESKTOP_ROOTFS_IMAGE_READY", True)
+    monkeypatch.setattr(runner, "require_desktop_rootfs_runtime", lambda: "runsc-dot-rootfs")
 
 
 def _rootfs_row():
@@ -62,7 +64,8 @@ def _assert_desktop_argv(command, image):
         "python3", "-I", "-B", "/opt/dot/desktop.py",
     ]
     options = command[:index]
-    for flag in ("--pull=never", "--runtime=runsc", "--network=none", "--cap-drop=ALL",
+    expected_runtime = "--runtime=runsc-dot-rootfs" if runner.desktop_rootfs_enabled() else "--runtime=runsc"
+    for flag in ("--pull=never", expected_runtime, "--network=none", "--cap-drop=ALL",
                  "--security-opt=no-new-privileges", "--user=65532:65532"):
         assert flag in options
     assert "--privileged" not in options and "--mount" not in options and "-v" not in options

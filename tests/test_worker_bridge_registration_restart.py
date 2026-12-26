@@ -201,3 +201,89 @@ class WorkerBridgeRestartTest(unittest.TestCase):
         self.assertEqual(self.claim(restarted).status_code, 409)
         self.assertEqual(list(restarted.state.registry.clients), [previous])
         self.assertIn(previous, restarted.state.registry.pending_worker_registrations)
+
+    def test_committed_response_loss_reuses_same_never_attached_identity(self):
+        first = self.claim(self.app)
+        self.assertEqual(first.status_code, 200, first.text)
+        old = first.json()["client_id"]
+        old_hash = self.app.state.registry.clients[old].token_hash
+        self.assertEqual(self.app.state.linux_workers.data["workers"][self.wid]["extension_client_id"], old)
+        self.assertEqual(self.app.state.pairings.get(self.pid).bound_client_id, old)
+        self.assertIn(old, self.app.state.registry.unacknowledged_worker_registrations)
+        # Discard the response as if the connection failed before Chrome
+        # stored any credentials, then restart all persistent server stores.
+        restarted = app_for(self.path)
+        retry = self.claim(restarted)
+        self.assertEqual(retry.status_code, 200, retry.text)
+        self.assertEqual(retry.json()["client_id"], old, "lost response must not delete a committed never-attached ID")
+        self.assertEqual(list(restarted.state.registry.clients), [old])
+        self.assertNotEqual(restarted.state.registry.clients[old].token_hash, old_hash)
+        self.assertEqual(restarted.state.pairings.get(self.pid).bound_client_id, old)
+        self.assertTrue(asyncio.run(restarted.state.registry.authenticate(old, retry.json()["token"])))
+        self.assertFalse(asyncio.run(restarted.state.registry.authenticate(old, first.json()["token"])))
+        self.assertIn(old, restarted.state.registry.unacknowledged_worker_registrations)
+        again = app_for(self.path)
+        repeat = self.claim(again)
+        self.assertEqual(repeat.status_code, 200)
+        self.assertEqual(repeat.json()["client_id"], old)
+        proof = self.claim(again, client_id=old, client_token=repeat.json()["token"])
+        self.assertEqual(proof.status_code, 200)
+        self.assertEqual(again.state.registry.unacknowledged_worker_registrations, {})
+        self.assertEqual(app_for(self.path).state.registry.unacknowledged_worker_registrations, {})
+
+    def test_real_socket_attachment_acknowledges_and_preserves_offline_profile_loss_policy(self):
+        first = self.claim(self.app)
+        old, token = first.json()["client_id"], first.json()["token"]
+        self.assertIn(old, self.app.state.registry.unacknowledged_worker_registrations)
+
+        async def socket_session():
+            registry = self.app.state.registry
+            self.assertTrue(await registry.authenticate(old, token))
+            socket = object()
+            await registry.attach(old, socket)
+            self.assertNotIn(old, registry.unacknowledged_worker_registrations)
+            await registry.detach(old, socket)
+
+        asyncio.run(socket_session())
+        restarted = app_for(self.path)
+        retry = self.claim(restarted)
+        self.assertEqual(retry.status_code, 200)
+        self.assertNotEqual(retry.json()["client_id"], old,
+                            "an actually connected offline profile still uses existing replacement policy")
+        self.assertEqual(list(restarted.state.registry.clients), [retry.json()["client_id"]])
+
+    def test_unacknowledged_foreign_stale_or_active_marker_refuses_rotation(self):
+        first = self.claim(self.app)
+        old = first.json()["client_id"]
+        restarted = app_for(self.path)
+        marker = restarted.state.registry.unacknowledged_worker_registrations[old]
+        old_hash = restarted.state.registry.clients[old].token_hash
+        self.assertEqual(self.claim(restarted, profile="foreign-chrome-profile").status_code, 409)
+        marker["worker_slot"] = 3
+        self.assertEqual(self.claim(restarted).status_code, 409)
+        marker["worker_slot"] = SLOT
+        restarted.state.registry.socket_guards[old] = object()
+        self.assertEqual(self.claim(restarted).status_code, 409)
+        self.assertEqual(restarted.state.registry.clients[old].token_hash, old_hash)
+        self.assertEqual(list(restarted.state.registry.clients), [old])
+
+    def test_socket_ack_save_failure_cannot_lose_marker_or_install_socket(self):
+        first = self.claim(self.app)
+        old = first.json()["client_id"]
+
+        async def fail_save():
+            raise OSError("fixture")
+
+        async def failed_attach():
+            registry = self.app.state.registry
+            self.assertTrue(await registry.authenticate(old, first.json()["token"]))
+            with patch.object(registry, "save", fail_save):
+                with self.assertRaises(OSError):
+                    await registry.attach(old, object())
+            self.assertNotIn(old, registry.sockets)
+            self.assertIn(old, registry.unacknowledged_worker_registrations)
+
+        asyncio.run(failed_attach())
+        restarted = app_for(self.path)
+        self.assertIn(old, restarted.state.registry.unacknowledged_worker_registrations)
+        self.assertEqual(self.claim(restarted).json()["client_id"], old)

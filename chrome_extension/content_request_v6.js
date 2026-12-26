@@ -4909,17 +4909,19 @@
         return false;
       }
       runRequest(message);
-      sendResponse({ ok: true, controller: "request-v6", revision: 69 });
+      sendResponse({ ok: true, controller: "request-v6", revision: 69,
+        request_id: String(message.requestId || "") });
       return false;
     }
     if (message.type === "chat2api.cancel") {
-      if (state.active && state.active.requestId === message.requestId) {
+      const matched = Boolean(state.active && state.active.requestId === message.requestId);
+      if (matched) {
         try {
           globalThis.__CHAT2API_DRAFT_OWNERSHIP_V44__?.cancelUiMutationLease?.(message.requestId);
         } catch (_) {}
         state.active.cancelled = true;
       }
-      sendResponse({ ok: true, controller: "request-v6", revision: 69 });
+      sendResponse({ ok: true, controller: "request-v6", revision: 69, matched_request: matched });
       return false;
     }
     if (typeof priorListener === "function") return priorListener(message, sender, sendResponse);

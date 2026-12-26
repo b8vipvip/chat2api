@@ -163,6 +163,12 @@
           !Array.isArray(message.options.model_authority)) {
         dispatchOptions.model_authority = {...message.options.model_authority};
       }
+      // The routed dispatcher records owner cancellation even while this
+      // preflight is awaiting Chrome. Fence the actual content command here;
+      // model routing owns the live chat path and bypasses background.js.
+      if (typeof message.__chat2api_before_content_send === "function")
+        message.__chat2api_before_content_send();
+      const contentSendStarted = Date.now();
       const response = await chrome.tabs.sendMessage(tab.id, {
         type: "chat2api.request",
         requestId: message.request_id,
@@ -182,7 +188,18 @@
         },
       });
       if (!response?.ok) throw new Error(response?.error || "ChatGPT tab rejected the request");
+      if (response.controller === "request-v6" && !response.reroute_pending &&
+          (response.request_id === undefined || response.request_id === message.request_id)) {
+        await trySendSocket({type:"chat.diagnostics",request_id:message.request_id,
+          diagnostics:{
+            worker_content_dispatch_ack_v1:true,
+            worker_content_dispatch_ack_source:"background-tabs-sendMessage-request-v6",
+            worker_tabs_send_message_ms:Math.max(0,Date.now()-contentSendStarted),
+            worker_tab_handler_to_content_ack_ms:Math.max(0,Date.now()-routingStarted),
+          }});
+      }
     } catch (error) {
+      if (error?.code === "chat_cancelled_before_content_dispatch") throw error;
       const text = String(error?.message || error);
       const diagnostics = {
         error_code: String(error?.code || "chat_routing_failed"),

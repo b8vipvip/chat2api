@@ -37,6 +37,10 @@ SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 # Even an explicit UI refresh respects this short anti-stampede window. The old
 # terminal-state polling path could otherwise bypass the cache every few seconds.
 REMOTE_CACHE_SECONDS = 60.0
+IMAGE_PREPARATION_SOURCES = frozenset({
+    "ghcr-verified", "local-build-cache", "local-build-no-cache",
+    "local-build-renderer-mirror-cache", "local-build-renderer-mirror-no-cache",
+})
 
 
 async def _response_bytes(response: Response) -> bytes:
@@ -86,6 +90,10 @@ def _data_dir(app: FastAPI) -> Path:
     return Path(app.state.settings.data_dir)
 
 
+def _image_source(value: Any) -> str:
+    return value if isinstance(value, str) and value in IMAGE_PREPARATION_SOURCES else ""
+
+
 def _status_payload(app: FastAPI) -> dict[str, Any]:
     data_dir = _data_dir(app)
     raw = _read_json(data_dir / UPDATE_STATUS_NAME)
@@ -111,6 +119,8 @@ def _status_payload(app: FastAPI) -> dict[str, Any]:
         "error_detail": str(raw.get("error_detail") or "")[:1200],
         "failed_check": str(raw.get("failed_check") or "")[:240],
         "ci_status": str(raw.get("ci_status") or ""),
+        "prepared_image_source": _image_source(raw.get("prepared_image_source")),
+        "deployed_image_source": _image_source(raw.get("deployed_image_source")) if status == "succeeded" else "",
         "updater_installed": bool(marker.get("installed")),
         "updater_mode": str(marker.get("mode") or ""),
         "logs": _tail_log(data_dir / UPDATE_LOG_NAME),

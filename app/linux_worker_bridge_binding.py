@@ -334,6 +334,9 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
             return await claim_locked(binding, body, device_id, client_id, client_token)
 
     async def claim_locked(binding, body, device_id, client_id, client_token):
+        # Distinguish external proof from a token generated later by this
+        # server during exact pending/unacknowledged recovery.
+        presented_credentials = bool(client_id and client_token)
         worker = workers.data["workers"].get(binding.worker_id)
         if not worker or worker.get("revoked_at"):
             raise HTTPException(409, "Worker is unavailable")
@@ -363,7 +366,9 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
                         if (item.metadata.get("linux_worker_id") == binding.worker_id
                             or item.pairing_id == code.pairing_id
                             or (registry.pending_worker_registrations.get(cid) or {}).get("worker_id") == binding.worker_id
-                            or (registry.pending_worker_registrations.get(cid) or {}).get("pairing_id") == code.pairing_id)}
+                            or (registry.pending_worker_registrations.get(cid) or {}).get("pairing_id") == code.pairing_id
+                            or (registry.unacknowledged_worker_registrations.get(cid) or {}).get("worker_id") == binding.worker_id
+                            or (registry.unacknowledged_worker_registrations.get(cid) or {}).get("pairing_id") == code.pairing_id)}
 
             def scope_matches(cid: str, *, committed: bool = False) -> bool:
                 current = workers.data["workers"].get(binding.worker_id)
@@ -402,8 +407,21 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
             if related:
                 prior_id = next(iter(related))
                 marker = registry.pending_worker_registrations.get(prior_id)
+                unacknowledged = registry.unacknowledged_worker_registrations.get(prior_id)
                 known_owner = prior_id in (worker.get("extension_client_id"), code.bound_client_id)
-                if marker is not None:
+                if unacknowledged is not None:
+                    if (marker is not None or unacknowledged != intent or not known_owner
+                            or not scope_matches(prior_id, committed=True)
+                            or (client_id and client_id != prior_id)):
+                        raise HTTPException(409, "Unacknowledged Worker registration ownership is not verified")
+                    if not client_id:
+                        try:
+                            token = await registry.recover_unacknowledged_worker_registration(
+                                prior_id, intent, lambda: scope_matches(prior_id, committed=True))
+                        except PermissionError as exc:
+                            raise HTTPException(409, str(exc)) from exc
+                        client_id, client_token = prior_id, token
+                elif marker is not None:
                     prior = registry.clients[prior_id]
                     if (marker != intent or not scope_matches(prior_id) or (client_id and client_id != prior_id)
                             or (not known_owner and (prior.last_seen_at is not None or prior_id in registry.sockets
@@ -495,6 +513,12 @@ def install_linux_worker_bridge_binding_patch(app: FastAPI) -> FastAPI:
             if client_id in registry.pending_worker_registrations:
                 try:
                     await registry.complete_pending_worker_registration(
+                        client_id, intent, lambda: scope_matches(client_id, committed=True))
+                except PermissionError as exc:
+                    raise HTTPException(409, str(exc)) from exc
+            if presented_credentials and client_id in registry.unacknowledged_worker_registrations:
+                try:
+                    await registry.acknowledge_worker_registration(
                         client_id, intent, lambda: scope_matches(client_id, committed=True))
                 except PermissionError as exc:
                     raise HTTPException(409, str(exc)) from exc

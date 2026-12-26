@@ -1430,7 +1430,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return rows
 
     @app.get("/api/admin/overview", dependencies=[Depends(require_admin_key)])
-    async def admin_overview() -> dict[str, object]:
+    async def admin_overview(request: Request) -> dict[str, object]:
+        # Dashboard navigation does not need private Worker metadata, detailed
+        # request diagnostics, API-key statistics or test history. Keep the
+        # unqualified public API response byte-compatible for existing clients.
+        if request.query_params.get("view") == "dashboard":
+            return {
+                "version": APP_VERSION,
+                "health": {"online_extensions": len(registry.online_client_ids())},
+                "clients": [
+                    {
+                        **{key: row[key] for key in ("client_id", "name", "online", "busy", "version")},
+                        "metadata": {"capabilities": row["metadata"].get("capabilities", [])},
+                    }
+                    for row in registry.summaries()
+                ],
+                "models": registry.model_catalog(online_only=True),
+                "telemetry": telemetry.summary(),
+                "recent_requests": [
+                    {
+                        **{key: row.get(key) for key in (
+                            "recorded_at", "request_type", "status", "api_key_name", "requested_model",
+                        )},
+                        "timings": {
+                            key: (row.get("timings") or {}).get(key) for key in ("first_token_ms", "total_ms")
+                        },
+                        "usage": {"total_tokens": (row.get("usage") or {}).get("total_tokens")},
+                    }
+                    for row in telemetry.recent(20)
+                ],
+            }
         return {
             "version": APP_VERSION,
             "health": {"online_extensions": len(registry.online_client_ids())},

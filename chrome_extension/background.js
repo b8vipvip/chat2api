@@ -588,6 +588,10 @@ async function handleServerMessage(message) {
       workerTimings.worker_ensure_content_ms = Math.max(0, Math.round((performance.now() - stageStarted) * 10) / 10);
       failureStage = "content-script-message";
       stageStarted = performance.now();
+      // Exact local fence: cancellation may have arrived while routing or
+      // injecting this tab. Do not send a late command after that intent.
+      if (typeof message.__chat2api_before_content_send === "function")
+        message.__chat2api_before_content_send();
       const response = await chrome.tabs.sendMessage(tab.id, {
         type: "chat2api.request",
         requestId: message.request_id,
@@ -599,7 +603,8 @@ async function handleServerMessage(message) {
       if (!response?.ok) throw new Error(response?.error || "ChatGPT tab rejected the request");
       // This response is the content-script's request-v6 acceptance ACK, not
       // proof that ChatGPT has started generating or that the request succeeded.
-      if (response.controller === "request-v6" && !response.reroute_pending) {
+      if (response.controller === "request-v6" && !response.reroute_pending &&
+          (response.request_id === undefined || response.request_id === message.request_id)) {
         await trySendSocket({
           type: "chat.diagnostics",
           request_id: message.request_id,
@@ -612,6 +617,7 @@ async function handleServerMessage(message) {
         });
       }
     } catch (error) {
+      if (error?.code === "chat_cancelled_before_content_dispatch") throw error;
       const detail = String(error?.message || error);
       if (message?.routing?.api_key_id && /No tab with id:\s*\d+/i.test(detail)) {
         // Only the conversation dispatcher may reallocate a routed tab.
@@ -636,9 +642,16 @@ async function handleServerMessage(message) {
     try {
       const tab = await resolveTargetTab();
       await ensureContent(tab.id);
-      await chrome.tabs.sendMessage(tab.id, { type: "chat2api.cancel", requestId: message.request_id });
+      const response = await chrome.tabs.sendMessage(tab.id, { type: "chat2api.cancel", requestId: message.request_id });
+      await trySendSocket({type:"chat.diagnostics",request_id:message.request_id,
+        diagnostics:{worker_cancel_delivery:response?.matched_request === true ? "matched-active-request" :
+          response?.matched_request === false ? "not-active" : "unverified-ack"}});
     } catch (error) {
-      await trySendSocket({ type: "chat.cancelled", request_id: message.request_id, reason: String(error?.message || error) });
+      // A failed delivery does not prove that the original request stopped.
+      // Keep the Broker's existing terminal/watchdog authority; report only
+      // bounded delivery evidence rather than inventing chat.cancelled.
+      await trySendSocket({type:"chat.diagnostics",request_id:message.request_id,
+        diagnostics:{worker_cancel_delivery:"delivery-failed"}});
     }
   }
 }

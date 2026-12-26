@@ -19,6 +19,7 @@ def finish(rc, **payload):
     print(json.dumps(payload))
     raise SystemExit(rc)
 assert sys.argv[sys.argv.index("--target-sha")+1] == os.environ["TARGET"]
+assert os.environ["CHAT2API_BOOTSTRAP_COMMIT"] == os.environ["TARGET"]
 if "--baseline-only" in sys.argv:
     finish(0, mode="runtime-hotfix")
 if "--check-ci-only" in sys.argv:
@@ -58,6 +59,7 @@ def test_verified_image_handoff(tmp_path, manual, scenario, expected):
             source = source.replace("shutil.disk_usage(path).free", "0")
         (scripts / name).write_text(source.replace("/run/chat2api-", str(tmp_path) + "/chat2api-"))
     shutil.copy(ROOT / "scripts" / "chat2api_previous_image.py", scripts)
+    shutil.copy(ROOT / "scripts" / "chat2api_image_receipt.py", scripts)
     shutil.copy(ROOT / "scripts" / "chat2api_update_storage.py", scripts)
     shutil.copy(ROOT / "scripts" / "chat2api_server_pins.py", scripts)
     (tools / "runtime_hotfix.py").write_text(CHECKS)
@@ -141,6 +143,7 @@ case "$*" in
   "run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -I -c "*) printf '{"sha":"%s","source":"baked"}\\n' "$OLD" ;;
   "exec testcid python -c "*) cat "$LIVE" ;;
   "compose config --services") echo chat2api ;;
+  "compose config --format json") echo '{"name":"app-dir","services":{"chat2api":{"image":"chat2api:old"}}}' ;;
   "compose version"|"compose config "*|"ps "*|"compose "*"ps"|"compose "*"logs "*) ;;
   *) echo "unexpected docker command: $*" >&2; exit 90 ;;
 esac
@@ -176,7 +179,10 @@ printf 200
     if expected == 0:
         assert events[4:] == ["image-check", "build", "deploy"]
         assert status["status"] == "succeeded" and status["deployed_commit"] == target
-        assert json.loads((data / "deployment.json").read_text())["commit"] == target
+        receipt = json.loads((data / "deployment.json").read_text())
+        assert receipt["commit"] == target
+        assert receipt["image_preparation"]["source"] == "local-build-cache"
+        assert status["deployed_image_source"] == "local-build-cache"
         assert live.read_text().strip() == target
     else:
         assert status["status"] == "failed" and not status["deployed_commit"]
