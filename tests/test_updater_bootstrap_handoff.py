@@ -137,6 +137,8 @@ case "$*" in
   "tag sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa chat2api:old")
      echo restore-image >> "$TRACE"
      touch "$LIVE.rollback" ;;
+  "exec 0123456789abcccccccccccccccccccccccccccccccccccccccccccccccccccc python -I -c "*) printf '{"sha":"%s","source":"baked"}\\n' "$(cat "$LIVE")" ;;
+  "run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -I -c "*) printf '{"sha":"%s","source":"baked"}\\n' "$OLD" ;;
   "exec testcid python -c "*) cat "$LIVE" ;;
   "compose config --services") echo chat2api ;;
   "compose version"|"compose config "*|"ps "*|"compose "*"ps"|"compose "*"logs "*) ;;
