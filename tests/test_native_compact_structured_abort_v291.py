@@ -90,6 +90,7 @@ def test_projection_failure_categories_are_allowlisted_without_dom_payload():
         "wrapper-attrs-multiple",
         "wrapper-child-membership",
         "wrapper-extra-element",
+        "response-body-unverified",
         "wrapper-extra-multiple",
         "wrapper-extra-element-identity",
         "wrapper-extra-element-control",
