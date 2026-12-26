@@ -558,7 +558,87 @@
     return [...(node.childNodes || [])].map(child=>child.nodeType===Node.TEXT_NODE
       ? String(child.nodeValue || "") : plainText(child)).join("");
   }
-  function copyCodeForButton(button) {
+  // A modern native code widget has no live PRE. Do not borrow another
+  // card's PRE or trust its copy attribute alone. Only the full editor
+  // document already resolved by the request-owned reader can supply the
+  // inert local Copy control; this does not read or click page controls.
+  function verifiedModernEditorCopy(button,active,region,widget) {
+    const scope=active?.nativeVerifiedReplyScope;
+    if (active?.nativeMessageIdentityBound!==true || !scope?.isConnected
+        || region?.scope!=="verified_native_assistant_selection"
+        || region.roots?.length!==1 || region.roots[0]!==scope
+        || !/^[A-Za-z0-9-]{12,100}$/.test(scope.getAttribute?.("data-chatgpt-selection-message-id")||"")
+        || !widget?.isConnected || !scope.contains?.(widget)
+        || widget.closest?.("[data-chatgpt-selection-message-id]")!==scope
+        || widget.closest?.("[data-client-defined-widget]")!==widget
+        || widget.parentElement?.closest?.("[data-client-defined-widget]")
+        || widget.getAttribute("data-client-defined-widget")!=="code_block"
+        || widget.querySelectorAll("[data-client-defined-widget]").length
+        || !widget.contains(button) || button.closest?.("[data-client-defined-widget]")!==widget
+        || button.tagName?.toLowerCase()!=="button" || button.getAttribute("aria-label")!=="Copy code"
+        || (button.getAttribute("title")!==null && button.getAttribute("title")!=="Copy code")
+        || (button.getAttribute("type")!==null && button.getAttribute("type")!=="button")
+        || button.getAttribute("form")!==null || button.getAttribute("formaction")!==null
+        || button.getAttribute("aria-haspopup")!==null || button.getAttribute("aria-controls")!==null
+        || button.closest?.("form,nav,aside,header,footer,[role='dialog'],[role='menu'],[data-message-author-role='user']"))
+      return "";
+    // Require the observed static icon-only affordance, not a link, nested
+    // interactive control or arbitrary visible content. Its icon is not
+    // serialized; the local renderer uses the existing inert Copy control.
+    const onlyElementChild=(parent,child)=>parent?.childNodes?.length===1 && parent.childNodes[0]===child;
+    const icon=button.children?.length===1 ? button.children[0] : null;
+    const use=icon?.children?.length===1 ? icon.children[0] : null;
+    if (icon?.tagName?.toLowerCase()!=="svg" || use?.tagName?.toLowerCase()!=="use"
+        || icon.namespaceURI!=="http://www.w3.org/2000/svg" || use.namespaceURI!=="http://www.w3.org/2000/svg"
+        || !onlyElementChild(button,icon) || !onlyElementChild(icon,use) || use.childNodes?.length)
+      return "";
+    const markers=[...widget.querySelectorAll("[data-chatgpt-copy-code]")];
+    const blocks=[...widget.querySelectorAll("[data-code-block]")];
+    const editors=[...widget.querySelectorAll(".cm-editor,.monaco-editor")];
+    if (markers.length!==1 || blocks.length!==1 || editors.length!==1
+        || widget.querySelectorAll("pre").length) return "";
+    const marker=markers[0],block=blocks[0],editor=editors[0];
+    if (marker.tagName?.toLowerCase()!=="div" || block.tagName?.toLowerCase()!=="div"
+        || block.getAttribute("data-code-block")!=="true"
+        || marker.parentElement!==widget || block.parentElement!==marker
+        || !marker.contains(button)
+        || !block.contains(editor) || !editor.matches?.(".cm-editor")) return "";
+    const language=marker.getAttribute("data-language");
+    const content=editor.querySelectorAll(".cm-content");
+    if (typeof language!=="string" || !/^[A-Za-z0-9_+.#-]{1,40}$/.test(language)
+        || block.getAttribute("data-language")!==language || content.length!==1
+        || content[0].getAttribute("data-language")!==language
+        || content[0].getAttribute("role")!=="textbox"
+        || content[0].getAttribute("contenteditable")!=="true"
+        || content[0].getAttribute("aria-label")!=="Edit code") return "";
+    // The resolved reader's full document is valid even if the editor is
+    // viewport-virtualized; however this new control is only evidenced for
+    // the nonvirtualized observed widget. Don't add unsupported copies.
+    if (editor.querySelector?.(".cm-gap")) return "";
+    const strictlyVisible=node=>{
+      for(let current=node;current;current=current.parentElement) {
+        if(!nativeElementVisible(current) || current.matches?.("[hidden],[aria-hidden='true']"))return false;
+        const style=getComputedStyle(current),opacity=Number(style.opacity);
+        if(style.visibility!=="visible" || style.display==="none" || style.contentVisibility==="hidden"
+            || !Number.isFinite(opacity) || opacity<=0)return false;
+        if(current===scope)return true;
+      }
+      return false;
+    };
+    if (![button,editor,content[0],marker,block,widget].every(strictlyVisible)) return "";
+    const docs=active.nativeEditorDocs;
+    if (!docs || docs.size!==active.nativeEditorStateCandidateCount
+        || active.nativeEditorStateResolvedCount!==active.nativeEditorStateCandidateCount
+        || typeof docs.get!=="function") return "";
+    const trusted=docs.get(editor);
+    if (!["codemirror-state-v297","react-owned-code-v302"].includes(trusted?.source)
+        || typeof trusted.text!=="string" || !trusted.text.trim() || trusted.text.length>150000
+        || marker.getAttribute("data-chatgpt-copy-code")!==trusted.text) return "";
+    return trusted.text;
+  }
+  function copyCodeForButton(button,active,region) {
+    const widget=button.closest?.("[data-client-defined-widget='code_block']");
+    if(widget) return verifiedModernEditorCopy(button,active,region,widget);
     let scope=button.parentElement;
     for(let depth=0;scope && depth<4;depth++,scope=scope.parentElement) {
       const blocks=composedFind(scope,node=>node.tagName?.toLowerCase()==="pre",3);
@@ -1064,7 +1144,7 @@
         }
         const label=controlLabel(element) || plainText(element).replace(/\s+/g," ").trim();
         if (/^(?:copy(?: code)?|复制(?:代码)?)$/i.test(label)) {
-          const text=copyCodeForButton(element);
+          const text=copyCodeForButton(element,active,replyRegion);
           if(text) {
             // The server counts the visible control label, not the duplicate
             // clipboard payload (the source code node owns the text budget).
