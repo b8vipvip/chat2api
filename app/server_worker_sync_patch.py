@@ -17,6 +17,7 @@ from .admin_auth import SESSION_COOKIE
 from .linux_worker_upgrade_patch import TARGET_AGENT_VERSION
 from .linux_workers import iso, utcnow
 from .runtime_contract import CHROME_BRIDGE_BUNDLE_VERSION, SERVER_RUNTIME_VERSION
+from .same_host_worker_sync_patch import is_shared_host_waiter
 
 
 PATCH_ID = "server-worker-auto-sync-v1"
@@ -346,6 +347,10 @@ class ServerWorkerSyncCoordinator:
             return sync
         scheduled_at = str(sync.get("attempt_started_at") or "")
         upgrade = self._upgrade_meta(worker)
+        if is_shared_host_waiter(sync, upgrade, target_commit):
+            # A shared child is not itself running an installer. Its primary
+            # completion and fresh heartbeat are reconciled by the host patch.
+            return sync
         upgrade_started = str(upgrade.get("started_at") or "")
         terminal_for_attempt = bool(scheduled_at and upgrade_started and upgrade_started >= scheduled_at)
         versions_current = self._versions_current(worker)
@@ -377,9 +382,11 @@ class ServerWorkerSyncCoordinator:
         return sync
 
     def _needs_sync(self, worker: dict[str, Any], target_commit: str, force: bool) -> tuple[bool, str]:
+        sync = self._sync_meta(worker)
+        if is_shared_host_waiter(sync, self._upgrade_meta(worker), target_commit):
+            return True, "shared-host-waiting"
         if not self._versions_current(worker):
             return True, "version-mismatch"
-        sync = self._sync_meta(worker)
         if force and str(sync.get("last_synced_commit") or "") != target_commit:
             return True, "worker-payload-changed"
         return False, "up-to-date"
@@ -573,7 +580,9 @@ class ServerWorkerSyncCoordinator:
                 bucket = "up_to_date"
             elif state == "manual-repair-required":
                 bucket = "manual_repair_required"
-            elif state in {"scheduled", "running", "queued"}:
+            elif not online and is_shared_host_waiter(sync, self._upgrade_meta(worker), target_commit):
+                bucket = "pending_offline"
+            elif state in {"scheduled", "running", "queued", "shared-host-waiting"}:
                 bucket = "scheduled"
             elif state == "busy":
                 bucket = "busy"
@@ -623,6 +632,9 @@ class ServerWorkerSyncCoordinator:
 
             decision = await self._decision(deployment)
             force = bool(decision.get("known") and decision.get("required"))
+            reconcile = getattr(self, "reconcile_shared_host_waiters", None)
+            if callable(reconcile):
+                reconcile(target_commit)
 
             with self.store._lock:
                 items = [(worker_id, dict(worker)) for worker_id, worker in self.store.data["workers"].items()]
@@ -640,6 +652,8 @@ class ServerWorkerSyncCoordinator:
                     continue
 
                 if not self._worker_online(worker_id, worker):
+                    if is_shared_host_waiter(sync, self._upgrade_meta(worker), target_commit):
+                        continue
                     self._update_worker_meta(
                         worker_id,
                         target_commit=target_commit,
@@ -657,6 +671,8 @@ class ServerWorkerSyncCoordinator:
                     upgrade_state == "queued" and upgrade_stage == "drain-deferred"
                 ):
                     if not self._upgrade_in_progress_is_stale(upgrade):
+                        if is_shared_host_waiter(sync, upgrade, target_commit):
+                            continue
                         self._update_worker_meta(
                             worker_id,
                             target_commit=target_commit,
