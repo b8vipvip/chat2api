@@ -94,6 +94,40 @@ def _leader_completion(coordinator: Any, leader: dict[str, Any], target_commit: 
     return completed
 
 
+def shared_host_wait_evidence(coordinator: Any, worker_id: str, worker: dict[str, Any],
+                              workers: dict[str, dict[str, Any]], target_commit: str) -> str | None:
+    """Read-only summary of a logical wait, never a physical terminal or scheduler input."""
+    sync = coordinator._sync_meta(worker)
+    if not is_shared_host_waiter(sync, coordinator._upgrade_meta(worker), target_commit):
+        return None
+    leader_id = str(sync.get("shared_runtime_leader") or "")
+    leader = workers.get(leader_id)
+    key = _host_key(worker_id, worker)
+    if (key[0] != "v124" or key[2] != leader_id or worker_id == leader_id
+            or not leader or leader.get("revoked_at") or _host_key(leader_id, leader) != key
+            or leader_id not in coordinator.app.state.worker_sockets):
+        return "leader-authority-unverified"
+    leader_sync = coordinator._sync_meta(leader)
+    upgrade = coordinator._upgrade_meta(leader)
+    if _leader_completion(coordinator, leader, target_commit):
+        # Completing the leader is not evidence of the child's post-update
+        # heartbeat/bridge. The existing reconciliation remains the authority.
+        return "leader-completion-verified-child-pending"
+    attempt = _timestamp(leader_sync.get("attempt_started_at"))
+    started = _timestamp(upgrade.get("started_at"))
+    same_attempt = bool(leader_sync.get("target_commit") == target_commit
+                        and leader_sync.get("scheduled_commit") == target_commit
+                        and attempt and started and attempt <= started)
+    if same_attempt and leader_sync.get("state") == "failed" and upgrade.get("stage") == "stale-timeout":
+        # This is a server receipt timeout, not an observed physical exit.
+        return "leader-server-timeout-result-unknown"
+    if (same_attempt and leader_sync.get("state") in {"scheduled", "running"}
+            and upgrade.get("state") == "running"
+            and not coordinator._upgrade_in_progress_is_stale(upgrade)):
+        return "leader-progress-reported"
+    return "leader-result-unverified"
+
+
 def _created_key(item: tuple[str, dict[str, Any]]) -> tuple[str, str]:
     worker_id, worker = item
     return (str(worker.get("created_at") or "9999"), worker_id)

@@ -17,7 +17,7 @@ from .admin_auth import SESSION_COOKIE
 from .linux_worker_upgrade_patch import TARGET_AGENT_VERSION
 from .linux_workers import iso, utcnow
 from .runtime_contract import CHROME_BRIDGE_BUNDLE_VERSION, SERVER_RUNTIME_VERSION
-from .same_host_worker_sync_patch import is_shared_host_waiter
+from .same_host_worker_sync_patch import is_shared_host_waiter, shared_host_wait_evidence
 
 
 PATCH_ID = "server-worker-auto-sync-v1"
@@ -571,6 +571,12 @@ class ServerWorkerSyncCoordinator:
         rows: list[dict[str, Any]] = []
         with self.store._lock:
             items = [(worker_id, dict(worker)) for worker_id, worker in self.store.data["workers"].items()]
+        by_id = dict(items)
+        # Additive presentation counters; the legacy scheduled bucket includes
+        # logical waits. Never use these observations to release or dispatch.
+        shared_host_waiting = 0
+        shared_host_result_unverified = 0
+        scheduled_non_waiters = 0
         for worker_id, worker in items:
             if worker.get("revoked_at"):
                 continue
@@ -598,6 +604,13 @@ class ServerWorkerSyncCoordinator:
             else:
                 bucket = "busy" if worker_id in self.active_workers else "retry_wait"
             counts[bucket] += 1
+            wait_evidence = shared_host_wait_evidence(self, worker_id, worker, by_id, target_commit)
+            if wait_evidence is not None:
+                shared_host_waiting += 1
+                if wait_evidence not in {"leader-progress-reported", "leader-completion-verified-child-pending"}:
+                    shared_host_result_unverified += 1
+            elif bucket == "scheduled":
+                scheduled_non_waiters += 1
             rows.append(
                 {
                     "worker_id": worker_id,
@@ -610,10 +623,14 @@ class ServerWorkerSyncCoordinator:
                     "state": state or ("up-to-date" if not needs else "pending"),
                     "attempts": int(sync.get("attempts") or 0),
                     "last_error": str(sync.get("last_error") or "")[:300],
+                    "shared_host_wait_evidence": wait_evidence,
                 }
             )
         return {
             **counts,
+            "shared_host_waiting": shared_host_waiting,
+            "shared_host_result_unverified": shared_host_result_unverified,
+            "scheduled_non_waiters": scheduled_non_waiters,
             "workers": rows[:200],
             "worker_update_required_by_commit": force,
             "decision_known": bool(decision.get("known")),
