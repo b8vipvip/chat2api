@@ -182,3 +182,14 @@ font correction is not proven to be the mapping cause. Both new-font launch
 modes must actually map; a stable-only success does not hide an unresolved
 production readiness failure. Candidate stale input and exact teardown
 remain mandatory. No runtime or permission policy is relaxed.
+
+The controlled run exposed another oracle issue: reparenting by Openbox can
+place the actual client beyond the bounded 32-node diagnostic tree even
+when xdotool reports a visible active Calculator with a changed frame.
+The acceptance check now resolves the exact _NET_ACTIVE_WINDOW client ID
+and directly checks that window's XGetWindowAttributes map_state=2,
+XFetchName, WM_CLASS (when provided), and geometry. The root tree remains
+bounded diagnostic metadata only; focus is separately described. The
+unchanged real active-title/frame evidence must agree with the direct
+client, rather than mistaking a decoration frame or unrelated hash change
+for mapping. No criterion or stale-input/teardown requirement is relaxed.

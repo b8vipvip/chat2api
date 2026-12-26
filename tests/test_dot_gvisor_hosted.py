@@ -123,7 +123,10 @@ class DotGvisorHostedTests(unittest.TestCase):
         self.assertIn("Actual controlled trial result:", harness)
         self.assertIn("Unexpected X11 8x13 availability", harness)
         self.assertIn("Candidate lacks required X11 8x13 bitmap font", harness)
-        self.assertIn('row["map_state"]==2', harness)
+        self.assertIn('active["map_state"]==2', harness)
+        self.assertIn("active_window", harness)
+        self.assertIn("XGetClassHint", harness)
+        self.assertIn("XTranslateCoordinates", harness)
         self.assertIn("font_causal_claim", harness)
         self.assertIn("Candidate immediate launch failed", harness)
 

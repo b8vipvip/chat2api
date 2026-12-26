@@ -76,10 +76,35 @@ intern=sig('XInternAtom',[D,c.c_char_p,I],W)
 property_=sig('XGetWindowProperty',[D,W,W,c.c_long,c.c_long,I,W,c.POINTER(W),c.POINTER(I),
                                     c.POINTER(W),c.POINTER(W),c.POINTER(D)],I)
 focus=sig('XGetInputFocus',[D,c.POINTER(W),c.POINTER(I)],I)
+translate=sig('XTranslateCoordinates',[D,W,W,I,I,c.POINTER(I),c.POINTER(I),c.POINTER(W)],I)
+class ClassHint(c.Structure):
+    _fields_=[('res_name',D),('res_class',D)]
+class_hint=sig('XGetClassHint',[D,W,c.POINTER(ClassHint)],I)
 display=open_display(None)
 if not display: raise RuntimeError('XOpenDisplay failed')
 root=root_window(display)
 rows=[]
+def describe_window(window):
+    if not window:return None
+    a=Attributes()
+    if not attributes(display,window,c.byref(a)):return None
+    name_ptr=D();title=''
+    if fetch_name(display,window,c.byref(name_ptr)) and name_ptr:
+        title=c.string_at(name_ptr).decode('utf-8','replace')[:160]
+        free(name_ptr)
+    hint=ClassHint();wm_class=[]
+    if class_hint(display,window,c.byref(hint)):
+        try:
+            for value in (hint.res_name,hint.res_class):
+                if value:wm_class.append(c.string_at(value).decode('utf-8','replace')[:80])
+        finally:
+            for value in (hint.res_name,hint.res_class):
+                if value:free(value)
+    root_x=I();root_y=I();child=W()
+    translated=translate(display,window,root,0,0,c.byref(root_x),c.byref(root_y),c.byref(child))
+    return {'id':window,'title':title,'wm_class':wm_class,'map_state':a.map_state,
+            'geometry':[a.x,a.y,a.width,a.height],
+            'root_position':[root_x.value,root_y.value] if translated else None}
 def visit(window,depth):
     if depth>2 or len(rows)>=32:return
     rt=W();parent=W();children=c.POINTER(W)();count=U()
@@ -122,8 +147,12 @@ try:
     finally:
         if paths:free_font_path(paths)
     focused=W();revert=I();focus(display,c.byref(focused),c.byref(revert))
+    active=prop('_NET_ACTIVE_WINDOW')
+    values=active.get('values',[])
+    active_id=values[0] if active.get('rc')==0 and active.get('format')==32 and active.get('count')==1 and len(values)==1 else 0
     print(json.dumps({'root':root,'windows':rows,'focus':focused.value,
-        'wm_check':prop('_NET_SUPPORTING_WM_CHECK'),'active':prop('_NET_ACTIVE_WINDOW'),
+        'wm_check':prop('_NET_SUPPORTING_WM_CHECK'),'active':active,
+        'active_window':describe_window(active_id),'focus_window':describe_window(focused.value) if focused.value>1 else None,
         'fixed':fonts('fixed'),'bitmap_8x13':fonts('8x13'),'helvetica':fonts('-*-helvetica-*-*-*-*-*-*-*-*-*-*-*-*'),
         'font_paths':font_paths}))
 finally:close_display(display)
@@ -248,8 +277,24 @@ def diagnose_gui(name,owner,task,image):
 
 
 def calculator_windows(state):
-    return [row for row in state["windows"]
-            if "calculator" in row["title"].lower() or "xcalc" in row["title"].lower()]
+    rows=list(state["windows"])
+    active=state.get("active_window")
+    if isinstance(active,dict) and not any(row["id"]==active["id"] for row in rows):
+        rows.append(active)
+    return [row for row in rows if "calculator" in row["title"].lower() or "xcalc" in row["title"].lower()]
+
+
+def active_calculator(state):
+    property_=state.get("active") or {}
+    active=state.get("active_window")
+    if not isinstance(active,dict) or property_.get("values")!=[active.get("id")]:
+        return False
+    title=active["title"].lower()
+    classes=[value.lower() for value in active["wm_class"]]
+    geometry=active["geometry"]
+    return (active["map_state"]==2 and ("calculator" in title or "xcalc" in title)
+            and (not classes or any("xcalc" in value for value in classes))
+            and len(geometry)==4 and geometry[2]>=80 and geometry[3]>=60)
 
 
 def wm_ready(state):
@@ -295,7 +340,7 @@ def observe_calculator(command,live,owner,task,image,initial):
         changed=frame!=initial
         if first_mapped_ms is None and changed and ("xcalc" in title.lower() or "calculator" in title.lower()):
             state=xlib_state(live,owner,task,image)
-            if any(row["map_state"]==2 for row in calculator_windows(state)):
+            if active_calculator(state):
                 first_mapped_ms=round((time.monotonic()-started)*1000)
         observations.append({"frame_sha256":frame,"changed":changed,"title":title})
         remaining=deadline-time.monotonic()
@@ -305,11 +350,11 @@ def observe_calculator(command,live,owner,task,image,initial):
         result=command("observe")
     state=xlib_state(live,owner,task,image)
     windows=calculator_windows(state)
-    final_mapped=any(row["map_state"]==2 for row in windows)
+    final_mapped=active_calculator(state)
     return {"mapped":first_mapped_ms is not None and final_mapped,
             "first_mapped_ms":first_mapped_ms,"final_mapped":final_mapped,
             "any_frame_changed":any(row["changed"] for row in observations),
-            "final_calculator_windows":windows,"observations":observations}
+            "final_calculator_windows":windows,"final_active_window":state.get("active_window"),"observations":observations}
 
 
 def controlled_gui_trial(image, candidate, *, expect_old, stabilize):
