@@ -252,9 +252,69 @@ def calculator_windows(state):
             if "calculator" in row["title"].lower() or "xcalc" in row["title"].lower()]
 
 
-def old_font_baseline(image, candidate):
-    """Actual controlled baseline: old exact source image, corrected ownership."""
-    assert image != candidate and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./:_-]*@sha256:[0-9a-f]{64}",image)
+def wm_ready(state):
+    row=state.get("wm_check") or {}
+    return row.get("rc")==0 and row.get("format")==32 and row.get("count")==1 and bool(row.get("values"))
+
+
+def stabilize_frame(command,live,owner,task,image,result,state):
+    """Require bounded repeatable GUI baseline and actual WM registration."""
+    started=time.monotonic()
+    deadline=started+3
+    previous=jpeg_frame(result)
+    same=1
+    while time.monotonic()<deadline:
+        if same>=3:
+            state=xlib_state(live,owner,task,image)
+            if wm_ready(state):
+                return previous,{"stable":True,"wm_ready":True,
+                                 "wait_ms":round((time.monotonic()-started)*1000)}
+        time.sleep(.2)
+        current=jpeg_frame(command("observe"))
+        same=same+1 if current==previous else 1
+        previous=current
+    state=xlib_state(live,owner,task,image)
+    status={"stable":False,"wm_ready":wm_ready(state),"equal_frames":same,
+            "wait_ms":round((time.monotonic()-started)*1000)}
+    print("Synthetic GUI stable-baseline window expired:",json.dumps(status),flush=True)
+    return previous,status
+
+
+def observe_calculator(command,live,owner,task,image,initial):
+    """Measure all variants for the same full interval; a changing background
+    alone is not a mapped Calculator or a successful GUI frame.
+    """
+    result=command("open_app",{"app":"calculator"})
+    started=time.monotonic()
+    deadline=started+8
+    observations=[]
+    first_mapped_ms=None
+    while True:
+        frame=jpeg_frame(result)
+        title=result["data"][0]["active_window"][:160]
+        changed=frame!=initial
+        if first_mapped_ms is None and changed and ("xcalc" in title.lower() or "calculator" in title.lower()):
+            state=xlib_state(live,owner,task,image)
+            if any(row["map_state"]==2 for row in calculator_windows(state)):
+                first_mapped_ms=round((time.monotonic()-started)*1000)
+        observations.append({"frame_sha256":frame,"changed":changed,"title":title})
+        remaining=deadline-time.monotonic()
+        if remaining<=0:
+            break
+        time.sleep(min(.2,remaining))
+        result=command("observe")
+    state=xlib_state(live,owner,task,image)
+    windows=calculator_windows(state)
+    final_mapped=any(row["map_state"]==2 for row in windows)
+    return {"mapped":first_mapped_ms is not None and final_mapped,
+            "first_mapped_ms":first_mapped_ms,"final_mapped":final_mapped,
+            "any_frame_changed":any(row["changed"] for row in observations),
+            "final_calculator_windows":windows,"observations":observations}
+
+
+def controlled_gui_trial(image, candidate, *, expect_old, stabilize):
+    """Same corrected ownership, real IPC, same eight-second app observation."""
+    assert (image != candidate)==expect_old and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./:_-]*@sha256:[0-9a-f]{64}",image)
     owner=uuid.uuid4().hex+uuid.uuid4().hex
     task=str(uuid.uuid4())
     tag=checkpoint.image_tag(owner,task)
@@ -279,7 +339,7 @@ def old_font_baseline(image, candidate):
         assert re.fullmatch(r"[0-9a-f]{64}",row["Id"])
         docker("rm","-f",row["Id"])
 
-    with tempfile.TemporaryDirectory(prefix="dot-hosted-old-font-") as directory:
+    with tempfile.TemporaryDirectory(prefix="dot-hosted-font-trial-") as directory:
         key=Path(directory)/"key";key.write_bytes(os.urandom(32));key.chmod(0o600)
         state=Path(directory)/"state";state.mkdir(mode=0o700)
         update={"DOT_DESKTOP_SESSION_IMAGE":image,"DOT_DESKTOP_SESSION_ENABLED":"1",
@@ -295,32 +355,35 @@ def old_font_baseline(image, candidate):
         try:
             def command(tool,args=None):
                 return runner.desktop_command(owner,task,tool,args or {},manual=True)
-            initial=jpeg_frame(command("start"))
+            started=time.monotonic()
+            result=command("start")
             live=runner.DESKTOP_SESSIONS[owner]["name"]
             before=xlib_state(live,owner,task,image)
-            print("Controlled old-font pre-launch availability:",
-                  json.dumps({"8x13":before["bitmap_8x13"],"font_paths":before["font_paths"]}),flush=True)
-            assert not before["bitmap_8x13"], "Old-font image unexpectedly supplies 8x13"
-            result=command("open_app",{"app":"calculator"})
-            deadline=time.monotonic()+8
-            while time.monotonic()<deadline:
-                assert jpeg_frame(result)==initial, "Old-font calculator unexpectedly changed the GUI frame"
-                assert not result["data"][0]["active_window"], "Old-font calculator unexpectedly became active"
-                time.sleep(.2)
-                result=command("observe")
-            report=diagnose_gui(live,owner,task,image)
-            info=json.loads(report["xlib"]["stdout"])
-            assert report["xlib"]["rc"]==0
-            windows=calculator_windows(info)
-            assert windows and all(row["map_state"]==0 for row in windows)
-            assert not info["bitmap_8x13"]
-            assert 'Cannot convert string "8x13" to type FontStruct' in report["direct_xcalc"]["stderr"]
-            print("PASS: controlled old-font image exact 8x13 warning + unmapped Calculator + unchanged frame",flush=True)
+            assert bool(before["bitmap_8x13"])!=expect_old, "Unexpected X11 8x13 availability"
+            label=("old-font" if expect_old else "new-font")+("-stable" if stabilize else "-immediate")
+            print("Controlled trial pre-launch:",label,json.dumps({
+                "8x13":before["bitmap_8x13"],"font_paths":before["font_paths"],
+                "wm_ready_at_first_frame":wm_ready(before),
+                "start_ms":round((time.monotonic()-started)*1000),
+            }),flush=True)
+            if stabilize:
+                initial,readiness=stabilize_frame(command,live,owner,task,image,result,before)
+            else:
+                initial=jpeg_frame(result)
+                readiness={"stable":False,"wm_ready":wm_ready(before),"wait_ms":0}
+            measured=observe_calculator(command,live,owner,task,image,initial)
+            measured.update({"label":label,"readiness":readiness,"8x13":before["bitmap_8x13"]})
+            if expect_old or not measured["mapped"]:
+                report=diagnose_gui(live,owner,task,image)
+                direct=report.get("direct_xcalc") or {}
+                measured["direct_8x13_warning"]='Cannot convert string "8x13" to type FontStruct' in direct.get("stderr","")
+            print("Actual controlled trial result:",json.dumps(measured),flush=True)
             command("delete_task_state")
             assert owner not in runner.DESKTOP_SESSIONS
             gone=subprocess.run(["docker","inspect","--type","container",live],
                                 capture_output=True,text=True,timeout=15)
             assert gone.returncode!=0 and "No such" in gone.stderr
+            return measured
         finally:
             runner.start_session_process=original
             if owner in runner.DESKTOP_SESSIONS:
@@ -339,7 +402,17 @@ def old_font_baseline(image, candidate):
 def main():
     assert docker("context","inspect","--format","{{.Endpoints.docker.Host}}")=="unix:///var/run/docker.sock"
     image=os.environ["DOT_DESKTOP_SESSION_IMAGE"]
-    old_font_baseline(os.environ["DOT_HOSTED_OLD_FONT_DESKTOP_IMAGE"],image)
+    old_image=os.environ["DOT_HOSTED_OLD_FONT_DESKTOP_IMAGE"]
+    old_immediate=controlled_gui_trial(old_image,image,expect_old=True,stabilize=False)
+    old_stable=controlled_gui_trial(old_image,image,expect_old=True,stabilize=True)
+    new_immediate=controlled_gui_trial(image,image,expect_old=False,stabilize=False)
+    print("Controlled comparison before required stable candidate:",json.dumps({
+        "old_immediate_mapped":old_immediate["mapped"],"old_stable_mapped":old_stable["mapped"],
+        "old_frame_or_background_changed":old_immediate["any_frame_changed"] or old_stable["any_frame_changed"],
+        "old_direct_font_warning":old_immediate.get("direct_8x13_warning") or old_stable.get("direct_8x13_warning"),
+        "new_immediate_mapped":new_immediate["mapped"],
+        "font_causal_claim":False,
+    }),flush=True)
     owner=uuid.uuid4().hex+uuid.uuid4().hex
     task=str(uuid.uuid4())
     tag=checkpoint.image_tag(owner,task)
@@ -428,35 +501,21 @@ def main():
             run_probe(old=False)
             def command(tool,args=None):
                 return runner.desktop_command(owner,task,tool,args or {},manual=True)
-            initial=jpeg_frame(command("start"))
+            result=command("start")
+            jpeg_frame(result)
             print("PASS: real runner IPC desktop start (800x450 JPEG)",flush=True)
             live=runner.DESKTOP_SESSIONS[owner]["name"]
             before=xlib_state(live,owner,task,image)
             print("Candidate font availability:",
                   json.dumps({"8x13":before["bitmap_8x13"],"font_paths":before["font_paths"]}),flush=True)
             assert before["bitmap_8x13"], "Candidate lacks required X11 8x13 bitmap font"
-            result=command("open_app",{"app":"calculator"})
-            deadline=time.monotonic()+8
-            observations=[]
-            while time.monotonic()<deadline:
-                frame=jpeg_frame(result)
-                raw_title=result["data"][0]["active_window"][:160]
-                title=raw_title.lower()
-                observations.append({"frame_sha256":frame,"changed":frame!=initial,"title":raw_title})
-                if frame!=initial and ("xcalc" in title or "calculator" in title):
-                    break
-                time.sleep(.2)
-                result=command("observe")
-            else:
-                print("Calculator frame/active-window observations:",json.dumps(observations),flush=True)
-                try:
-                    live=runner.DESKTOP_SESSIONS[owner]["name"]
-                    diagnose_gui(live,owner,task,image)
-                except Exception as diagnostic_error:
-                    print("Synthetic GUI diagnostic incomplete:",type(diagnostic_error).__name__,flush=True)
-                raise AssertionError("Calculator did not present a real changed GUI frame")
-            visible=xlib_state(live,owner,task,image)
-            assert any(row["map_state"]==2 for row in calculator_windows(visible))
+            initial,readiness=stabilize_frame(command,live,owner,task,image,result,before)
+            measured=observe_calculator(command,live,owner,task,image,initial)
+            measured["readiness"]=readiness
+            print("Mandatory candidate stable GUI result:",json.dumps(measured),flush=True)
+            if not measured["mapped"]:
+                diagnose_gui(live,owner,task,image)
+                raise AssertionError("Calculator did not present a real changed GUI frame with map_state2")
             print("PASS: real mapped calculator window and changed GUI frame",flush=True)
             stale=command("click",{"x":1,"y":1,"frame_sha256":"0"*64})
             jpeg_frame(stale)
@@ -469,6 +528,14 @@ def main():
                                 capture_output=True,text=True,timeout=15)
             assert gone.returncode!=0 and "No such" in gone.stderr
             print("PASS: actual runner synthetic task teardown (container absent)",flush=True)
+            # Stable success must not hide an immediate launch failure: the
+            # production runner currently does not impose this test-side
+            # stabilization barrier, so readiness remains unresolved in that case.
+            assert readiness["stable"] and readiness["wm_ready"], "Candidate stable-frame/WM baseline incomplete"
+            assert old_stable["readiness"]["stable"] and old_stable["readiness"]["wm_ready"], "Old stable-frame/WM baseline incomplete"
+            assert new_immediate["mapped"], "Candidate immediate launch failed; stable success alone is not causal/production acceptance"
+            if old_immediate["mapped"] or old_stable["mapped"]:
+                print("CONTROL RESULT: old font image mapped a Calculator. Font availability improved; missing font is not proven mapping cause.",flush=True)
         finally:
             runner.start_session_process=original
             if owner in runner.DESKTOP_SESSIONS:

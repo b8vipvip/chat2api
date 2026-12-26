@@ -120,10 +120,12 @@ class DotGvisorHostedTests(unittest.TestCase):
         dockerfile = (ROOT / "dot_compute" / "Dockerfile.desktop").read_text(encoding="utf-8")
         self.assertEqual(dockerfile.count(" xfonts-base "), 1)
         harness = (ROOT / "scripts" / "dot_gvisor_hosted_gui.py").read_text(encoding="utf-8")
-        self.assertIn("controlled old-font image", harness)
-        self.assertIn("Old-font image unexpectedly supplies 8x13", harness)
+        self.assertIn("Actual controlled trial result:", harness)
+        self.assertIn("Unexpected X11 8x13 availability", harness)
         self.assertIn("Candidate lacks required X11 8x13 bitmap font", harness)
         self.assertIn('row["map_state"]==2', harness)
+        self.assertIn("font_causal_claim", harness)
+        self.assertIn("Candidate immediate launch failed", harness)
 
 
 if __name__ == "__main__":

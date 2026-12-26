@@ -151,14 +151,14 @@ Dockerfile by removing only the new package and checks its known Git blob
 SHA before building a separate loopback-only digest-pinned old-font image
 from the same pinned Python base and source. The actual runner uses corrected
 private tmpfs ownership for both font variants. The old-font control must
-start real GUI IPC, show 8x13 absent, reproduce unchanged frame and unmapped
-Calculator with the exact font warning, then remove its task container.
-The corrected image must actually expose the 8x13 X server font and pass
-the unchanged actual visible calculator/frame gate, additionally verifying
-X11 map_state=2, stale input refusal and real teardown. Any unexpected
-old-font success, different baseline error, or still-unmapped corrected
-window remains a failed gate rather than a font-fix claim. Both image
-identities are logged and no production changes or host mounts occur.
+start real GUI IPC, show 8x13 absent, record the actual mapping/frame outcome
+and bounded direct launch warning, then remove its task container. The
+corrected image must actually expose the 8x13 X server font and pass
+the actual visible calculator/frame gate, additionally verifying X11
+map_state=2, stale input refusal and real teardown. An old-font mapping is
+valid negative causal evidence; a still-unmapped corrected window is a
+failed gate. Both image identities are logged and no production changes or
+host mounts occur.
 
 The first combined build of old/new desktop images failed before the GUI
 at the unchanged 64 MiB Python runsc probe (tini exec: Cannot allocate
@@ -167,3 +167,18 @@ only after the ordinary four isolation probes, restoring their earlier
 build order, with bounded hosted memory/disk metadata for diagnosis. The
 resource ceilings, no-fallback policy and one required execution of each
 probe remain unchanged.
+
+The first old-font control actually changed its frame immediately, despite
+confirmed missing 8x13; requiring every hash to stay identical was an invalid
+causal assumption. The refined trial measures both old-font immediate and
+stabilized startup under the same actual image/runtime/UID/options, and the
+new-font immediate and stabilized startup with the same eight-second app
+observation. Stable means consecutive identical observed frames and actual
+WM registration, never a fixed timing guess. A background-only frame change
+is not an app: mapping requires an actual Calculator map_state2, active title
+and changed frame. The old control records either mapping outcome and direct
+8x13 warning, never asserts the old runtime cannot map. If the old image maps,
+font correction is not proven to be the mapping cause. Both new-font launch
+modes must actually map; a stable-only success does not hide an unresolved
+production readiness failure. Candidate stale input and exact teardown
+remain mandatory. No runtime or permission policy is relaxed.
