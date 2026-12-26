@@ -3,7 +3,7 @@ import tomllib
 from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.testclient import TestClient
 
 import app as package
@@ -337,6 +337,39 @@ def test_runtime_contract_is_final_admin_version_owner():
     extension_payload = client.get("/api/admin/extensions").json()
     assert extension_payload["clients"][0]["version"] == CHROME_BRIDGE_VERSION
     assert "version" not in extension_payload
+
+
+def test_public_system_health_version_matches_runtime_contract():
+    runtime = FastAPI(version="0.21.0")
+
+    @runtime.get("/")
+    async def historical_root():
+        return {"version": "0.21.0", "admin": "/admin"}
+
+    @runtime.get("/healthz")
+    async def historical_health(fail: bool = False):
+        if fail:
+            return JSONResponse(
+                {"status": "unavailable", "version": "upstream-error"},
+                status_code=503,
+            )
+        return {"status": "ok", "online_extensions": 3, "version": "0.21.0"}
+
+    install_runtime_contract(runtime)
+    with TestClient(runtime) as client:
+        authoritative = client.get("/version").json()["server"]["runtime_version"]
+        assert authoritative == SERVER_RUNTIME_VERSION
+        assert client.get("/").json() == {
+            "version": authoritative, "admin": "/admin",
+        }
+        healthy = client.get("/healthz")
+        assert healthy.json() == {
+            "status": "ok", "online_extensions": 3, "version": authoritative,
+        }
+        assert healthy.headers["cache-control"] == "no-store"
+        unhealthy = client.get("/healthz?fail=true")
+        assert unhealthy.status_code == 503
+        assert unhealthy.json() == {"status": "unavailable", "version": "upstream-error"}
 
 
 def test_readme_describes_version_contract_and_voice_status():
