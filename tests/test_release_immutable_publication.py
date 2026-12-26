@@ -141,15 +141,39 @@ def test_release_concurrency_and_only_absent_state_can_publish_new_images():
 
 
 FAKE_GH = r'''
+observations=0
+timeout() {
+  [[ "$1" == "--kill-after=5s" && "$2" == "20s" ]] || return 90
+  shift 2
+  "$@"
+}
+sleep() {
+  [[ "$1" == "3" ]] || return 90
+  echo VISIBILITY_SLEEP >&2
+}
 git() {
   case "$*" in
     "show-ref --verify --quiet "*) return 1 ;;
+    "push origin "*) echo PUSH_TAG >&2 ;;
     *) echo "Unexpected git: $*" >&2; return 91 ;;
   esac
 }
 gh() {
   case "$*" in
-    *"/releases?per_page=100"*) [[ -z "${FAKE_API_ERROR:-}" ]] || return 1; printf '%s\n' "$FAKE_RELEASES" ;;
+    *"/releases?per_page=100"*)
+      observations=$((observations + 1))
+      echo LIST_OBSERVATION >&2
+      [[ -z "${FAKE_API_ERROR:-}" && "${FAKE_API_ERROR_AT:-}" != "$observations" ]] || return 1
+      if [[ -n "${FAKE_RELEASE_SEQUENCE:-}" ]]; then
+        jq -c --argjson i "$((observations - 1))" '.[([$i, (length - 1)] | min)]' <<<"$FAKE_RELEASE_SEQUENCE"
+      else
+        printf '%s\n' "$FAKE_RELEASES"
+      fi
+      ;;
+    "release create "*)
+      echo CREATE_DRAFT >&2
+      [[ -z "${FAKE_CREATE_ERROR:-}" ]] || return 1
+      ;;
     *"/commits/$TAG"*) printf '%s\n' "$FAKE_TAG_SHA" ;;
     *"releases/assets/123"*) printf '%s' "$FAKE_ASSET" ;;
     *"--method PATCH"*)
@@ -166,13 +190,20 @@ gh() {
 '''
 
 
-def execute_step(tmp_path, step_name, pages, *, raw=None, tag_sha=SHA, **extra):
+def execute_step(tmp_path, step_name, pages, *, raw=None, tag_sha=SHA, sequence=None, generated_raw=None, **extra):
     steps = {step["name"]: step for step in workflow_steps()}
     output = tmp_path / "github-output"
     output.write_text("")
+    manifest_dir = tmp_path / "chat2api-image-manifest"
+    manifest_dir.mkdir(exist_ok=True)
+    (manifest_dir / "images.json").write_bytes(encoded() if generated_raw is None else generated_raw)
     env = {**os.environ, "GITHUB_REPOSITORY": REPO, "TAG": TAG, "SOURCE_SHA": SHA,
            "FAKE_RELEASES": json.dumps(pages), "FAKE_TAG_SHA": tag_sha,
            "FAKE_ASSET": (encoded() if raw is None else raw).decode(), "GITHUB_OUTPUT": str(output),
+           "RUNNER_TEMP": str(tmp_path), "SERVER": "0.22.416", "BUNDLE": "1", "PACKAGE": "1",
+           "FAKE_RELEASE_SEQUENCE": json.dumps(sequence) if sequence is not None else "",
+           "CREATED_THIS_RUN": "true" if extra.get("ACTION") == "create" else "",
+           "CREATED_RELEASE_MANIFEST_SHA": extra.get("CREATED_MANIFEST_SHA", ""),
            **extra}
     result = subprocess.run(["bash", "-c", FAKE_GH + "\n" + steps[step_name]["run"]],
                             cwd=ROOT, env=env, capture_output=True, text=True, timeout=15)
@@ -241,3 +272,85 @@ def test_new_draft_only_publishes_exact_generated_manifest(tmp_path):
     race, _ = execute_step(tmp_path, publish, [[draft]], ACTION="create",
                            CREATED_MANIFEST_SHA=expected, FAKE_RECHECK=json.dumps(replacement))
     assert race.returncode != 0 and "PATCH_RELEASE" not in race.stderr
+
+
+def test_same_run_new_draft_visibility_retry_reuses_read_only_until_exact_asset(tmp_path):
+    publish = "Verify and publish complete immutable draft"
+    draft = release(draft=True)
+    expected = "sha256:" + hashlib.sha256(encoded()).hexdigest()
+    result, _ = execute_step(tmp_path, publish, [[draft]], sequence=[[[]], [[draft]]],
+                             ACTION="create", CREATED_MANIFEST_SHA=expected)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stderr.count("LIST_OBSERVATION") == 2
+    assert result.stderr.count("VISIBILITY_SLEEP") == 1
+    assert result.stderr.count("PATCH_RELEASE") == 1
+    assert "CREATE_DRAFT" not in result.stderr and "PUSH_TAG" not in result.stderr
+
+
+@pytest.mark.parametrize("action,expected_observations", [("create", 4), ("resume", 1)])
+def test_missing_draft_retry_is_bounded_and_only_for_same_run_creation(tmp_path, action, expected_observations):
+    publish = "Verify and publish complete immutable draft"
+    expected = "sha256:" + hashlib.sha256(encoded()).hexdigest()
+    result, _ = execute_step(tmp_path, publish, [[]], ACTION=action, CREATED_MANIFEST_SHA=expected)
+    assert result.returncode != 0
+    assert result.stderr.count("LIST_OBSERVATION") == expected_observations
+    assert result.stderr.count("VISIBILITY_SLEEP") == expected_observations - 1
+    assert "PATCH_RELEASE" not in result.stderr
+
+
+@pytest.mark.parametrize("fault", ["partial", "published", "api", "changed_asset"])
+def test_visibility_retry_never_retries_visible_inconsistency_or_api_failure(tmp_path, fault):
+    publish = "Verify and publish complete immutable draft"
+    draft = release(draft=True)
+    expected = "sha256:" + hashlib.sha256(encoded()).hexdigest()
+    extra = {}
+    visible = draft
+    if fault == "partial":
+        visible = {**draft, "assets": []}
+    elif fault == "published":
+        visible = release()
+    elif fault == "api":
+        extra["FAKE_API_ERROR_AT"] = "2"
+    else:
+        visible = release(draft=True, raw=encoded({**manifest(), "source_commit": "b" * 40}))
+        extra["raw"] = encoded({**manifest(), "source_commit": "b" * 40})
+    result, _ = execute_step(tmp_path, publish, [[visible]], sequence=[[[]], [[visible]]],
+                             ACTION="create", CREATED_MANIFEST_SHA=expected, **extra)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert result.stderr.count("LIST_OBSERVATION") == 2
+    assert result.stderr.count("VISIBILITY_SLEEP") == 1
+    assert "PATCH_RELEASE" not in result.stderr
+
+
+@pytest.mark.parametrize("fault", ["missing_creation", "changed_generated", "wrong_tag", "mismatched_creation_hash"])
+def test_only_exact_same_run_creation_evidence_can_observe_missing_draft(tmp_path, fault):
+    publish = "Verify and publish complete immutable draft"
+    expected = "sha256:" + hashlib.sha256(encoded()).hexdigest()
+    extra = {}
+    if fault == "missing_creation":
+        extra["CREATED_THIS_RUN"] = ""
+    elif fault == "changed_generated":
+        extra["generated_raw"] = encoded({**manifest(), "source_commit": "b" * 40})
+    elif fault == "wrong_tag":
+        extra["tag_sha"] = "b" * 40
+    else:
+        extra["CREATED_RELEASE_MANIFEST_SHA"] = "sha256:" + "f" * 64
+    result, _ = execute_step(tmp_path, publish, [[]], ACTION="create",
+                             CREATED_MANIFEST_SHA=expected, **extra)
+    assert result.returncode != 0
+    assert "LIST_OBSERVATION" not in result.stderr
+    assert "PATCH_RELEASE" not in result.stderr
+
+
+def test_create_step_emits_evidence_only_after_exact_successful_draft_creation(tmp_path):
+    create = "Create GitHub Release draft with immutable asset"
+    expected = "sha256:" + hashlib.sha256(encoded()).hexdigest()
+    result, outputs = execute_step(tmp_path, create, [[]], CREATED_MANIFEST_SHA=expected)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert outputs == {"created": "true", "manifest-sha": expected}
+    assert "CREATE_DRAFT" in result.stderr and "PUSH_TAG" in result.stderr
+    failed, outputs = execute_step(tmp_path, create, [[]], CREATED_MANIFEST_SHA=expected, FAKE_CREATE_ERROR="yes")
+    assert failed.returncode != 0 and outputs == {}
+    changed, outputs = execute_step(tmp_path, create, [[]], CREATED_MANIFEST_SHA="sha256:" + "f" * 64)
+    assert changed.returncode != 0 and outputs == {}
+    assert "PUSH_TAG" not in changed.stderr and "CREATE_DRAFT" not in changed.stderr
