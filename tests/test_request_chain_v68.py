@@ -643,3 +643,16 @@ def test_native_scope_projection_never_captures_outer_wrapper_or_bypasses_termin
     for suite in ("native_compact_structured_abort_v291.mjs", "native_provisional_checkpoint_v1.mjs"):
         subprocess.run(["node", "tests/" + suite], cwd=ROOT, check=True, timeout=30)
 
+
+
+def test_native_turn_toolbar_and_stream_table_keep_exact_proof_boundaries():
+    source = read("chrome_extension/content_request_v6.js")
+    assert 'owner.matches?.("div[data-talvt-turn-state]")' in source
+    assert "exactPriorUserHeading && block===userHeading" in source
+    assert 'userHeading.getAttribute("data-conversation-role")==="user"' in source
+    assert "turnFollows(userHeading,current.rolelessHeading)" in source
+    assert 'exactAttrs(paragraph,["class","data-d-component","data-d-text-flow"])' in source
+    assert 'exactAttrs(span,["data-d-stream-run","data-d-text-flow"])' in source
+    assert "cell.textContent===paragraph.textContent && paragraph.textContent===span.textContent" in source
+    for suite in ("native_compact_structured_abort_v291.mjs", "native_provisional_checkpoint_v1.mjs"):
+        subprocess.run(["node", "tests/" + suite], cwd=ROOT, check=True, timeout=30)

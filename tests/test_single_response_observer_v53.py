@@ -116,3 +116,31 @@ def test_native_provisional_checkpoint_has_no_completion_authority():
     assert "native_partial.startswith(worker_text)" in journal
     assert "native_partial.startswith(delivered_text)" in journal
     assert 'stored_payload.pop("native_partial_text", None)' in journal
+
+
+def test_native_exact_codemirror_widget_has_no_independent_terminal_authority():
+    import subprocess
+
+    request = (EXT / "content_request_v6.js").read_text(encoding="utf-8")
+    helper = request[request.index("  function nativeCompactStructuredMarkdown("):
+                     request.index("  function structuredNativeSourceCovers(")]
+    for guard in (
+        'outer.getAttribute("data-chatgpt-copy-code")!==body',
+        'inner.getAttribute("data-markdown-copy")!=="code-block"',
+        'lines.length!==allLines.length',
+        'widget.parentElement!==response',
+        'content.getAttributeNames().some',
+        'node.getAttributeNames().some(name=>name!=="class")',
+        'genericWrapperAttrs.has(name)',
+        'announced.childNodes.length!==0',
+        'toolbar.getAttribute("role")!=="presentation"',
+        'editorExceptions.add(editor)',
+        'editorExceptions.add(content)',
+        'sprite[1]!==namedControls.get(label)',
+        'widgets.has(node)',
+    ):
+        assert guard in helper
+    for forbidden in ('.click(', '.dispatchEvent(', 'innerHTML', 'fetch(', 'type:"chat.completed"'):
+        assert forbidden not in helper
+    subprocess.run(["node", str(ROOT / "tests/native_widget_structured_code_v1.mjs")],
+                   cwd=ROOT, check=True, timeout=30)
