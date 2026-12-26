@@ -9,6 +9,7 @@ import re
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 
@@ -579,6 +580,56 @@ def main():
             jpeg_frame(stale)
             assert stale["data"][0]["action_applied"] is False
             print("PASS: stale observed-frame GUI input refused",flush=True)
+            # Real child IPC cancellation evidence, not a synthetic reply.
+            # Inject revocation only after a successful first write to this
+            # exact owned child; the actual save response must be drained.
+            os.environ["DOT_DESKTOP_AUTOSAVE_ENABLED"]="1"
+            command("enable_autosave")
+            session=runner.DESKTOP_SESSIONS[owner]
+            assert session["task"]==task and session["rootfs"] is True
+            cancel=threading.Event()
+            session["autosave_cancel"]=cancel
+            fd=session["process"].stdin.fileno()
+            original_write=runner.os.write
+            original_loads=runner.json.loads
+            dispatched=[]
+            completed_export=[]
+            def inspect_actual_reply(*args,**kwargs):
+                value=original_loads(*args,**kwargs)
+                if (isinstance(value,dict) and value.get("ok") is True
+                        and isinstance(value.get("workspace"),list)
+                        and isinstance(value.get("environment"),dict)):
+                    completed_export.append(True)
+                return value
+            def revoke_after_write(target,data):
+                count=original_write(target,data)
+                if target==fd and count>0 and not dispatched:
+                    dispatched.append(count)
+                    session["autosave"]=False
+                    session["autosave_status"]="disabled"
+                    cancel.set()
+                return count
+            runner.os.write=revoke_after_write
+            runner.json.loads=inspect_actual_reply
+            try:
+                runner.desktop_autosave_worker(owner,session,cancel)
+            finally:
+                runner.os.write=original_write
+                runner.json.loads=original_loads
+            assert completed_export==[True], "No successful actual child export drained"
+            assert dispatched and cancel.is_set() and session["autosave"] is False
+            assert session["autosave_status"]=="disabled" and session["autosave_cancel"] is None
+            assert runner.DESKTOP_SESSIONS.get(owner) is session
+            assert runner.desktop_checkpoint(owner,task,include_environment=True,allow_missing=True) is None
+            assert not lifecycle.snapshot_exists(state,owner,task)
+            # A stale save reply contains a workspace payload and is rejected
+            # by desktop_command; require the next actual foreground frame.
+            after_cancel=command("observe")
+            jpeg_frame(after_cancel)
+            assert "workspace" not in after_cancel and "environment" not in after_cancel
+            assert after_cancel["data"][0]["active_window"]=="Calculator"
+            assert active_calculator(xlib_state(live,owner,task,image))
+            print("PASS: real dispatched autosave revoked, owned reply drained; next Calculator observation valid; no workspace/rootfs commit",flush=True)
             active_name=runner.DESKTOP_SESSIONS[owner]["name"]
             command("delete_task_state")
             assert owner not in runner.DESKTOP_SESSIONS

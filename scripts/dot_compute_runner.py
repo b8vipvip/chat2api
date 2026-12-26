@@ -1021,10 +1021,14 @@ def write_desktop_retirement_marker(directory,owner,task):
 
 def retire_session_if_needed(owner,session,*,lock_held=False):
     """Stop a local desktop whose task was deleted by another runner process."""
+    if DESKTOP_SESSIONS.get(owner) is not session:
+        return True
     try:
         retired=desktop_task_retired(owner,session["task"])
     except Exception:
         retired=True
+    if DESKTOP_SESSIONS.get(owner) is not session:
+        return True
     if not retired:
         return False
     session["autosave"]=False
@@ -1854,10 +1858,14 @@ def desktop_autosave_worker(owner,session,cancel_event):
             session["autosave_status"]="deferred"
         return
     try:
+        # Scheduled workers may start after their task was deleted and the
+        # owner received a replacement desktop. Never resolve retirement
+        # through the owner key while holding a stale session lock.
+        if DESKTOP_SESSIONS.get(owner) is not session:
+            return
         if retire_session_if_needed(owner,session,lock_held=True):
             return
-        if (cancel_event.is_set() or DESKTOP_SESSIONS.get(owner) is not session
-                or not session.get("autosave")):
+        if cancel_event.is_set() or not session.get("autosave"):
             return
         now=time.monotonic()
         if not desktop_autosave_enabled() or now>=session.get("autosave_until",0):

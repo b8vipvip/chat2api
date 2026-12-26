@@ -212,6 +212,37 @@ class DesktopAutosaveIPC(unittest.TestCase):
             snapshot.assert_not_called()
             close.assert_not_called()
 
+    def test_delayed_autosave_old_tombstone_never_retires_replacement(self):
+        owner="a"*64;old_task="b"*36;new_task="c"*36
+        old_cancel=threading.Event()
+        old_cancel.set()
+        now=time.monotonic()
+        old={"task":old_task,"name":"dot-"+"1"*32,"process":self.child.proc,
+             "created":now,"last":now,"io_lock":threading.Lock(),
+             "autosave":False,"autosave_cancel":old_cancel}
+        replacement={"task":new_task,"name":"dot-"+"2"*32,
+                     "io_lock":threading.Lock(),"autosave":True}
+        # The real owner table changed before the scheduled worker starts.
+        def old_deleted(candidate_owner,task):
+            return candidate_owner==owner and task==old_task
+        closed=[]
+        def close(candidate_owner,**kwargs):
+            closed.append((candidate_owner,runner.DESKTOP_SESSIONS[candidate_owner]["task"]))
+            runner.DESKTOP_SESSIONS.pop(candidate_owner,None)
+        with patch.dict(runner.DESKTOP_SESSIONS,{owner:replacement},clear=True), \
+                patch.object(runner,"desktop_task_retired",side_effect=old_deleted), \
+                patch.object(runner,"close_session",side_effect=close), \
+                patch.object(runner,"desktop_exchange") as exchange:
+            runner.desktop_autosave_worker(owner,old,old_cancel)
+            self.assertEqual(closed,[], "stale old lock closed the replacement")
+            self.assertIs(runner.DESKTOP_SESSIONS[owner],replacement)
+            self.assertTrue(replacement["autosave"])
+            self.assertTrue(runner.retire_session_if_needed(owner,old,lock_held=True))
+            self.assertIs(runner.DESKTOP_SESSIONS[owner],replacement)
+            exchange.assert_not_called()
+            self.assertFalse(old["io_lock"].locked())
+            self.assertIsNone(old["autosave_cancel"])
+
     def test_preserved_rootfs_stream_teardown_does_not_remove_container(self):
         owner="a"*64;other="e"*64
         session={"task":"b"*36,"name":"dot-"+"f"*32,"process":self.child.proc,
