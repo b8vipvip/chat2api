@@ -1,5 +1,16 @@
 # chat2api 版本契约
 
+## v0.22.416
+
+- #1210 修复 Worker 等待模型预检期间的取消串行竞争：仅未尝试发给内容脚本的精确请求可前置取消；已尝试发送仍由 Broker 等待真实终态。真实 request-v6 accepted ACK 仅由对应内容控制器确认，未知/重路由仅诊断。
+- #1210 修复生产计费包装层遗漏恢复 watchdog 保护参数而静默保留 recovering 的问题；保留终态回放保护，按同一 owner/恢复期限原子校验，失败重试日志有界。
+- #1210/#1193 Worker Bridge 注册在持久化中断及完整提交后凭据响应丢失时，复用准确 server-owned 未连接身份并轮换凭据；只在真实授权身份证明后退休，历史已连接或未知/冲突记录不被认领。
+- #1220 后台 Overview/Playground 导航选择显式精简视图，完整 API 保持；同会话刷新失败保留上次结果，退出/身份变化清空旧数据，三层兼容中间件重复序列化优化。
+- #1241 CI 三种浏览器依赖、安装及真实启动有独立有界检查，无不准确缓存；更新器严格比对准备 tag 与实际双容器 immutable image ID，证据不符回滚，明确区分实际来源并保留可信部署回执。
+- #974 默认 runsc 仍保留原隔离；启用 Rootfs 持久化必须显式选择经核对同一可信 runsc、准确参数的独立 runtime，以确切任务容器 ID/身份提交并按不可变恢复镜像 ID 启动；不增加现有 1GiB 快照配额，不默认启用生产。真实 hosted 联合验收为必要门禁。
+- Server runtime、Chrome Bridge、Worker Bundle / manifest 同步升级至 0.22.416；Python package 0.7.4、Linux Worker Agent 0.3.19、Realtime Voice 协议保持。
+- 生产 Mode 1 完整终态、长正文恢复、专用 Worker/Rootfs/更新器实际验收仍按准确版本分别核验。
+
 ## v0.22.415
 
 - #1210 失败、中断、取消或超时归档仅保留准确 owner journal 的兼容前缀为未验证 provisional，恢复/回放与 fallback 字段区分，保留错误终态、最终正文空值与跨账户隔离。
@@ -171,9 +182,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.415`
-- Chrome Bridge：`0.22.415`
-- Chrome Bundle / manifest：`0.22.415`
+- Server runtime / console：`0.22.416`
+- Chrome Bridge：`0.22.416`
+- Chrome Bundle / manifest：`0.22.416`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
@@ -205,14 +216,14 @@ GET /version
   "contract_version": 1,
   "server": {
     "package_version": "0.7.4",
-    "runtime_version": "0.22.415",
-    "expected_runtime_version": "0.22.415",
+    "runtime_version": "0.22.416",
+    "expected_runtime_version": "0.22.416",
     "entrypoint": "app.entry:app",
     "runtime_aligned": true
   },
   "chrome_bridge": {
-    "version": "0.22.415",
-    "bundle_version": "0.22.415",
+    "version": "0.22.416",
+    "bundle_version": "0.22.416",
     "multimodal_revision": 85
   },
   "protocols": {
