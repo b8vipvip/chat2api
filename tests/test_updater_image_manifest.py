@@ -52,15 +52,21 @@ def test_reject_invalid_image(field, value):
 @pytest.mark.parametrize("bad_field", [None, "Architecture", "RepoDigests", "revision", "source"])
 def test_pull_preflight(bad_field):
     import json
+    import subprocess
     from types import SimpleNamespace
     from chat2api_image_manifest import pull_verified_images
 
     calls = []
+    pulled = set()
+
     def pull(args):
         calls.append(args)
+        pulled.add(args[-1])
 
     def run(args, **kwargs):
         calls.append(args)
+        if args[-1] not in pulled:
+            raise subprocess.CalledProcessError(1, args)
         record = {"Os": "linux", "Architecture": "amd64",
                   "RepoDigests": [args[-1]], "Id": "sha256:" + "d" * 64,
                   "Config": {"Labels": {
@@ -77,7 +83,7 @@ def test_pull_preflight(bad_field):
             pull_verified_images(manifest(), COMMIT, TAG, run=run, pull=pull)
     else:
         assert len(pull_verified_images(manifest(), COMMIT, TAG, run=run, pull=pull)) == 2
-        assert len(calls) == 4
+        assert [args[1] for args in calls] == ["image", "pull", "image"] * 2
     assert all(args[1] in ("pull", "image") for args in calls)
 
 
@@ -88,11 +94,15 @@ def test_pull_failure_stops_preflight():
     def pull(args):
         raise subprocess.CalledProcessError(1, args)
 
-    def run(*args, **kwargs):
-        raise AssertionError("image inspection must not run after pull failure")
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        raise subprocess.CalledProcessError(1, args)
 
     with pytest.raises(subprocess.CalledProcessError):
         pull_verified_images(manifest(), COMMIT, TAG, run=run, pull=pull)
+    assert len(calls) == 1  # Local cache probe only; not a post-pull inspect.
 
 
 def test_reject_renderer_digest_mismatch():
@@ -112,14 +122,14 @@ def test_pull_timeout_is_bounded_before_local_build_fallback():
         calls.append(args)
         raise subprocess.TimeoutExpired(args, 240)
 
-    def run(*args, **kwargs):
-        raise AssertionError("image inspection must not run after a pull timeout")
+    def run(args, **kwargs):
+        calls.append(args)
+        raise subprocess.CalledProcessError(1, args)
 
     with pytest.raises(subprocess.TimeoutExpired):
         pull_verified_images(manifest(), COMMIT, TAG, run=run, pull=pull)
 
-    assert len(calls) == 1
-    assert calls[0][1] == "pull"
+    assert [args[1] for args in calls] == ["image", "pull"]
 
 
 def test_real_pull_progress_extends_idle_deadline(capfd):
@@ -212,3 +222,148 @@ time.sleep(5)
     pid = int(capfd.readouterr().err.splitlines()[0].removeprefix("pid="))
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+def verified_inspect_record(reference):
+    return {"Os": "linux", "Architecture": "amd64",
+            "RepoDigests": [reference], "Id": "sha256:" + "d" * 64,
+            "Config": {"Labels": {
+                "org.opencontainers.image.revision": COMMIT,
+                "org.opencontainers.image.source": "https://github.com/b8vipvip/chat2api"}}}
+
+
+def test_verified_local_images_skip_unavailable_registry():
+    import json
+    from types import SimpleNamespace
+    from chat2api_image_manifest import pull_verified_images
+
+    calls = []
+    def run(args, **kwargs):
+        calls.append(args)
+        return SimpleNamespace(stdout=json.dumps([verified_inspect_record(args[-1])]))
+
+    def pull(args):
+        raise AssertionError("verified local digest must not require network")
+
+    result = pull_verified_images(manifest(), COMMIT, TAG, run=run, pull=pull)
+    assert result == {
+        service: {"reference": item["reference"], "id": "sha256:" + "d" * 64}
+        for service, item in manifest()["images"].items()
+    }
+    assert calls == [["docker", "image", "inspect", item["reference"]]
+                     for item in manifest()["images"].values()]
+
+
+def test_cache_hit_api_only_pulls_missing_renderer():
+    import json
+    import subprocess
+    from types import SimpleNamespace
+    from chat2api_image_manifest import pull_verified_images
+
+    api, renderer = [item["reference"] for item in manifest()["images"].values()]
+    available = {api}
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        if args[-1] not in available:
+            raise subprocess.CalledProcessError(1, args)
+        return SimpleNamespace(stdout=json.dumps([verified_inspect_record(args[-1])]))
+
+    def pull(args):
+        calls.append(args)
+        assert args[-1] == renderer
+        available.add(args[-1])
+
+    result = pull_verified_images(manifest(), COMMIT, TAG, run=run, pull=pull)
+    assert set(result) == {"chat2api", "video-renderer"}
+    assert calls == [["docker", "image", "inspect", api],
+                     ["docker", "image", "inspect", renderer],
+                     ["docker", "pull", "--platform", "linux/amd64", renderer],
+                     ["docker", "image", "inspect", renderer]]
+
+
+@pytest.mark.parametrize("bad_field", [
+    "RepoDigests", "RepoDigestsString", "Architecture", "Os", "revision", "source",
+    "Id", "Config", "Labels", "record",
+])
+def test_unverified_cached_image_must_pull_then_reverify(bad_field):
+    import json
+    from types import SimpleNamespace
+    from chat2api_image_manifest import pull_verified_images
+
+    api, renderer = [item["reference"] for item in manifest()["images"].values()]
+    pulled = []
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        reference = args[-1]
+        record = verified_inspect_record(reference)
+        if reference == api and reference not in pulled:
+            if bad_field in ("revision", "source"):
+                record["Config"]["Labels"]["org.opencontainers.image." + bad_field] = "wrong"
+            elif bad_field == "RepoDigests":
+                record["RepoDigests"] = [renderer]
+            elif bad_field == "RepoDigestsString":
+                # Substring membership is not an immutable digest proof.
+                record["RepoDigests"] = reference
+            elif bad_field == "Labels":
+                record["Config"]["Labels"] = ["malformed"]
+            elif bad_field == "record":
+                record = "malformed"
+            else:
+                record[bad_field] = "malformed"
+        return SimpleNamespace(stdout=json.dumps([record]))
+
+    def pull(args):
+        calls.append(args)
+        assert args[-1] == api
+        pulled.append(api)
+
+    result = pull_verified_images(manifest(), COMMIT, TAG, run=run, pull=pull)
+    assert result["chat2api"]["reference"] == api
+    assert pulled == [api]
+    assert calls == [["docker", "image", "inspect", api],
+                     ["docker", "pull", "--platform", "linux/amd64", api],
+                     ["docker", "image", "inspect", api],
+                     ["docker", "image", "inspect", renderer]]
+
+
+def test_missing_renderer_pull_failure_rejects_whole_preflight():
+    import json
+    import subprocess
+    from types import SimpleNamespace
+    from chat2api_image_manifest import pull_verified_images
+
+    api, renderer = [item["reference"] for item in manifest()["images"].values()]
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        if args[-1] != api:
+            raise subprocess.CalledProcessError(1, args)
+        return SimpleNamespace(stdout=json.dumps([verified_inspect_record(api)]))
+
+    def pull(args):
+        calls.append(args)
+        raise subprocess.CalledProcessError(1, args)
+
+    with pytest.raises(subprocess.CalledProcessError):
+        pull_verified_images(manifest(), COMMIT, TAG, run=run, pull=pull)
+    assert calls == [["docker", "image", "inspect", api],
+                     ["docker", "image", "inspect", renderer],
+                     ["docker", "pull", "--platform", "linux/amd64", renderer]]
+
+
+def test_invalid_release_manifest_never_checks_cache_or_pulls():
+    from chat2api_image_manifest import pull_verified_images
+
+    data = manifest()
+    data["images"]["chat2api"]["reference"] = "ghcr.io/b8vipvip/chat2api:latest"
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("invalid release manifest must not invoke Docker")
+
+    with pytest.raises(ValueError):
+        pull_verified_images(data, COMMIT, TAG, run=forbidden, pull=forbidden)

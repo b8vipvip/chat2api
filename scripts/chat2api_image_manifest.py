@@ -118,28 +118,52 @@ def pull_with_progress(args, *, idle_timeout=PULL_IDLE_SECONDS, max_timeout=PULL
             raise subprocess.CalledProcessError(returncode, args)
 
 
+def inspect_verified_image(service, reference, commit, run=subprocess.run):
+    """Require identical immutable-digest/OCI/platform proof for every local image."""
+    result = run(["docker", "image", "inspect", reference],
+                 check=True, timeout=30, capture_output=True, text=True)
+    records = json.loads(result.stdout)
+    if not isinstance(records, list) or len(records) != 1 or not isinstance(records[0], dict):
+        raise ValueError("unexpected Docker inspect result")
+    record = records[0]
+    config = record.get("Config") or {}
+    if not isinstance(config, dict):
+        raise ValueError("invalid Docker inspect Config")
+    labels = config.get("Labels") or {}
+    digests = record.get("RepoDigests") or []
+    if (not isinstance(labels, dict) or not isinstance(digests, list)
+            or record.get("Os") != "linux" or record.get("Architecture") != "amd64"
+            or reference not in digests
+            or labels.get("org.opencontainers.image.revision") != commit
+            or labels.get("org.opencontainers.image.source") != "https://github.com/" + REPOSITORY):
+        raise ValueError(f"local image identity mismatch: {service}")
+    image_id = record.get("Id")
+    if not isinstance(image_id, str) or not DIGEST.fullmatch(image_id):
+        raise ValueError("invalid local image ID")
+    return {"reference": reference, "id": image_id}
+
+
 def pull_verified_images(payload, commit, release, run=subprocess.run, pull=pull_with_progress):
-    """Pull both immutable references without changing Compose or running containers."""
+    """Prepare both immutable references without changing Compose or running containers.
+
+    A local image is reusable only if it passes the exact same verification as
+    a newly pulled image. This permits retrying an interrupted update when the
+    release images have already been downloaded but the registry is unreachable.
+    """
     refs = validate_manifest(payload, commit, release)
     verified = {}
     for service, reference in refs.items():
+        try:
+            verified[service] = inspect_verified_image(service, reference, commit, run=run)
+            print(f"verified cached immutable release image: {service}", file=sys.stderr)
+            continue
+        except (ValueError, subprocess.SubprocessError) as exc:
+            # An absent or unverifiable local image is not evidence of the
+            # release. Pull only the exact immutable reference and recheck.
+            print(f"cached release image unavailable or unverified: {service} "
+                  f"({type(exc).__name__}); pulling immutable reference", file=sys.stderr)
         pull(["docker", "pull", "--platform", "linux/amd64", reference])
-        result = run(["docker", "image", "inspect", reference],
-                     check=True, timeout=30, capture_output=True, text=True)
-        records = json.loads(result.stdout)
-        if not isinstance(records, list) or len(records) != 1:
-            raise ValueError("unexpected Docker inspect result")
-        record = records[0]
-        labels = (record.get("Config") or {}).get("Labels") or {}
-        if (record.get("Os") != "linux" or record.get("Architecture") != "amd64"
-                or reference not in (record.get("RepoDigests") or [])
-                or labels.get("org.opencontainers.image.revision") != commit
-                or labels.get("org.opencontainers.image.source") != "https://github.com/" + REPOSITORY):
-            raise ValueError(f"pulled image identity mismatch: {service}")
-        image_id = record.get("Id")
-        if not isinstance(image_id, str) or not DIGEST.fullmatch(image_id):
-            raise ValueError("invalid local image ID")
-        verified[service] = {"reference": reference, "id": image_id}
+        verified[service] = inspect_verified_image(service, reference, commit, run=run)
     return verified
 
 
