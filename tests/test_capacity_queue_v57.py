@@ -327,3 +327,91 @@ def test_v58_filters_closed_or_routed_ids_against_live_window_manager_inventory(
             await broker.release(state.request_id)
 
     asyncio.run(scenario())
+
+
+def test_mode1_cancel_interrupts_warmup_queue_without_touching_worker_gate() -> None:
+    from app.web_chat_cancellation_v1 import (
+        WebChatAdmissionCancelled, WebChatCancellationSignal,
+        await_worker_admission_or_cancel,
+    )
+    async def scenario() -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _, registry, broker = build_v58(tmp)
+            metadata = registry.clients["ext_test"].metadata
+            metadata["worker_maintenance"] = {
+                "active": True, "phase": "warmup", "reason": "worker-upgrade",
+            }
+            entered = asyncio.Event()
+            signal = WebChatCancellationSignal()
+            async def reserve():
+                entered.set()
+                return await broker.create("queued_cancel", "ext_test")
+            pending = asyncio.create_task(await_worker_admission_or_cancel(
+                reserve, signal,
+                discard_result=lambda state: broker.release("queued_cancel", expected_state=state),
+            ))
+            await asyncio.wait_for(entered.wait(), timeout=0.5)
+            assert broker.capacity_snapshot("ext_test")["queued_requests"] == 1
+            signal.requested.set()
+            try:
+                await asyncio.wait_for(pending, timeout=0.5)
+            except WebChatAdmissionCancelled:
+                pass
+            else:
+                raise AssertionError("cancelled queue obtained a reservation")
+            assert broker.capacity_snapshot("ext_test")["queued_requests"] == 0
+            assert broker.capacity_snapshot("ext_test")["active_requests"] == 0
+            assert "queued_cancel" not in broker.requests
+            assert metadata["worker_maintenance"]["active"] is True
+            assert registry.sent == []
+
+    asyncio.run(scenario())
+
+
+def test_mode1_cancel_wins_simultaneous_acquisition_without_retiring_window() -> None:
+    from app.web_chat_cancellation_v1 import (
+        WebChatAdmissionCancelled, WebChatCancellationSignal,
+        await_worker_admission_or_cancel,
+    )
+    async def scenario() -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _, registry, broker = build_v58(tmp)
+            registry.clients["ext_test"].metadata.update({
+                "worker_pool_admission_revision": 224,
+                "worker_pool_ready_window_ids": [301],
+                "worker_pool_login_ready": True,
+            })
+            registry.worker_pool_capacity_received_at = {"ext_test": time.monotonic()}
+            signal = WebChatCancellationSignal()
+            acquired = []
+            async def reserve():
+                state = await broker.create("simultaneous_cancel", "ext_test")
+                assert state.diagnostics["worker_verified_spare_window_claim"] == 301
+                acquired.append(state)
+                signal.requested.set()
+                return state
+            try:
+                await asyncio.wait_for(await_worker_admission_or_cancel(
+                    reserve, signal,
+                    discard_result=lambda state: broker.release("simultaneous_cancel", expected_state=state),
+                ), timeout=0.5)
+            except WebChatAdmissionCancelled:
+                pass
+            else:
+                raise AssertionError("cancellation did not win")
+            assert len(acquired) == 1
+            assert broker.capacity_snapshot("ext_test")["active_requests"] == 0
+            assert broker.capacity_snapshot("ext_test")["queued_requests"] == 0
+            assert "simultaneous_cancel" not in broker.requests
+            assert registry.sent == []
+            # Same physical window has never been dispatched and stays eligible.
+            next_state = await asyncio.wait_for(
+                broker.create("simultaneous_cancel", "ext_test"), timeout=0.5,
+            )
+            assert next_state.diagnostics["worker_verified_spare_window_claim"] == 301
+            # Replaying stale cleanup cannot release a replacement state.
+            await broker.release("simultaneous_cancel", expected_state=acquired[0])
+            assert broker.requests["simultaneous_cancel"] is next_state
+            await broker.release("simultaneous_cancel")
+
+    asyncio.run(scenario())

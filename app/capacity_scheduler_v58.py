@@ -528,11 +528,16 @@ def install_capacity_scheduler_v58(app: FastAPI) -> FastAPI:
                 pass
         return state
 
-    async def release(request_id: str) -> None:
-        await base_release(request_id)
+    async def release(request_id: str, *, expected_state: RequestState | None = None) -> None:
+        # Exact-state release is used only when admission was cancelled before
+        # any dispatch. Do not retire its still-unclaimed physical window.
+        if expected_state is None:
+            await base_release(request_id)
+        elif not await base_release(request_id, expected_state=expected_state):
+            return
         for client_id, held in pool_window_claims.items():
             retired_id = held.pop(str(request_id), None)
-            if retired_id is not None:
+            if retired_id is not None and expected_state is None:
                 retired_window_claims[client_id].add(retired_id)
         async with condition:
             condition.notify_all()

@@ -4,13 +4,18 @@ from __future__ import annotations
 import json
 import os
 import re
+import selectors
 import subprocess
+import time
 from pathlib import Path
 
-try:
+# Keep package imports within the package even when a collector or another
+# script has put this directory on sys.path ahead of the repository root.
+# Direct command-line/script imports still use the sibling top-level module.
+if __package__:
+    from . import dot_rootfs_checkpoint as checkpoint
+else:
     import dot_rootfs_checkpoint as checkpoint
-except ModuleNotFoundError:
-    from scripts import dot_rootfs_checkpoint as checkpoint
 
 
 OWNER_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -23,10 +28,60 @@ TASK_LABEL = "chat2api.dot.task"
 BASE_LABEL = "chat2api.dot.base_image"
 ROOTFS_LABEL = "chat2api.dot.rootfs"
 ROOTFS_READY_LABEL = "chat2api.dot.rootfs-ready"
+_ARCHIVE_TIMEOUT_SECONDS = 180
 
 
 class RootfsLifecycleError(RuntimeError):
     """Docker failed to commit, export, import, or verify a task rootfs."""
+
+
+class _ArchivePipe:
+    """Deadline-bound Linux pipe I/O, without buffered blocking reads/writes."""
+
+    def __init__(self, stream, deadline: float, operation: str):
+        self.fd = stream.fileno()
+        self.deadline = deadline
+        self.operation = operation
+        os.set_blocking(self.fd, False)
+
+    def _ready(self, events: int) -> None:
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise RootfsLifecycleError("Docker " + self.operation + " archive timed out")
+        with selectors.DefaultSelector() as selector:
+            selector.register(self.fd, events)
+            if not selector.select(remaining):
+                raise RootfsLifecycleError("Docker " + self.operation + " archive timed out")
+
+    def read(self, size: int) -> bytes:
+        # Fill chunks where possible: short pipe reads must not amplify the
+        # encrypted framing overhead or defeat the snapshot's byte budget.
+        data = bytearray()
+        while len(data) < size:
+            self._ready(selectors.EVENT_READ)
+            try:
+                block = os.read(self.fd, size - len(data))
+            except BlockingIOError:
+                continue
+            if not block:
+                break
+            data.extend(block)
+        return bytes(data)
+
+    def write(self, data) -> int:
+        while True:
+            self._ready(selectors.EVENT_WRITE)
+            try:
+                return os.write(self.fd, data)
+            except BlockingIOError:
+                continue
+
+
+def _wait_archive(process, deadline: float, operation: str) -> int:
+    try:
+        return process.wait(timeout=max(0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired as exc:
+        raise RootfsLifecycleError("Docker " + operation + " archive timed out") from exc
 
 
 def _identity(owner: str, task: str, base_image: str) -> None:
@@ -206,6 +261,7 @@ def save_container_rootfs(
 
     process = None
     try:
+        deadline = time.monotonic() + _ARCHIVE_TIMEOUT_SECONDS
         process = subprocess.Popen(
             ["docker", "save", tag],
             stdout=subprocess.PIPE,
@@ -216,17 +272,13 @@ def save_container_rootfs(
             raise RootfsLifecycleError("Docker save did not expose an archive stream")
 
         def producer_complete():
-            try:
-                code = process.wait(timeout=180)
-            except subprocess.TimeoutExpired as exc:
-                process.kill()
-                process.wait(timeout=5)
-                raise RootfsLifecycleError("Docker save archive timed out") from exc
+            code = _wait_archive(process, deadline, "save")
             if code != 0:
                 raise RootfsLifecycleError("Docker save archive failed")
 
         header = checkpoint.write_snapshot(
-            Path(directory), process.stdout, key, owner, task, base_image,
+            Path(directory), _ArchivePipe(process.stdout, deadline, "save"),
+            key, owner, task, base_image,
             before_publish=producer_complete,
         )
         if header.get("image_tag") != tag:
@@ -258,26 +310,24 @@ def restore_image(
     tag = checkpoint.image_tag(owner, task)
     process = None
     try:
+        deadline = time.monotonic() + _ARCHIVE_TIMEOUT_SECONDS
         process = subprocess.Popen(
             ["docker", "load"],
             stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
+            # Output is not acceptance evidence; a pipe can fill while
+            # docker is still consuming the archive, deadlocking both sides.
+            stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             close_fds=True,
         )
-        if process.stdin is None or process.stdout is None:
-            raise RootfsLifecycleError("Docker load did not expose archive pipes")
+        if process.stdin is None:
+            raise RootfsLifecycleError("Docker load did not expose an archive input pipe")
         header = checkpoint.restore_snapshot(
-            Path(directory), process.stdin, key, owner, task, base_image,
+            Path(directory), _ArchivePipe(process.stdin, deadline, "load"),
+            key, owner, task, base_image,
         )
         process.stdin.close()
-        process.stdout.read(65536)
-        try:
-            code = process.wait(timeout=180)
-        except subprocess.TimeoutExpired as exc:
-            process.kill()
-            process.wait(timeout=5)
-            raise RootfsLifecycleError("Docker load timed out") from exc
+        code = _wait_archive(process, deadline, "load")
         if code != 0:
             raise RootfsLifecycleError("Docker load rejected the authenticated archive")
         if header.get("image_tag") != tag:

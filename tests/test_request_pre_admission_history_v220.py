@@ -60,7 +60,7 @@ def test_api_queues_before_capacity_and_only_then_marks_running():
     assert handler.index("await record_request_queued(") < handler.index(
         "await_worker_admission_or_cancel("
     ) < handler.index("lambda: resolve_client_with_reconnect_grace(") < handler.index(
-        "state = await chat_request_service.reserve(request_id, client_id)"
+        "lambda: chat_request_service.reserve(request_id, client_id)"
     ) < handler.index("await record_request_running(")
     assert handler.index("async with app.state.web_chat_cancel_lock") < handler.index(
         "await record_request_running("

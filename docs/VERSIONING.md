@@ -1,5 +1,15 @@
 # chat2api 版本契约
 
+## v0.22.414
+
+- #1210 Web Chat 排队期间的 owner 取消可中断真实 Worker 容量等待；同时获得容量时仅释放本次未分发的精确租约，不回收未使用的物理窗口。保持预热、物理容量证据和授权门槛。
+- #1210/#1220 Worker 池完成预检和在线完整性检查时，重新触发独立 Chrome 窗口观察器的真实库存核验；等待旧报告完结后重新采样，避免就绪池与管理器状态长期错位。保留服务端交叉验证、账号登录和窗口归属检查。
+- #1193 设备控制器使用进程级命令所有权锁；断开的旧 WebSocket 命令不得跨代执行或回显，诊断取消仅限同一在途 job/Worker。Linux Worker Agent 升至 0.3.18。
+- #1241 不可变 GHCR 拉取保留240秒无进展限制，仅实际层进展更新空闲计时，单镜像900秒绝对上限；仍校验 digest、OCI revision、架构，保留本地缓存备用。
+- #974 修复 package/direct 模块身份错位；Rootfs Docker archive save/load 使用共享截止时间及有界管道，防止管道阻塞和双向死锁；失效恢复不发布不完整证据。
+- Server runtime、Chrome Bridge、Worker Bundle / manifest 统一为 0.22.414；Python package 0.7.4 与 Realtime Voice 协议不变。
+- 真实生产 Mode1、Worker 设备安全、GHCR 拉取及专用 gVisor 仍应独立验收。
+
 ## v0.22.413
 
 - #1210 Web Chat 恢复 HTTP/SSE 和中断归档遵循 256,000 字符正文预算；服务重启及宽限期保留、延长同一兼容的 provisional 前缀，重新核对续期截止时间，明确 stalled/unverified，不冒充 completed。
@@ -148,9 +158,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.413`
-- Chrome Bridge：`0.22.413`
-- Chrome Bundle / manifest：`0.22.413`
+- Server runtime / console：`0.22.414`
+- Chrome Bridge：`0.22.414`
+- Chrome Bundle / manifest：`0.22.414`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
@@ -182,14 +192,14 @@ GET /version
   "contract_version": 1,
   "server": {
     "package_version": "0.7.4",
-    "runtime_version": "0.22.413",
-    "expected_runtime_version": "0.22.413",
+    "runtime_version": "0.22.414",
+    "expected_runtime_version": "0.22.414",
     "entrypoint": "app.entry:app",
     "runtime_aligned": true
   },
   "chrome_bridge": {
-    "version": "0.22.413",
-    "bundle_version": "0.22.413",
+    "version": "0.22.414",
+    "bundle_version": "0.22.414",
     "multimodal_revision": 85
   },
   "protocols": {

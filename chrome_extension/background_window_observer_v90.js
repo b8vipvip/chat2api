@@ -387,6 +387,15 @@
     return state.reportInFlight;
   }
 
+  async function reportFresh() {
+    // A report already in flight may have sampled before the pool's runtime
+    // promotion. Wait for it to finish; do not coalesce this request into
+    // that older inventory. The forced report also renews freshness when
+    // the ready identities did not change (e.g. after reconnect).
+    if (state.reportInFlight) await state.reportInFlight.catch(() => {});
+    return report(true);
+  }
+
   function scheduleReport(delay = REPORT_DELAY_MS, force = false) {
     clearTimeout(state.reportTimer);
     state.reportTimer = setTimeout(() => {
@@ -418,6 +427,7 @@
   state.reconcile = liveRoutes;
   state.snapshot = snapshot;
   state.report = report;
+  state.reportFresh = reportFresh;
   state.capture = capture;
 
   const baseHandleServerMessage = globalThis.handleServerMessage;
