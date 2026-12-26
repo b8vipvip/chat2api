@@ -317,6 +317,10 @@ def install_server_update_patch(app: FastAPI) -> FastAPI:
         data_dir = _data_dir(app)
         marker = _read_json(data_dir / UPDATER_MARKER_NAME)
         deployment = _read_json(data_dir / DEPLOYMENT_NAME)
+        # Image IDs and immutable registry references are host-only receipt
+        # evidence. Preserve the existing public deployment metadata without
+        # exposing the newly added private receipt through the refresh API.
+        public_deployment = {key: value for key, value in deployment.items() if key != "image_preparation"}
         remote = await _remote_main(app, refresh=bool(refresh))
         # Share the same container-authoritative revision resolver used
         # when creating and filtering per-request provenance.
@@ -333,7 +337,7 @@ def install_server_update_patch(app: FastAPI) -> FastAPI:
             "runtime_code_sha": runtime_code_sha,
             "runtime_drift": bool(runtime_code_sha and deployed_commit and runtime_code_sha != deployed_commit),
             "deployed_short_commit": deployed_commit[:12],
-            "deployment": deployment,
+            "deployment": public_deployment,
             "pinned_releases": _pinned_releases(data_dir),
             "remote": remote,
             "update_available": bool(deployed_commit and remote_sha and deployed_commit != remote_sha),
