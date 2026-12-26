@@ -1741,12 +1741,18 @@
   // semantic blocks, including every table cell, literal fenced code, quote,
   // heading and trailing paragraph; do not strip Markdown punctuation or
   // infer completion from a marker/character count.
-  function nativeCompactStructuredMarkdown(scope, candidate) {
+  function nativeCompactStructuredMarkdown(scope, candidate, onRejected = null) {
+    // Content-free diagnostics only; no rejection branch or proof object
+    // changes its return value or acquires any terminal authority.
+    const rejectCoverage=(reason, value="")=>{
+      if (typeof onRejected==="function") onRejected(reason);
+      return value;
+    };
     const widgetSelector = "[data-client-defined-widget='code_block']";
     const blockSelector = "h1,h2,h3,h4,h5,h6,p,table,pre,blockquote,"+widgetSelector;
     const unsupported = "img,picture,canvas,video,iframe,math,.katex,.cm-editor,.monaco-editor,a[href],ul,ol,dl,hr,em,i,s,del,strike,input,textarea,select,[contenteditable='true'],[role='table']";
     if (!scope?.isConnected || !candidate?.isConnected
-        || !(scope.contains(candidate) || candidate.contains(scope))) return "";
+        || !(scope.contains(candidate) || candidate.contains(scope))) return rejectCoverage("structured-coverage-scope");
     // Exact native CodeMirror code widget. It is not an arbitrary editable
     // exemption: the same visible code must be proven by every individual
     // direct line and the independently authored exact copy marker.
@@ -1776,9 +1782,9 @@
     ]);
     for (const widget of scope.querySelectorAll(widgetSelector)) {
       if (widgets.size>=4 || tag(widget)!=="DIV" || widget.getAttributeNames().length!==1 || !widgetVisible(widget)
-          || !candidate.contains(widget)) return "";
+          || !candidate.contains(widget)) return rejectCoverage("structured-coverage-widget-geometry");
       const response=exactOne(scope,"[data-dil-response]");
-      if (!response || widget.parentElement!==response || !widgetVisible(response)) return "";
+      if (!response || widget.parentElement!==response || !widgetVisible(response)) return rejectCoverage("structured-coverage-widget-owner");
       const outer=exactOne(widget,"[data-chatgpt-copy-code]");
       const inner=exactOne(widget,"[data-code-block='true']");
       const editor=exactOne(widget,".cm-editor");
@@ -1794,7 +1800,7 @@
           || content.getAttribute("aria-label")!=="Edit code"
           || content.getAttribute("role")!=="textbox"
           || content.getAttribute("aria-multiline")!=="true"
-          || inner.getAttribute("data-markdown-copy")!=="code-block") return "";
+          || inner.getAttribute("data-markdown-copy")!=="code-block") return rejectCoverage("structured-coverage-widget-editor-identity");
       const [announced,scrollport]=[...editor.children];
       if (editor.children.length!==2 || tag(announced)!=="DIV"
           || announced.getAttribute("class")!=="cm-announced"
@@ -1806,17 +1812,17 @@
           || scrollport.children.length!==1 || scrollport.children[0]!==content
           || [...scrollport.childNodes].some(node=>node.nodeType===Node.TEXT_NODE && normalize(node.nodeValue))
           || [...editor.childNodes].some(node=>node.nodeType===Node.TEXT_NODE && normalize(node.nodeValue)))
-        return "";
+        return rejectCoverage("structured-coverage-widget-editor-shape");
       const language=outer.getAttribute("data-language");
       if (!language || !/^[A-Za-z0-9_+.#-]{1,32}$/.test(language)
           || inner.getAttribute("data-language")!==language
-          || content.getAttribute("data-language")!==language) return "";
+          || content.getAttribute("data-language")!==language) return rejectCoverage("structured-coverage-widget-language");
       const lines=[...content.children];
       const allLines=[...content.querySelectorAll(".cm-line")];
       if (!lines.length || lines.length>64 || lines.length!==allLines.length
           || lines.some((line,i)=>line!==allLines[i] || tag(line)!=="DIV" || !widgetVisible(line))
           || [...content.childNodes].some(node=>node.nodeType===Node.TEXT_NODE && normalize(node.nodeValue)))
-        return "";
+        return rejectCoverage("structured-coverage-widget-line-shape");
       let lineNodes=0;
       const values=[];
       for (const line of lines) {
@@ -1833,17 +1839,17 @@
               || !widgetVisible(node) || node.getAttributeNames().some(name=>name!=="class")) return false;
           return [...node.childNodes].every(scan);
         };
-        if (!scan(line)) return "";
+        if (!scan(line)) return rejectCoverage("structured-coverage-widget-line-content");
         values.push(units.join(""));
       }
       const body=values.join("\n");
-      if (!body.trim() || body.length>220 || outer.getAttribute("data-chatgpt-copy-code")!==body) return "";
+      if (!body.trim() || body.length>220 || outer.getAttribute("data-chatgpt-copy-code")!==body) return rejectCoverage("structured-coverage-widget-copy-text");
       const ticks="\x60".repeat(Math.max(3,...[...body.matchAll(/\x60+/g)].map(hit=>hit[0].length+1)));
       const markdown=ticks+language+"\n"+body+"\n"+ticks;
       const controls=new Map();
       for (const button of widget.querySelectorAll("button")) {
         if (tag(button)!=="BUTTON" || !outer.contains(button) || editor.contains(button)
-            || button.parentElement?.closest("button,[role='button']")) return "";
+            || button.parentElement?.closest("button,[role='button']")) return rejectCoverage("structured-coverage-widget-control-owner");
         const aria=button.getAttribute("aria-label"), title=button.getAttribute("title");
         const label=aria||title;
         if (!namedControls.has(label) || (aria!==null && aria!==label) || (title!==null && title!==label)
@@ -1855,12 +1861,12 @@
             || (button.getAttribute("role")!==null && button.getAttribute("role")!=="button")
             || (button.getAttribute("aria-pressed")!==null
                 && (label!=="Enable word wrap" || !/^(true|false)$/.test(button.getAttribute("aria-pressed")))))
-          return "";
+          return rejectCoverage("structured-coverage-widget-control-label");
         if (label==="Scroll to bottom") {
-          if (button.getAttribute("aria-hidden")!=="true" || button.getAttribute("tabindex")!=="-1") return "";
-        } else if (!widgetVisible(button)) return "";
+          if (button.getAttribute("aria-hidden")!=="true" || button.getAttribute("tabindex")!=="-1") return rejectCoverage("structured-coverage-widget-control-visibility");
+        } else if (!widgetVisible(button)) return rejectCoverage("structured-coverage-widget-control-visibility");
         const buttonText=normalize(button.textContent);
-        if (buttonText && buttonText!==label) return "";
+        if (buttonText && buttonText!==label) return rejectCoverage("structured-coverage-widget-control-label");
         const nested=[...button.querySelectorAll("*")];
         const svgs=nested.filter(node=>tag(node)==="SVG");
         const uses=nested.filter(node=>tag(node)==="USE");
@@ -1872,22 +1878,22 @@
             || svgs[0].getAttribute("focusable")!=="false"
             || normalize(svgs[0].textContent) || normalize(uses[0].textContent)
             || nested.some(node=>!["SPAN","SVG","USE"].includes(tag(node)))
-            || button.getAttributeNames().some(name=>/^on/i.test(name))) return "";
+            || button.getAttributeNames().some(name=>/^on/i.test(name))) return rejectCoverage("structured-coverage-widget-icon-shape");
         const allowedSvgAttrs=new Set(["aria-hidden","class","focusable","height","viewBox","width","xmlns"]);
         const allowedUseAttrs=new Set(["class","fill","href"]);
         if (svgs[0].getAttributeNames().some(name=>!allowedSvgAttrs.has(name))
             || uses[0].getAttributeNames().some(name=>!allowedUseAttrs.has(name))
             || nested.some(node=>tag(node)==="SPAN" && node.getAttributeNames()
-              .some(name=>!["class","aria-hidden"].includes(name)))) return "";
+              .some(name=>!["class","aria-hidden"].includes(name)))) return rejectCoverage("structured-coverage-widget-icon-attributes");
         const href=uses[0].getAttribute("href");
         // Exact same-origin static sprite spelling and exact label/icon
         // pairing from the observed native widget. Never fetch or render
         // the asset; it accounts only for known presentation chrome.
         const sprite=typeof href==="string" && href.match(/^\/cdn\/assets\/startup-v2\/optimized\/assets\/icons-[a-f0-9]{16,64}\.svg#codex-icon-([a-z0-9-]+)$/);
-        if (!sprite || sprite[1]!==namedControls.get(label)) return "";
+        if (!sprite || sprite[1]!==namedControls.get(label)) return rejectCoverage("structured-coverage-widget-icon-reference");
         controls.set(label,button);
       }
-      if (controls.size!==namedControls.size) return "";
+      if (controls.size!==namedControls.size) return rejectCoverage("structured-coverage-widget-control-label");
       const toolbar=exactOne(widget,"[data-code-block-controls]");
       if (tag(toolbar)!=="DIV" || !widgetVisible(toolbar)
           || !outer.contains(toolbar) || editor.contains(toolbar)
@@ -1895,35 +1901,35 @@
           || toolbar.getAttributeNames().some(name=>!["class","data-code-block-controls","role"].includes(name))
           || toolbar.children.length!==3
           || !["Enable word wrap","Copy code","Run code"].every(label=>controls.get(label)?.parentElement===toolbar)
-          || toolbar.contains(controls.get("Scroll to bottom"))) return "";
+          || toolbar.contains(controls.get("Scroll to bottom"))) return rejectCoverage("structured-coverage-widget-toolbar");
       const controlNodes=new Set(controls.values());
       const badges=new Set();
       const specializedNodes=new Set([outer,inner,editor,scrollport,toolbar]);
       const genericWrapperAttrs=new Set(["class","style","data-editor-search-surface","dir","aria-hidden"]);
       const all=[...widget.querySelectorAll("*")];
-      if (all.length>700) return "";
+      if (all.length>700) return rejectCoverage("structured-coverage-bounds");
       for (const node of all) {
         if (content.contains(node) || node===announced) continue;
         const control=node.closest("button");
         if (control) {
-          if (!controlNodes.has(control)) return "";
+          if (!controlNodes.has(control)) return rejectCoverage("structured-coverage-widget-control-owner");
           continue;
         }
         if (!["DIV","SPAN"].includes(tag(node)) || !widgetVisible(node)
             || node.matches("[contenteditable],[data-message-author-role],[data-conversation-role],[data-chatgpt-selection-message-id],[data-dil-message-id],[data-client-defined-widget]")
             || (node!==editor && node.matches(".cm-editor,.monaco-editor"))
-            || (node!==toolbar && node.getAttribute("role")!==null)) return "";
+            || (node!==toolbar && node.getAttribute("role")!==null)) return rejectCoverage("structured-coverage-widget-wrapper-structure");
         if (!specializedNodes.has(node) && (node.getAttributeNames().some(name=>!genericWrapperAttrs.has(name))
             || (node.getAttribute("data-editor-search-surface")!==null && tag(node)!=="DIV")
             || (node.getAttribute("dir")!==null && node.getAttribute("dir")!=="ltr")
-            || (node.getAttribute("aria-hidden")!==null && node.getAttribute("aria-hidden")!=="false"))) return "";
+            || (node.getAttribute("aria-hidden")!==null && node.getAttribute("aria-hidden")!=="false"))) return rejectCoverage("structured-coverage-widget-wrapper-attributes");
         // A plain language badge is safe only on a separate local header
         // branch with this widget's known controls and no editor/response.
         if (tag(node)==="SPAN" && normalize(node.textContent)) {
           if (normalize(node.textContent).toLowerCase()!==language.toLowerCase()
               || node.children.length || node.parentElement?.contains(editor)
               || ![...controlNodes].some(button=>node.parentElement?.contains(button))
-              || badges.size) return "";
+              || badges.size) return rejectCoverage("structured-coverage-widget-language-badge");
           badges.add(node);
         }
       }
@@ -1934,27 +1940,27 @@
       let scanned=0;
       while (pending.length) {
         const node=pending.pop();
-        if (++scanned>1500) return "";
+        if (++scanned>1500) return rejectCoverage("structured-coverage-bounds");
         if (node.nodeType===Node.TEXT_NODE) {
           if (normalize(node.nodeValue) && !content.contains(node)
               && !controlNodes.has(node.parentElement?.closest("button"))
-              && !badges.has(node.parentElement)) return "";
+              && !badges.has(node.parentElement)) return rejectCoverage("structured-coverage-widget-uncovered-text");
         } else if (node.childNodes) pending.push(...node.childNodes);
       }
       if (widget.querySelector("a,form,input,textarea,select,img,picture,iframe,canvas,video,audio,object,embed,script,style,math,.katex,.monaco-editor,[role='dialog'],[role='menu']"))
-        return "";
-      if ([...widget.querySelectorAll("[contenteditable]")].some(node=>node!==content)) return "";
+        return rejectCoverage("structured-coverage-widget-unsupported");
+      if ([...widget.querySelectorAll("[contenteditable]")].some(node=>node!==content)) return rejectCoverage("structured-coverage-widget-unsupported");
       widgets.set(widget,{language,body,markdown});
       editorExceptions.add(editor);
       editorExceptions.add(content);
     }
     if ([...scope.querySelectorAll(unsupported)].some(node=>!editorExceptions.has(node))
-        || [...scope.querySelectorAll("strong,b")].some(node => !node.closest("h1,h2,h3,h4,h5,h6"))) return "";
+        || [...scope.querySelectorAll("strong,b")].some(node => !node.closest("h1,h2,h3,h4,h5,h6"))) return rejectCoverage("structured-coverage-semantic-unsupported");
     const structural = [...scope.querySelectorAll(blockSelector)].filter(visible)
       .filter(node => !node.parentElement?.closest("pre,table,blockquote,"+widgetSelector));
     if (structural.length < 2 || structural.length > 24
         || !structural.every(node => candidate.contains(node))
-        || !structural.some(node => widgets.has(node) || /^(H[1-6]|TABLE|PRE|BLOCKQUOTE)$/.test(node.tagName))) return "";
+        || !structural.some(node => widgets.has(node) || /^(H[1-6]|TABLE|PRE|BLOCKQUOTE)$/.test(node.tagName))) return rejectCoverage("structured-coverage-block-scope");
     // Text outside a structural block can be an omitted answer component.
     // The only permitted visible exception is local code chrome inside a
     // wrapper that contains exactly one PRE and no other response blocks.
@@ -1995,15 +2001,15 @@
     let scanned = 0;
     while (pending.length) {
       const node = pending.pop();
-      if (++scanned > 1200) return "";
+      if (++scanned > 1200) return rejectCoverage("structured-coverage-bounds");
       if (widgets.has(node)) continue;
       if (node.nodeType === Node.TEXT_NODE) {
         const parent = node.parentElement;
         if (normalize(node.nodeValue) && parent && visible(parent)
             && !structural.some(block => block.contains(node))
-            && !localCodeChrome(parent)) return "";
+            && !localCodeChrome(parent)) return rejectCoverage("structured-coverage-uncovered-text");
       } else if (node !== scope && node.nodeType === Node.ELEMENT_NODE
-          && node.matches("button") && !localCodeChrome(node)) return "";
+          && node.matches("button") && !localCodeChrome(node)) return rejectCoverage("structured-coverage-unowned-control");
       else if (node.childNodes) pending.push(...node.childNodes);
     }
     const clean = node => String(node?.textContent || "").replace(/[\u200B-\u200D\uFEFF]/g, "")
@@ -2029,19 +2035,19 @@
         anchors.push(normalize(code.body));
       } else if (tag === "PRE") {
         const code = block.querySelector("code");
-        if (!code || block.querySelectorAll("code").length !== 1) return "";
+        if (!code || block.querySelectorAll("code").length !== 1) return rejectCoverage("structured-coverage-legacy-code");
         const body = String(code.textContent || "").replace(/\r\n?/g, "\n");
-        if (!body.trim() || body.length > 220) return "";
+        if (!body.trim() || body.length > 220) return rejectCoverage("structured-coverage-legacy-code");
         const language = codeLanguage(block);
         codeDocuments.push({language:language.toLowerCase(),body});
         const ticks = "`".repeat(Math.max(3, ...[...body.matchAll(/`+/g)].map(hit => hit[0].length + 1)));
         chunks.push(ticks + language + "\n" + body + "\n" + ticks);
         anchors.push(normalize(body));
       } else if (tag === "TABLE") {
-        if (block.querySelector("table,caption,[colspan],[rowspan]")) return "";
+        if (block.querySelector("table,caption,[colspan],[rowspan]")) return rejectCoverage("structured-coverage-table-shape");
         const rows = [...block.querySelectorAll("tr")].map(row => [...row.querySelectorAll(":scope > th, :scope > td")]);
         if (!rows.length || !rows[0].length || rows.length > 12 || rows[0].length > 8
-            || rows.some(row => row.length !== rows[0].length)) return "";
+            || rows.some(row => row.length !== rows[0].length)) return rejectCoverage("structured-coverage-table-shape");
         const columns = rows[0].map(() => new Set());
         const values = rows.map(row => row.map((cell, index) => {
           const align = String(cell.style?.textAlign || cell.getAttribute("align") || "").trim().toLowerCase();
@@ -2055,26 +2061,27 @@
         const rowText = row => "| " + row.join(" | ") + " |";
         chunks.push([rowText(values[0]), rowText(markers), ...values.slice(1).map(rowText)].join("\n"));
       } else {
-        if (block.querySelector("br,pre,table,blockquote")) return "";
+        if (block.querySelector("br,pre,table,blockquote")) return rejectCoverage("structured-coverage-prose-shape");
         const value = clean(block);
-        if (!value || /[\r\n]/.test(value)) return "";
+        if (!value || /[\r\n]/.test(value)) return rejectCoverage("structured-coverage-prose-shape");
         anchors.push(normalize(value));
         if (tag === "BLOCKQUOTE") {
           const children = [...block.children];
-          if (children.length !== 1 || children[0].tagName !== "P") return "";
+          if (children.length !== 1 || children[0].tagName !== "P") return rejectCoverage("structured-coverage-prose-shape");
           chunks.push("> " + value);
         } else if (/^H[1-6]$/.test(tag)) {
           const inline = headingInline(block);
-          if (!inline?.trim()) return "";
+          if (!inline?.trim()) return rejectCoverage("structured-coverage-prose-shape");
           chunks.push("#".repeat(Number(tag[1])) + " " + inline.trim());
         }
         else if (tag === "P") chunks.push(value);
-        else return "";
+        else return rejectCoverage("structured-coverage-prose-shape");
       }
     }
     const markdown = chunks.join("\n\n");
     return markdown.length <= 1024 && anchors.length >= 3 && anchors.every(Boolean)
-      ? {markdown, anchors, codeDocuments, hasTable:structural.some(block=>block.tagName==="TABLE")} : null;
+      ? {markdown, anchors, codeDocuments, hasTable:structural.some(block=>block.tagName==="TABLE")}
+      : rejectCoverage("structured-coverage-bounds",null);
   }
 
   function structuredNativeSourceCovers(expected, source) {
@@ -2180,10 +2187,11 @@
         "structured-heading-scope-unverified",11);
       return null;
     }
-    const expected = nativeCompactStructuredMarkdown(scope,current.latest);
+    let coverageGate="";
+    const expected = nativeCompactStructuredMarkdown(scope,current.latest,reason=>{coverageGate=reason;});
     if (!expected) {
       rememberNativeStructuredAbortGate(active,String(active.networkTerminalStreamId||""),
-        "structured-coverage-unverified",12);
+        coverageGate || "structured-coverage-unverified",12);
       return null;
     }
     // compareDocumentPosition(FOLLOWING) alone also matches DESCENDANTS.

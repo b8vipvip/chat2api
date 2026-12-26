@@ -235,7 +235,7 @@ def test_fresh_running_upgrade_is_not_duplicated(tmp_path: Path) -> None:
 
 def test_runtime_and_entry_expose_auto_sync_contract() -> None:
     assert SERVER_RUNTIME_VERSION
-    assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.422"
+    assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.423"
     root = Path(__file__).resolve().parents[1]
     entry = root.joinpath("app", "entry.py").read_text(encoding="utf-8")
     runtime = root.joinpath("app", "runtime_contract.py").read_text(encoding="utf-8")

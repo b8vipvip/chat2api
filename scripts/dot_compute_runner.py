@@ -8,6 +8,7 @@ no host mounts. The optional website fetch is independently bounded and pinned.
 from __future__ import annotations
 
 import base64
+import contextlib
 import http.client
 import hashlib
 import ipaddress
@@ -1065,14 +1066,59 @@ def require_desktop_rootfs_runtime(*, startup=False):
     return rootfs_runtime.ALIAS
 
 
+def desktop_rootfs_lock_name(owner,task):
+    # Validate the exact task identity before deriving its bounded lock stripe.
+    rootfs_checkpoint.image_tag(owner,task)
+    stripe=hashlib.sha256((owner+":"+task).encode("ascii")).hexdigest()[:2]
+    return ".rootfs-lifecycle-"+stripe+".lock"
+
+
+@contextlib.contextmanager
+def desktop_rootfs_transaction(directory,owner,task):
+    """Serialize task-image commit/load and deletion across runner processes.
+
+    The checkpoint storage lock covers archive publication only. Docker
+    commit/load can create a task tag outside that lock, so retain a separate
+    private lifecycle lock until the Docker operation and snapshot cleanup
+    have both completed. Task-derived stripes bound lockfile accumulation to
+    256 and avoid serializing unrelated Docker operations except collisions.
+    Never acquire this lock under the workspace lock.
+    """
+    lock_name=desktop_rootfs_lock_name(owner,task)
+    if directory is None:
+        yield
+        return
+    directory_fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    lock_fd=None
+    try:
+        info=os.fstat(directory_fd)
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077):
+            raise Rejected("Unsafe desktop rootfs transaction directory")
+        lock_fd=os.open(lock_name,
+            os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_NONBLOCK,0o600,dir_fd=directory_fd)
+        info=os.fstat(lock_fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+                or info.st_mode&0o077 or info.st_nlink!=1):
+            raise Rejected("Unsafe desktop rootfs transaction lock")
+        fcntl.flock(lock_fd,fcntl.LOCK_EX)
+        yield
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
+        os.close(directory_fd)
+
+
 def save_verified_desktop_rootfs(name,directory,key,owner,task,base_image):
     # Never attempt to commit an older default-overlay container: its
     # application changes are not represented by Docker's writable layer.
-    require_desktop_rootfs_runtime()
-    container_id=rootfs_runtime.require_container_runtime(name,owner,task,base_image)
-    return rootfs_lifecycle.save_container_rootfs(
-        name,directory,key,owner,task,base_image,
-        expected_container_id=container_id,expected_runtime=rootfs_runtime.ALIAS)
+    with desktop_rootfs_transaction(directory,owner,task):
+        if desktop_task_retired(owner,task):
+            raise SessionMissing("Desktop task was deleted")
+        require_desktop_rootfs_runtime()
+        container_id=rootfs_runtime.require_container_runtime(name,owner,task,base_image)
+        return rootfs_lifecycle.save_container_rootfs(
+            name,directory,key,owner,task,base_image,
+            expected_container_id=container_id,expected_runtime=rootfs_runtime.ALIAS)
 
 
 def desktop_rootfs_config():
@@ -1093,6 +1139,28 @@ def desktop_rootfs_remove_image(owner,task):
     # permission failures and ownership mismatches must remain visible so the
     # retired-task cleanup can be retried instead of silently leaking state.
     return rootfs_lifecycle.remove_owned_image(owner,task)
+
+
+def desktop_rootfs_delete_state(owner,task,*,retired=False):
+    directory=desktop_state_directory(allow_missing=True)
+    with desktop_rootfs_transaction(directory,owner,task):
+        # A failed archive removal must report failure, but an explicitly
+        # retired task still needs its exact Docker image cleanup attempted.
+        snapshot_error=None
+        try:
+            desktop_rootfs_clear_snapshot(owner,task)
+        except Exception as exc:
+            if not retired:
+                raise
+            snapshot_error=exc
+        try:
+            desktop_rootfs_remove_image(owner,task)
+        except Exception as exc:
+            if snapshot_error is not None:
+                raise snapshot_error from exc
+            raise
+        if snapshot_error is not None:
+            raise snapshot_error
 
 
 def desktop_rootfs_snapshot(owner,session):
@@ -1122,9 +1190,10 @@ def recover_orphaned_desktop_container(owner,task,base_image):
     if info["base_image"]!=base_image:
         raise Rejected("Orphaned desktop container uses a different base image")
     if desktop_task_retired(owner,task):
-        desktop_rootfs_clear_snapshot(owner,task)
-        ensure_removed(name)
-        desktop_rootfs_remove_image(owner,task)
+        with desktop_rootfs_transaction(desktop_state_directory(allow_missing=True),owner,task):
+            desktop_rootfs_clear_snapshot(owner,task)
+            ensure_removed(name)
+            desktop_rootfs_remove_image(owner,task)
         raise SessionMissing("Desktop task was deleted")
     directory,key=desktop_rootfs_config()
     try:
@@ -1144,7 +1213,12 @@ def desktop_rootfs_restore_image(owner,task,base_image):
     recover_orphaned_desktop_container(owner,task,base_image)
     directory,key=desktop_rootfs_config()
     try:
-        return rootfs_lifecycle.restore_image(directory,key,owner,task,base_image)
+        with desktop_rootfs_transaction(directory,owner,task):
+            if desktop_task_retired(owner,task):
+                raise SessionMissing("Desktop task was deleted")
+            return rootfs_lifecycle.restore_image(directory,key,owner,task,base_image)
+    except SessionMissing:
+        raise
     except Exception as exc:
         raise Rejected("Rootfs snapshot authentication or restore failed; refusing base-image fallback") from exc
 
@@ -2044,12 +2118,7 @@ def desktop_command(owner,task,tool,args,client=None,*,manual=False):
         finally:
             try:
                 if os.environ.get("DOT_DESKTOP_PERSISTENCE_ENABLED")=="1":
-                    try:
-                        desktop_rootfs_clear_snapshot(owner,task)
-                    except Exception:
-                        if tool!="delete_task_state":
-                            raise
-                    desktop_rootfs_remove_image(owner,task)
+                    desktop_rootfs_delete_state(owner,task,retired=(tool=="delete_task_state"))
             finally:
                 # A failed host-image cleanup must not leave a retired task's
                 # desktop process running. The durable tombstone remains so the
@@ -2323,9 +2392,10 @@ def cleanup_orphaned_containers():
         info=rootfs_lifecycle.inspect_desktop_container(name)
         if info is not None and os.environ.get("DOT_DESKTOP_PERSISTENCE_ENABLED")=="1":
             if desktop_task_retired(info["owner"],info["task"]):
-                desktop_rootfs_clear_snapshot(info["owner"],info["task"])
-                ensure_removed(name)
-                desktop_rootfs_remove_image(info["owner"],info["task"])
+                with desktop_rootfs_transaction(desktop_state_directory(allow_missing=True),info["owner"],info["task"]):
+                    desktop_rootfs_clear_snapshot(info["owner"],info["task"])
+                    ensure_removed(name)
+                    desktop_rootfs_remove_image(info["owner"],info["task"])
                 removed+=1
                 continue
             # Workspace persistence and full-rootfs persistence are separate

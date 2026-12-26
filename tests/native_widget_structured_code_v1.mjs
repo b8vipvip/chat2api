@@ -147,7 +147,9 @@ const ctx={
 };
 vm.runInNewContext(source.slice(start,end)+"\nthis.proof=nativeCompactStructuredMarkdown;this.covers=structuredNativeSourceCovers;",ctx);
 const scope=makeFixture();
-const proof=ctx.proof(scope,scope);
+const goodReasons=[];
+const proof=ctx.proof(scope,scope,reason=>goodReasons.push(reason));
+assert.deepEqual(goodReasons,[]);
 assert.equal(proof?.markdown,expected);
 assert.equal(ctx.covers(proof,expected),true);
 assert.equal(ctx.covers(proof,expected.replace("print(1)","print(2)")),false);
@@ -159,11 +161,63 @@ assert.equal(ctx.covers(multilineProof,multilineProof.markdown.replace("  second
 assert.equal(ctx.proof(makeFixture("valid-badge"),makeFixture("good")),"");
 const badge=makeFixture("valid-badge");
 assert.equal(ctx.proof(badge,badge)?.markdown,expected);
-for (const variant of ["foreign-widget-attr","foreign-outer-attr","foreign-inner-attr","foreign-content-attr","content-handler","content-unknown","line-handler","syntax-handler","syntax-unknown","wrapper-handler","wrapper-unknown","wrapper-dir","wrapper-aria-hidden","foreign-use-child","copy-mismatch","lang-mismatch","announce-text","announce-attr","announce-child","extra-editor-child","extra-scroll-child","wrong-scroll-class","extra-editor","foreign-editable",
-  "nested-line","hidden-line","unknown-control","unlabelled-control","extra-body","extra-text",
-  "outside-widget","foreign-icon","wrong-marker","wrong-icon","icon-query","svg-handler","wrong-svg-hidden","foreign-svg","foreign-link","unknown-media","misnested",
-  "bad-hidden","duplicate-control","wrong-toolbar-role","wrong-toolbar-marker","foreign-role","role-mismatch","foreign-span","line-mismatch","badge"]) {
-  const bad=makeFixture(variant);
-  assert.equal(ctx.proof(bad,bad),"",variant);
+const rejectionReasons={
+  "foreign-widget-attr":"widget-geometry",
+  "foreign-outer-attr":"widget-editor-identity",
+  "foreign-inner-attr":"widget-editor-identity",
+  "foreign-content-attr":"widget-editor-identity",
+  "content-handler":"widget-editor-identity",
+  "content-unknown":"widget-editor-identity",
+  "line-handler":"widget-line-content",
+  "syntax-handler":"widget-line-content",
+  "syntax-unknown":"widget-line-content",
+  "wrapper-handler":"widget-wrapper-attributes",
+  "wrapper-unknown":"widget-wrapper-attributes",
+  "wrapper-dir":"widget-wrapper-attributes",
+  "wrapper-aria-hidden":"widget-wrapper-attributes",
+  "foreign-use-child":"widget-icon-shape",
+  "copy-mismatch":"widget-copy-text",
+  "lang-mismatch":"widget-language",
+  "announce-text":"widget-editor-shape",
+  "announce-attr":"widget-editor-shape",
+  "announce-child":"widget-editor-shape",
+  "extra-editor-child":"widget-editor-shape",
+  "extra-scroll-child":"widget-editor-shape",
+  "wrong-scroll-class":"widget-editor-shape",
+  "extra-editor":"widget-editor-identity",
+  "foreign-editable":"widget-wrapper-structure",
+  "nested-line":"widget-line-shape",
+  "hidden-line":"widget-line-shape",
+  "unknown-control":"widget-control-label",
+  "unlabelled-control":"widget-control-label",
+  "extra-body":"widget-wrapper-structure",
+  "extra-text":"widget-uncovered-text",
+  "outside-widget":"semantic-unsupported",
+  "foreign-icon":"widget-icon-reference",
+  "wrong-marker":"widget-editor-identity",
+  "wrong-icon":"widget-icon-reference",
+  "icon-query":"widget-icon-reference",
+  "svg-handler":"widget-icon-attributes",
+  "wrong-svg-hidden":"widget-icon-shape",
+  "foreign-svg":"widget-control-label",
+  "foreign-link":"widget-wrapper-structure",
+  "unknown-media":"widget-wrapper-structure",
+  "misnested":"widget-owner",
+  "bad-hidden":"widget-control-visibility",
+  "duplicate-control":"widget-control-label",
+  "wrong-toolbar-role":"widget-toolbar",
+  "wrong-toolbar-marker":"widget-toolbar",
+  "foreign-role":"widget-wrapper-structure",
+  "role-mismatch":"widget-editor-identity",
+  "foreign-span":"widget-line-content",
+  "line-mismatch":"widget-line-content",
+  "badge":"widget-language-badge",
+};
+for (const [variant,reason] of Object.entries(rejectionReasons)) {
+  const bad=makeFixture(variant), observed=[];
+  // Result and fail-closed rejection are unchanged; only the fixed gate is
+  // emitted. Never include synthetic text or raw attribute values.
+  assert.equal(ctx.proof(bad,bad,value=>observed.push(value)),"",variant);
+  assert.deepEqual(observed,["structured-coverage-"+reason],variant);
 }
 console.log("native exact CodeMirror widget proof: full same-source Markdown and fail-closed boundaries passed");
