@@ -31,14 +31,24 @@ import unicodedata
 from pathlib import Path
 import hmac
 
-try:
-    import dot_rootfs_checkpoint as rootfs_checkpoint
-    import dot_rootfs_lifecycle as rootfs_lifecycle
-    import dot_rootfs_runtime as rootfs_runtime
-except ModuleNotFoundError:
-    from scripts import dot_rootfs_checkpoint as rootfs_checkpoint
-    from scripts import dot_rootfs_lifecycle as rootfs_lifecycle
-    from scripts import dot_rootfs_runtime as rootfs_runtime
+# Package callers must share the same rootfs identities even if the
+# scripts directory is first on sys.path. Direct host entry remains a
+# sibling import; a file-spec loader with no sibling path may use the package.
+if __package__:
+    from . import dot_rootfs_checkpoint as rootfs_checkpoint
+    from . import dot_rootfs_lifecycle as rootfs_lifecycle
+    from . import dot_rootfs_runtime as rootfs_runtime
+else:
+    try:
+        import dot_rootfs_checkpoint as rootfs_checkpoint
+        import dot_rootfs_lifecycle as rootfs_lifecycle
+        import dot_rootfs_runtime as rootfs_runtime
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"dot_rootfs_checkpoint", "dot_rootfs_lifecycle", "dot_rootfs_runtime"}:
+            raise
+        from scripts import dot_rootfs_checkpoint as rootfs_checkpoint
+        from scripts import dot_rootfs_lifecycle as rootfs_lifecycle
+        from scripts import dot_rootfs_runtime as rootfs_runtime
 from urllib.parse import urlsplit
 
 MAX_REQUEST = 16384
