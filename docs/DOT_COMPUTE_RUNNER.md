@@ -66,12 +66,71 @@ Enable only the providers and capabilities that are actually deployed:
 - `DOT_DESKTOP_SESSION_ENABLED=1` requires a digest-pinned desktop image.
 - `DOT_DESKTOP_PERSISTENCE_ENABLED=1` additionally requires the desktop state
   directory and key file.
-- `DOT_DESKTOP_ROOTFS_ENABLED=1` additionally requires the rebuilt desktop
-  image carrying `chat2api.dot.rootfs-ready=1`. The rootfs key is derived from
-  the existing desktop state key with a separate domain-separated context.
+- Full-rootfs persistence is disabled by default. `DOT_DESKTOP_ROOTFS_ENABLED=1`
+  additionally requires the rebuilt desktop image carrying
+  `chat2api.dot.rootfs-ready=1`, `DOT_DESKTOP_ROOTFS_RUNTIME=runsc-dot-rootfs`
+  and the dedicated runtime configuration below. The rootfs key is derived
+  from the existing desktop state key with a separate domain-separated context.
 - `DOT_DESKTOP_AUTOSAVE_ENABLED=1` enables periodic encrypted workspace saves.
 - Keep `DOT_DESKTOP_AGENT_INPUT_ENABLED=0` unless the separate visual-input
   authorization flow has been reviewed and explicitly enabled.
+
+### Dedicated runtime for persistent desktop rootfs
+
+The ordinary `runsc` runtime must retain its default overlay policy.
+[gVisor's filesystem guide](https://gvisor.dev/docs/user_guide/filesystem/#filesystem-overlay)
+explains that its default self-backed rootfs overlay keeps application
+modifications in a hidden backing file rather than Docker's container layer.
+A real hosted test found that even a tiny file committed a 1 GiB filestore
+instead of a portable task filesystem. Do not remove that file from an
+archive or increase the snapshot quota to mask the error.
+
+On the **dedicated compute host only**, manually register a separate
+runtime alias with the same trusted, previously verified runsc executable
+and exactly the supported `--overlay2=none` option. This lets changes reach
+Docker's own task-scoped copy-on-write layer, while ordinary code, browser
+and nonpersistent desktop sandboxes retain `runsc`. There are still no
+host bind mounts, no host network, no effective capabilities and no
+privileged sandbox processes. For example, using a canonical root-owned
+absolute installation path verified by the operator:
+
+```sh
+# Review the daemon configuration and existing workloads before any reload.
+# Do not reconfigure the ordinary runtime or install on the public API host.
+sudo /usr/local/bin/runsc install --runtime=runsc-dot-rootfs -- --overlay2=none
+sudo systemctl reload docker
+docker info --format '{{json .Runtimes}}'
+```
+
+Both entries must advertise the same literal canonical absolute executable
+path (no relative names or symlinks), and the alias must report exactly
+`runtimeArgs: ["--overlay2=none"]`. The ordinary runtime must report missing
+or empty runtimeArgs (default), or exactly `["--overlay2=root:self"]`.
+The executable and parent directories must be owned by root and not writable
+by group or others. Unsupported, missing, ambiguous or altered configurations
+fail closed; changing the verified binary requires a runner restart.
+
+After this configuration is verified, explicitly opt in:
+
+```dotenv
+DOT_DESKTOP_PERSISTENCE_ENABLED=1
+DOT_DESKTOP_ROOTFS_ENABLED=1
+DOT_DESKTOP_ROOTFS_RUNTIME=runsc-dot-rootfs
+```
+
+The read-only preflight can be run from the checkout with that environment:
+
+```sh
+DOT_DESKTOP_ROOTFS_RUNTIME=runsc-dot-rootfs python3 scripts/dot_rootfs_runtime.py
+```
+
+Startup verifies the live Docker runtime inventory before creating the
+runner socket or recovering abandoned containers. Rootfs runs, saves and
+restores recheck runtime identity; a live or orphaned container with a
+different runtime or owner/task/base-image identity is not committed.
+Do not remove such a container merely to silence a failed recovery: preserve
+it for operator diagnosis. A host with ordinary runsc alone can still use
+non-rootfs features with rootfs persistence explicitly disabled.
 
 The runner's user needs Docker-daemon access. Membership in the Docker group is
 effectively root access; isolate this runner from the public API process.
@@ -220,6 +279,14 @@ capability mask is zero, the root mount is read-only, the temporary filesystem
 is writable, public DNS resolution fails, and a direct public-network connection
 fails. It uses no host
 bind mounts or Docker socket inside the test containers.
+
+When full-rootfs persistence is enabled, the desktop probe requires the
+verified dedicated alias and leaves the other three probes on ordinary runsc.
+A writable-root probe alone does not establish encrypted commit/save/load,
+generation recovery or production filesystem lifecycle. The complete
+dedicated-host test must exercise actual synthetic or operator-authorized
+rootfs commit and restoration with the existing quota and authenticated
+generations.
 
 A passing probe is evidence that the configured images execute under the
 configured gVisor runtime with these tested boundaries. It is not a general

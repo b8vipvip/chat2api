@@ -16,6 +16,8 @@ TASK = "12345678-1234-1234-1234-123456789abc"
 BASE = "registry.example/desktop@sha256:" + "c" * 64
 NAME = "dot-" + "d" * 32
 TAG = checkpoint.image_tag(OWNER, TASK)
+CONTAINER_ID = "1" * 64
+RUNTIME = lifecycle.ROOTFS_RUNTIME
 
 
 def labels():
@@ -32,6 +34,8 @@ def labels():
 def container_row():
     return {
         "Name": "/" + NAME,
+        "Id": CONTAINER_ID,
+        "HostConfig": {"Runtime": RUNTIME},
         "Config": {"Labels": {
             lifecycle.DESKTOP_LABEL: "1",
             lifecycle.OWNER_LABEL: OWNER,
@@ -52,6 +56,7 @@ def test_inspect_desktop_container_is_owner_task_and_base_bound(monkeypatch):
     assert lifecycle.inspect_desktop_container(NAME) == {
         "name": NAME, "owner": OWNER, "task": TASK, "base_image": BASE,
         "running": False, "image_id": "sha256:" + "e" * 64,
+        "container_id": CONTAINER_ID, "runtime": RUNTIME,
     }
 
 
@@ -67,8 +72,9 @@ def test_save_container_commits_then_streams_authenticated_docker_archive(tmp_pa
     monkeypatch.setattr(lifecycle, "inspect_desktop_container", lambda name: {
         "name": name, "owner": OWNER, "task": TASK, "base_image": BASE,
         "running": True, "image_id": "sha256:" + "e" * 64,
+        "container_id": CONTAINER_ID, "runtime": RUNTIME,
     })
-    monkeypatch.setattr(lifecycle, "_run_text", lambda argv, **kwargs: "sha256:" + "f" * 64)
+    monkeypatch.setattr(lifecycle, "_run_text", lambda argv, **kwargs: (seen.update(commit=argv) or "sha256:" + "f" * 64))
     monkeypatch.setattr(lifecycle, "_verify_image", lambda *args: image_row())
 
     class FakeProcess:
@@ -95,7 +101,10 @@ def test_save_container_commits_then_streams_authenticated_docker_archive(tmp_pa
         return {"image_tag": TAG}
     monkeypatch.setattr(checkpoint, "write_snapshot", write_snapshot)
 
-    result = lifecycle.save_container_rootfs(NAME, tmp_path, b"k" * 32, OWNER, TASK, BASE)
+    result = lifecycle.save_container_rootfs(NAME, tmp_path, b"k" * 32, OWNER, TASK, BASE,
+                                             expected_container_id=CONTAINER_ID, expected_runtime=RUNTIME)
+    assert seen["commit"][-2:] == [CONTAINER_ID, TAG]
+    assert NAME not in seen["commit"]
     assert result["image_tag"] == TAG
     assert seen["archive"] == b"docker-save-archive"
     assert seen["identity"] == (OWNER, TASK, BASE)
@@ -257,6 +266,7 @@ def test_save_timeout_bounds_archive_read_and_preserves_last_snapshot(tmp_path, 
     before = target.read_bytes()
     monkeypatch.setattr(lifecycle, "inspect_desktop_container", lambda name: {
         "name": name, "owner": OWNER, "task": TASK, "base_image": BASE,
+        "container_id": CONTAINER_ID, "runtime": RUNTIME,
     })
     monkeypatch.setattr(lifecycle, "_run_text", lambda argv, **kwargs: "sha256:" + "f" * 64)
     monkeypatch.setattr(lifecycle, "_verify_image", lambda *args: image_row())
@@ -271,7 +281,8 @@ def test_save_timeout_bounds_archive_read_and_preserves_last_snapshot(tmp_path, 
         return process
     monkeypatch.setattr(lifecycle.subprocess, "Popen", spawn)
     with pytest.raises(lifecycle.RootfsLifecycleError, match="save archive timed out"):
-        lifecycle.save_container_rootfs(NAME, directory, key, OWNER, TASK, BASE)
+        lifecycle.save_container_rootfs(NAME, directory, key, OWNER, TASK, BASE,
+                                        expected_container_id=CONTAINER_ID, expected_runtime=RUNTIME)
     assert target.read_bytes() == before
     assert not backup.exists()
     assert processes[0].poll() is not None
@@ -342,3 +353,23 @@ assert direct_lifecycle.checkpoint is direct_checkpoint
         capture_output=True, text=True, timeout=15, check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("actual_id,actual_runtime,expected_id,expected_runtime", [
+    ("2" * 64, RUNTIME, CONTAINER_ID, RUNTIME),
+    (CONTAINER_ID, "runsc", CONTAINER_ID, RUNTIME),
+    (CONTAINER_ID, RUNTIME, None, None),
+    (CONTAINER_ID, RUNTIME, CONTAINER_ID, None),
+])
+def test_save_refuses_changed_or_unverified_dedicated_runtime_before_commit(
+        monkeypatch, tmp_path, actual_id, actual_runtime, expected_id, expected_runtime):
+    monkeypatch.setattr(lifecycle, "inspect_desktop_container", lambda _name: {
+        "owner": OWNER, "task": TASK, "base_image": BASE,
+        "container_id": actual_id, "runtime": actual_runtime,
+    })
+    calls = []
+    monkeypatch.setattr(lifecycle, "_run_text", lambda *a, **k: calls.append(a))
+    with pytest.raises(lifecycle.RootfsLifecycleError):
+        lifecycle.save_container_rootfs(NAME, tmp_path, b"k" * 32, OWNER, TASK, BASE,
+                                        expected_container_id=expected_id, expected_runtime=expected_runtime)
+    assert not calls

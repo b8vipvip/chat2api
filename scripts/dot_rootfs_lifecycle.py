@@ -21,6 +21,8 @@ else:
 OWNER_RE = re.compile(r"^[0-9a-f]{64}$")
 TASK_RE = re.compile(r"^[0-9a-f-]{36}$")
 CONTAINER_RE = re.compile(r"^dot-[0-9a-f]{32}$")
+CONTAINER_ID_RE = re.compile(r"^[0-9a-f]{64}$")
+ROOTFS_RUNTIME = "runsc-dot-rootfs"
 IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 DESKTOP_LABEL = "chat2api.dot.desktop"
 OWNER_LABEL = "chat2api.dot.owner"
@@ -128,7 +130,7 @@ def _docker_json(argv: list[str], *, timeout: int = 30):
 def inspect_desktop_container(name: str):
     if not isinstance(name, str) or not CONTAINER_RE.fullmatch(name):
         raise RootfsLifecycleError("Unexpected desktop container name")
-    rows = _docker_json(["docker", "inspect", name])
+    rows = _docker_json(["docker", "inspect", "--type", "container", name])
     if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
         raise RootfsLifecycleError("Desktop container identity is ambiguous")
     row = rows[0]
@@ -140,8 +142,16 @@ def inspect_desktop_container(name: str):
         return None
     owner, task, base_image = labels.get(OWNER_LABEL), labels.get(TASK_LABEL), labels.get(BASE_LABEL)
     _identity(owner, task, base_image)
+    container_id = row.get("Id")
+    host = row.get("HostConfig")
+    runtime = host.get("Runtime") if isinstance(host, dict) else None
+    if (not isinstance(container_id, str) or not CONTAINER_ID_RE.fullmatch(container_id)
+            or not isinstance(runtime, str) or not runtime):
+        raise RootfsLifecycleError("Desktop container ID/runtime is unverifiable")
     return {
         "name": name,
+        "container_id": container_id,
+        "runtime": runtime,
         "owner": owner,
         "task": task,
         "base_image": base_image,
@@ -235,13 +245,37 @@ def save_container_rootfs(
     owner: str,
     task: str,
     base_image: str,
+    *,
+    expected_container_id: str | None = None,
+    expected_runtime: str | None = None,
 ):
     _identity(owner, task, base_image)
+    if (expected_container_id is None) != (expected_runtime is None):
+        raise RootfsLifecycleError("Exact container ID and runtime must be provided together")
+    if expected_container_id is not None and (
+            not isinstance(expected_container_id, str)
+            or not CONTAINER_ID_RE.fullmatch(expected_container_id)
+            or expected_runtime != ROOTFS_RUNTIME):
+        raise RootfsLifecycleError("Invalid expected task container runtime identity")
     info = inspect_desktop_container(container_name)
     if info is None:
         raise RootfsLifecycleError("Container is not an authenticated Dot desktop")
     if info["owner"] != owner or info["task"] != task or info["base_image"] != base_image:
         raise RootfsLifecycleError("Desktop container owner/task/base-image mismatch")
+    container_id = info.get("container_id")
+    runtime = info.get("runtime")
+    if not isinstance(container_id, str) or not CONTAINER_ID_RE.fullmatch(container_id):
+        raise RootfsLifecycleError("Desktop container ID is unverifiable")
+    if (expected_container_id is not None
+            and (container_id != expected_container_id or runtime != expected_runtime)):
+        raise RootfsLifecycleError("Desktop container ID/runtime changed before commit")
+    # Production runner always passes its independently verified exact ID and
+    # alias. A direct generic lifecycle diagnostic may test old runtime modes,
+    # but never commit a dedicated-runtime container without the expected ID.
+    if runtime == ROOTFS_RUNTIME and expected_container_id is None:
+        raise RootfsLifecycleError("Dedicated rootfs commit requires exact verified ID")
+    if runtime not in {"runsc", ROOTFS_RUNTIME}:
+        raise RootfsLifecycleError("Desktop container is not a recognized gVisor runtime")
     tag = checkpoint.image_tag(owner, task)
     commit_args = [
         "docker", "commit", "--pause=true",
@@ -250,7 +284,7 @@ def save_container_rootfs(
         "--change", "LABEL " + OWNER_LABEL + "=" + owner,
         "--change", "LABEL " + TASK_LABEL + "=" + task,
         "--change", "LABEL " + BASE_LABEL + "=" + base_image,
-        container_name, tag,
+        container_id, tag,
     ]
     committed_id = _run_text(commit_args, timeout=180).strip()
     if not IMAGE_ID_RE.fullmatch(committed_id):
