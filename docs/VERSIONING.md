@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.425
+
+- #1210 .423真实标准ID长代码已经具有正向完整可信editor doc、native canonical integration和最终ACK，owner native200/verified-final，但实际快照漏掉现代CodeMirror的Copy控制（原serializer只找实时PRE，规范化PRE不能证明raw按钮）。新版仅在唯一实际已verified native scope和唯一同widget当前已解析完整可信editor source与copy marker逐字节一致时，从已验证完整文档生成inert local Copy；严格exact aria/type/属性、唯一同toolbar及固定四控件归属、静态同源SVG/use和可见/非虚拟化边界，拒绝歧义/外部/错误对象/未解析来源。旧legacy PRE路径保持。不改变editor state origin、正文证据、原生终态ACK或短代码状态解析。实际生产仍需独立Copy及正文/卡片验收。
+- Server runtime、Chrome Bridge、Worker Bundle / manifest 同步升级至0.22.425；Linux Worker Agent 0.3.20、Python package 0.7.4、Realtime Voice协议不变。
+- 仅在精确CI/Production image smoke及正式发布门禁通过后，使用官方安全更新入口、保留.424双旧镜像及配置，按实际生产版本验收。
+
 ## v0.22.424
 
 - #1241 .422真实官方升级在正式不可变镜像清单的curl单次8秒连接超时后立即回退，未执行任一镜像pull。仅对同一正式清单URL的curl exit28最多3次，共用原30秒总运输预算及短延期、每次清空私有临时文件，HTTP/其它错误和内容完整性拒绝不重试；保持精确tag/source/digest/OCI/platform、准备与回滚保护和本地BuildKit缓存路径。
