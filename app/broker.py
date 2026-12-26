@@ -543,6 +543,7 @@ def _merge_request_v6_dispatch_diagnostics(
     # Only the scoped terminal-error path can publish this observation.
     update.pop("response_recovery_roleless_last_anchor_state_v1", None)
     update.pop("response_recovery_capture_scope_v1", None)
+    update.pop("native_structured_abort_gate", None)
     marker_key = "network_stream_parser_post_marker_state"
     if marker_key in update:
         # The archive accepts bounded state only, never raw Worker buffer data.
@@ -694,6 +695,21 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
             scope = _safe_aborted_capture_scope_observation(raw_diagnostics)
             if scope is not None:
                 result["response_recovery_capture_scope_v1"] = scope
+            # A fixed, content-free classifier from the exact failed stream.
+            # It explains the rejected structured candidate; never use it
+            # to infer terminal success or accept arbitrary Worker strings.
+            gate = raw_diagnostics.get("native_structured_abort_gate")
+            if (isinstance(gate, str) and gate in {
+                "base-gates-unverified", "structured-coverage-unverified",
+                "external-reply-action-unverified", "verified-structured-candidate",
+                "same-stream-structure-unverified", "structured-markdown-or-live-proof-mismatch",
+                "structured-final-ack-unverified", "structured-settlement-budget-expired",
+                "structured-candidate-not-invoked",
+            } and raw_diagnostics.get("native_boundary_candidate_kind") == "fresh-roleless-compact-div-v248"
+                    and isinstance(latest_stream, str) and latest_stream
+                    and latest_stream == raw_diagnostics.get("network_unverified_stream_id")
+                    and latest_stream == raw_diagnostics.get("network_terminal_stream_id")):
+                result["native_structured_abort_gate"] = gate
         marker_source = raw_diagnostics.get("network_terminal_evidence_source")
         if isinstance(marker_source, str) and marker_source in {
             "sse-protocol-complete", "sse-done-marker",

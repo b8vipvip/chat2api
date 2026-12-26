@@ -320,3 +320,22 @@ def test_roleless_anchor_observation_is_error_only_and_cannot_authorize_completi
     assert "evidence.node !== current?.latest" in lookup
     assert "!current.latest?.isConnected" in lookup
     assert '&& rolelessAnchorState === "matched"' in owner
+
+
+def test_structured_abort_stability_window_preserves_request_v6_final_authority():
+    source = read("chrome_extension/content_request_v6.js")
+    assert "structuredAbortSettlementWindow" in source
+    assert "deadlineAt:Math.min(now + 20000,hardDeadline)" in source
+    assert "if (previous) return previous" in source
+    assert "!structuredSettlementPending && unverifiedNetworkFailureReady" in source
+    # The failure delay cannot grant completion: the same strict capture and
+    # fresh native revision/identity/action/stream ACK remain mandatory.
+    start = source.index("const nativeIdentityAbort = ")
+    end = source.index("// v200:", start)
+    recovery = source[start:end]
+    assert "structuredNativeCaptureMatches(structure,finalCaptureText)" in recovery
+    assert "structuredNativeAckMatches(active,structure,nativeIdentityAbortStructuredAck)" in recovery
+    assert "finalIdentity.node!==scope" in recovery
+    assert "freshStructure?.action!==structure.action" in recovery
+    assert "nativeFinalCaptureCommitted!==true" in recovery
+    assert 'type:"chat.completed",request_id:active.requestId,text:finalText' in recovery

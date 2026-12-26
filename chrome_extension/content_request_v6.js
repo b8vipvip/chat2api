@@ -1913,6 +1913,26 @@
       && value === proof.expected.markdown);
   }
 
+  // Give an already verified structured candidate time to satisfy the
+  // unchanged stability and native ACK gates. One bounded window per exact
+  // stream; a changing/repeated candidate cannot renew an expired window.
+  function structuredAbortSettlementWindow(previous, streamId, now, hardDeadline) {
+    if (!streamId || !Number.isFinite(now) || !Number.isFinite(hardDeadline)) return previous;
+    // A later stream may not borrow or renew this request's one qualified
+    // settlement opportunity. Normal clean-stream completion is unaffected.
+    if (previous) return previous;
+    return {streamId, deadlineAt:Math.min(now + 20000,hardDeadline)};
+  }
+
+  function structuredAbortSettlementPending(window, candidate, proof, captured, now) {
+    return Boolean(window && candidate?.structured && proof && captured
+      && candidate.streamId === window.streamId && now < window.deadlineAt
+      && candidate.scope === proof.scope
+      && candidate.structured.action === proof.action
+      && candidate.structured.expected.markdown === proof.expected.markdown
+      && captured === proof.expected.markdown);
+  }
+
   function structuredNativeAckMatches(active, proof, ack) {
     return Boolean(proof && ack && ack.scope===proof.scope && ack.action===proof.action
       && ack.markdown===proof.expected.markdown && ack.requestId===active.requestId
@@ -1964,10 +1984,13 @@
   function verifiedNativeIdentityAbortedShortCandidate(active,current,generating) {
     const text=normalize(String(current?.text||""));
     const structured = current?.reason === "fresh-roleless-compact-div-v248";
-    if (structured) active.nativeStructuredAbortReason = "base-gates-unverified";
     const terminalText=normalize(String(active?.networkTerminalText||""));
     const observed=normalize(String(active?.networkObservedText||""));
     const streamId=String(active?.networkTerminalStreamId||"");
+    if (structured) {
+      active.nativeStructuredAbortReason = "base-gates-unverified";
+      active.nativeStructuredAbortReasonStreamId = streamId;
+    }
     const scope=active?.nativeVerifiedReplyScope;
     const terminalAt=Number(active?.networkTerminalAt||0);
     const errorAt=Number(active?.networkTerminalTransportErrorAt||0);
@@ -3530,8 +3553,10 @@
     let abortedRenderedCandidateSince = null;
     let lastAbortedRenderedCaptureAt = 0;
     let nativeIdentityAbortCandidate = "";
+    let nativeIdentityAbortCandidateStreamId = "";
     let nativeIdentityAbortStructuredProof=null;
     let nativeIdentityAbortStructuredAck=null;
+    let nativeIdentityAbortSettlement=null;
     let nativeIdentityAbortCandidateSince = null;
     let lastNativeIdentityAbortCaptureAt = 0;
     let lastNativeIdentityFinalCaptureAttemptAt = 0;
@@ -4057,7 +4082,11 @@
           && Date.now()-active.networkTerminalTransportErrorAt>=5000
           && active.networkObservedAt && Date.now()-active.networkObservedAt>=12000
         ? verifiedNativeIdentityAbortedShortCandidate(active,current,generating) : null;
-      if(nativeIdentityAbort && Date.now()-lastNativeIdentityAbortCaptureAt>=750) {
+      const structuredSettlementExpired = Boolean(nativeIdentityAbort?.structured
+        && nativeIdentityAbortSettlement?.streamId === nativeIdentityAbort.streamId
+        && Date.now() >= nativeIdentityAbortSettlement.deadlineAt);
+      if(nativeIdentityAbort && !structuredSettlementExpired
+          && Date.now()-lastNativeIdentityAbortCaptureAt>=750) {
         lastNativeIdentityAbortCaptureAt=Date.now();
         try {
           const captured=await finalNodeText(nativeIdentityAbort.node);
@@ -4086,12 +4115,16 @@
             nativeIdentityAbortCandidate="";
             nativeIdentityAbortCandidateSince=null;
           } else if(capturedText!==nativeIdentityAbortCandidate
+              || (structure && nativeIdentityAbortCandidateStreamId!==nativeIdentityAbort.streamId)
               || (structure && (nativeIdentityAbortStructuredProof?.scope!==scope
                 || nativeIdentityAbortStructuredProof?.action!==structure.action))) {
             nativeIdentityAbortCandidate=capturedText;
+            nativeIdentityAbortCandidateStreamId=nativeIdentityAbort.streamId;
             nativeIdentityAbortStructuredProof=structure;
             nativeIdentityAbortStructuredAck=null;
             nativeIdentityAbortCandidateSince=abortedReplyMonotonicNow();
+            if (structure) nativeIdentityAbortSettlement=structuredAbortSettlementWindow(
+              nativeIdentityAbortSettlement,nativeIdentityAbort.streamId,Date.now(),startedAt+timeoutMs);
           } else if(abortedReplyStableSince(nativeIdentityAbortCandidateSince,
               {shortTextVerified:!structure})) {
             const bounded=assistantOnlyReplyText(active,capturedText);
@@ -4124,7 +4157,10 @@
               let finalCaptureSettled=false;
               await Promise.race([
                 native.capture(active,true).then(()=>{finalCaptureSettled=true;}),
-                delay(nativeIdentityAbortFinalCaptureTimeoutMs),
+                delay(structure && nativeIdentityAbortSettlement?.streamId === nativeIdentityAbort.streamId
+                  ? Math.min(nativeIdentityAbortFinalCaptureTimeoutMs,
+                    Math.max(1,nativeIdentityAbortSettlement.deadlineAt-Date.now()))
+                  : nativeIdentityAbortFinalCaptureTimeoutMs),
               ]);
               if (structure && finalCaptureSettled && active.nativeFinalCaptureCommitted===true
                   && active.nativeChunkComplete===true && !active.nativeTransportAckError
@@ -4182,6 +4218,11 @@
               });
               continue;
             }
+            if (structure && nativeIdentityAbortSettlement?.streamId === nativeIdentityAbort.streamId
+                && Date.now() >= nativeIdentityAbortSettlement.deadlineAt) {
+              active.nativeStructuredAbortReason = "structured-settlement-budget-expired";
+              continue;
+            }
             responseStarted=await ensureResponseStarted(active,responseStarted,
               "verified-aborted-sse-native-message-id-v291");
             await emit({
@@ -4216,12 +4257,20 @@
             response_recovery_final_capture_error:true,
           });
         }
-      } else if(!nativeIdentityAbort) {
+      } else if(!nativeIdentityAbort || structuredSettlementExpired) {
+        if (structuredSettlementExpired)
+          active.nativeStructuredAbortReason = "structured-settlement-budget-expired";
         nativeIdentityAbortStructuredProof=null;
         nativeIdentityAbortStructuredAck=null;
         nativeIdentityAbortCandidate="";
         nativeIdentityAbortCandidateSince=null;
       }
+
+      // Reserve the extra window for the strict structured branch alone;
+      // do not let an unrelated fallback commit during this opportunity.
+      const structuredSettlementPending = structuredAbortSettlementPending(
+        nativeIdentityAbortSettlement,nativeIdentityAbort,nativeIdentityAbortStructuredProof,
+        nativeIdentityAbortCandidate,Date.now());
 
       // v200: Chrome can abort an SSE response clone after ChatGPT has rendered
       // the actual final answer. The observer has no completion authority and
@@ -4230,7 +4279,7 @@
       // pre-submit baseline, new answer toolbar, quiet network, no Stop button,
       // and an independently stable rich-text capture. The request-v6 controller
       // remains the one and only owner of chat.completed/chat.error.
-      if (!captureMedia && !fileCreationRequested && !imageCreationRequested
+      if (!structuredSettlementPending && !captureMedia && !fileCreationRequested && !imageCreationRequested
           && !confirmedTransportTerminal(active)
           && active.networkTerminalTransportErrorAt
           && Date.now() - active.networkTerminalTransportErrorAt >= 5000
@@ -4485,7 +4534,11 @@
           network_unverified_assistant_scope: Boolean(active.nativeVerifiedReplyScope?.isConnected),
         });
       }
-      if (unverifiedNetworkFailureReady(active, Date.now(), upstreamStillWorking(),
+      // Previously the quiet-page error gate could fire on the SAME tick a
+      // strict structured capture first started its stability timer. Delay
+      // failure only while that exact verified capture is in its bounded
+      // settlement window; none of the success authority gates is weakened.
+      if (!structuredSettlementPending && unverifiedNetworkFailureReady(active, Date.now(), upstreamStillWorking(),
           generating, captureMedia, imageCreationRequested)) {
         await emit({
           type: "chat.error", request_id: active.requestId,
@@ -4525,7 +4578,11 @@
               && active.networkTerminalStreamId === active.networkUnverifiedStreamId
               && active.nativeVerifiedReplyScope?.isConnected),
             native_identity_abort_candidate_seen: Boolean(nativeIdentityAbortCandidate),
-            native_structured_abort_gate: String(active.nativeStructuredAbortReason || "").slice(0,60),
+            native_structured_abort_gate: current?.reason === "fresh-roleless-compact-div-v248"
+              ? (active.nativeStructuredAbortReasonStreamId === String(active.networkStreamResponseId || "")
+                ? String(active.nativeStructuredAbortReason || "structured-candidate-not-invoked").slice(0,60)
+                : "structured-candidate-not-invoked")
+              : "",
             native_identity_abort_candidate_stable_ms: nativeIdentityAbortCandidateSince === null
               ? 0 : Math.max(0, abortedReplyMonotonicNow() - nativeIdentityAbortCandidateSince),
             native_identity_abort_final_capture_attempted: Number(lastNativeIdentityFinalCaptureAttemptAt || 0) > 0,
