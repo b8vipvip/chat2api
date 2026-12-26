@@ -1866,7 +1866,21 @@
           if (button.getAttribute("aria-hidden")!=="true" || button.getAttribute("tabindex")!=="-1") return rejectCoverage("structured-coverage-widget-control-visibility");
         } else if (!widgetVisible(button)) return rejectCoverage("structured-coverage-widget-control-visibility");
         const buttonText=normalize(button.textContent);
-        if (buttonText && buttonText!==label) return rejectCoverage("structured-coverage-widget-control-label");
+        // The native Run code control has an observed compact display
+        // spelling: exact accessible label, exact metadata, one decorative
+        // SVG followed by a single direct "Run" text node. This is not a
+        // generic label alias; the existing icon and toolbar proof below
+        // must still pass before we can account for this local chrome.
+        const compactRun = label==="Run code" && aria==="Run code" && title===null
+          && buttonText==="Run" && button.getAttribute("type")==="button"
+          && button.getAttributeNames().length===4
+          && button.getAttributeNames().every(name=>["aria-label","class","data-state","type"].includes(name))
+          && button.childNodes.length===2 && button.children.length===1
+          && button.children[0]===button.childNodes[0] && tag(button.childNodes[0])==="SVG"
+          && button.childNodes[1].nodeType===Node.TEXT_NODE
+          && String(button.childNodes[1].nodeValue||"").trim()==="Run";
+        if (buttonText && buttonText!==label && !compactRun)
+          return rejectCoverage("structured-coverage-widget-control-label");
         const nested=[...button.querySelectorAll("*")];
         const svgs=nested.filter(node=>tag(node)==="SVG");
         const uses=nested.filter(node=>tag(node)==="USE");

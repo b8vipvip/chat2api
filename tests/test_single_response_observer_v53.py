@@ -137,6 +137,10 @@ def test_native_exact_codemirror_widget_has_no_independent_terminal_authority():
         'editorExceptions.add(editor)',
         'editorExceptions.add(content)',
         'sprite[1]!==namedControls.get(label)',
+        'label==="Run code" && aria==="Run code" && title===null',
+        'button.childNodes.length===2 && button.children.length===1',
+        'button.childNodes[1].nodeType===Node.TEXT_NODE',
+        'String(button.childNodes[1].nodeValue||"").trim()==="Run"',
         'widgets.has(node)',
     ):
         assert guard in helper
