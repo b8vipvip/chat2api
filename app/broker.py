@@ -689,6 +689,18 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
                     continue
                 if math.isfinite(numeric) and 0 <= numeric <= 900000:
                     result[key] = round(numeric, 1)
+        # A visible post-Send page notice is evidence, not proof that the
+        # upstream rejected the request or that retrying Send is safe.
+        if event.get("type") == "chat.error" and raw_code == "composer_send_unconfirmed":
+            notice = raw_diagnostics.get("submit_visible_notice_v1")
+            if isinstance(notice, str) and notice in {
+                "not-sampled", "no-new-allowlisted-notice", "new-network-error-notice",
+                "new-generic-error-notice", "new-upload-error-notice", "new-retry-notice",
+            }:
+                result["submit_visible_notice_v1"] = notice
+                baseline = raw_diagnostics.get("submit_visible_notice_baseline_seen")
+                if isinstance(baseline, bool):
+                    result["submit_visible_notice_baseline_seen"] = baseline
         # Keep the producer's fixed completion-marker classification in failure
         # logs. This is diagnostic only: it cannot confirm transport EOF or
         # authorize a completed reply after AbortError.
@@ -1364,6 +1376,12 @@ class RequestBroker:
                     request_id, failed_stage or "unknown",
                     failure_code,
                 )
+                if failure_code == "composer_send_unconfirmed" and "submit_visible_notice_v1" in error_provenance:
+                    logging.getLogger(__name__).info(
+                        "Worker submit notice observation request_id=%s classification=%s baseline_seen=%s",
+                        request_id, error_provenance["submit_visible_notice_v1"],
+                        error_provenance.get("submit_visible_notice_baseline_seen"),
+                    )
             state.diagnostics["worker_terminal_event_type"] = str(event_type)
             state.terminal_event_type = str(event_type)
             state.completed_mono = now

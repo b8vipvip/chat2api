@@ -3585,8 +3585,64 @@
     return error;
   }
 
+  // Sample only fixed, visible page alert/toast categories. Record the
+  // pre-Send category set, not notice text or node identity; an existing
+  // category cannot become fresh evidence merely because the DOM rerenders.
+  function submitVisibleNoticeKinds() {
+    try {
+      const kinds = new Set();
+      const nodes = [...document.querySelectorAll("[role='alert'],[data-sonner-toast],[data-toast]")]
+        .filter(visible).slice(-10);
+      for (const node of nodes) {
+        // Conversation content and the prompt editor are never page notices.
+        if (node.closest?.("[data-message-author-role],article[data-testid^='conversation-turn'],#prompt-textarea,[contenteditable='true']")) continue;
+        const raw = String(node.innerText || node.textContent || "");
+        if (!raw || raw.length > 320) continue;
+        const text = normalize(raw);
+        if (/^(?:network error|a network error occurred|网络错误)/i.test(text)) kinds.add("new-network-error-notice");
+        else if (/^(?:something went wrong|there was an error generating|出了点问题|发生错误|生成回复时出错)/i.test(text)) kinds.add("new-generic-error-notice");
+        else if (/^(?:failed to upload|couldn.?t upload|无法上传|上传失败)/i.test(text)) kinds.add("new-upload-error-notice");
+        else if (/^(?:please retry|please try again|try again later|请重试|稍后再试)/i.test(text)) kinds.add("new-retry-notice");
+      }
+      return kinds;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function prepareSubmitVisibleNoticeObservation(active) {
+    active.submitVisibleNoticeBaseline = submitVisibleNoticeKinds();
+    active.submitVisibleNotice = "not-sampled";
+    active.submitVisibleNoticeLastSampleAt = null;
+  }
+
+  function sampleSubmitVisibleNotice(active) {
+    if (!active.submitVisibleNoticeBaseline || active.cancelled) return;
+    // Preserve the first fresh known category. This is observation only,
+    // never proof of rejection, acceptance, or authorization to retry Send.
+    if (String(active.submitVisibleNotice).startsWith("new-")) return;
+    const now = performance.now();
+    if (active.submitVisibleNoticeLastSampleAt !== null
+        && now - active.submitVisibleNoticeLastSampleAt < 250) return;
+    active.submitVisibleNoticeLastSampleAt = now;
+    const current = submitVisibleNoticeKinds();
+    if (!current) return;
+    active.submitVisibleNotice = [...current].find(kind => !active.submitVisibleNoticeBaseline.has(kind))
+      || "no-new-allowlisted-notice";
+  }
+
+  function submitVisibleNoticeEvidence(active) {
+    return {
+      submit_visible_notice_v1: active.submitVisibleNotice || "not-sampled",
+      ...(active.submitVisibleNoticeBaseline ? {
+        submit_visible_notice_baseline_seen: active.submitVisibleNoticeBaseline.size > 0,
+      } : {}),
+    };
+  }
+
   async function waitAfterSend(active, reasonPrefix, timeout = 6000) {
     const result = await waitFor(() => {
+      sampleSubmitVisibleNotice(active);
       // A request-bound upstream rejection is terminal evidence for this
       // submission attempt; never relabel it as an unconfirmed Send timeout.
       if (requestScopedUpstreamHttpFailure(active)) return { upstreamHttpFailure: true };
@@ -3621,7 +3677,9 @@
       if (confirmed) return confirmed;
     }
     active.composerFailureCode = "composer_send_unconfirmed";
-    throw new Error("ChatGPT did not expose this request's accepted user turn or response evidence after clicking Send; duplicate send was suppressed");
+    const error = new Error("ChatGPT did not expose this request's accepted user turn or response evidence after clicking Send; duplicate send was suppressed");
+    error.diagnostics = submitVisibleNoticeEvidence(active);
+    throw error;
   }
 
   async function rewriteDriftedDraft(active, editor) {
@@ -3826,6 +3884,7 @@
       active.promptComposer = ready.current;
       refreshAssistantBaseline(active);
       ready.button.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      prepareSubmitVisibleNoticeObservation(active);
       // The pool's standby proof is not a request-level authorization.
       // Revalidate the exact editor and tool surfaces synchronously at submit.
       const authority=globalThis.__CHAT2API_LOGIN_DETECTOR_V27__;
