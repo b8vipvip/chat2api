@@ -3272,7 +3272,14 @@
           const playing=state.readAloud?.messageId===message.id;speak.setAttribute('aria-pressed',String(playing));speak.title=playing?'停止朗读':'朗读';speak.setAttribute('aria-label',speak.title);};
         article.chat2apiRefreshMessageActions();
       }
-      content.append(header, body, actions);
+      // A failed Worker checkpoint is an inert, separate preview, never part
+      // of the normal answer body used by rich copy/share or native playback.
+      content.append(header, body);
+      if (message.role === "assistant" && typeof renderFailedRecoveryPreview === "function") {
+        const preview = renderFailedRecoveryPreview(conversation, message);
+        if (preview) content.appendChild(preview);
+      }
+      content.appendChild(actions);
       article.append(avatar, content);
       if(cacheable && nativeRendered) {
         article.chat2apiNativeIdentity={conversation,message,snapshot,fingerprint,owner:state.storageKey};
@@ -7710,6 +7717,10 @@
       } else if (event.fallback_text_available === true
           && typeof event.fallback_text === "string" && event.fallback_text) {
         assistant.content = limitAssistantText(event.fallback_text);
+      } else if (event.partial_text_unverified === true) {
+        // An explicitly unverified terminal checkpoint belongs only in the
+        // separate preview, not in the normal assistant content.
+        assistant.content = "";
       } else if (typeof event.partial_text === "string" && event.partial_text) {
         assistant.content = limitAssistantText(event.partial_text);
       }
@@ -7730,6 +7741,12 @@
         assistant.content = limitAssistantText(event.fallback_text);
         assistant.provisionalRecoveryText = false;
         assistant.replayTerminalStatus = String(event.status || "error");
+        return true;
+      }
+      if (["error","cancelled","stalled"].includes(event.status) && event.partial_text_unverified === true) {
+        assistant.content = "";
+        assistant.provisionalRecoveryText = false;
+        assistant.replayTerminalStatus = event.status;
         return true;
       }
       if (event.status === "stalled" && typeof event.partial_text === "string") {
@@ -7802,9 +7819,12 @@
   function makeRecoveryController(conversation, assistant) {
     const recoveryApi = window.Chat2APIStreamRecoveryV1;
     if (!recoveryApi || typeof recoveryApi.create !== "function") return null;
+    const owner = state.user?.user_id, storageKey = state.storageKey, requestId = assistant.requestId;
+    const sameRecovery = () => state.user?.user_id === owner && state.storageKey === storageKey
+      && assistant.requestId === requestId;
     return recoveryApi.create({
       onUpdate(update) {
-        if (!update || update.request_id !== assistant.requestId || update.assistant_message_id !== assistant.id) return;
+        if (!sameRecovery() || !update || update.request_id !== assistant.requestId || update.assistant_message_id !== assistant.id) return;
         if (Array.isArray(update.references)) applyMessageReferences(assistant, update.references);
         assistant.recoveryStatus = String(update.status || "recovering").slice(0, 40);
         if (Number.isSafeInteger(update.last_event_id)
@@ -7813,6 +7833,13 @@
         }
         if (update.status === "completed" && update.terminal === true && typeof update.response_text === "string") {
           assistant.content = limitAssistantText(update.response_text);
+        } else if (update.terminal === true && update.partial_text_unverified === true
+            && ["error","cancelled","stalled"].includes(update.status)) {
+          if (typeof rememberFailedRecoveryPreview === "function")
+            rememberFailedRecoveryPreview(conversation, assistant, update, owner, storageKey);
+          assistant.content = update.fallback_text_available === true && typeof update.fallback_text === "string"
+            ? limitAssistantText(update.fallback_text) : "";
+          assistant.provisionalRecoveryText = false;
         } else if (update.status === "stalled" && update.terminal === true
             && typeof update.partial_text === "string" && update.partial_text) {
           assistant.content = limitAssistantText(update.partial_text);
@@ -7826,7 +7853,7 @@
         if (currentConversation()?.id === conversation.id) renderMessages();
       },
       onEvent(item) {
-        if (!item || item.request_id !== assistant.requestId
+        if (!sameRecovery() || !item || item.request_id !== assistant.requestId
             || item.assistant_message_id !== assistant.id) return;
         // consumeSseFrame owns validation and cursor advancement. Setting
         // the cursor here first causes every new replay event to be ignored.
@@ -7835,7 +7862,12 @@
           "event: " + String(item.event || "message"),
           "data: " + JSON.stringify(item.data || {}),
         ].join("\n");
-        consumeSseFrame(frame, assistant);
+        const terminal = consumeSseFrame(frame, assistant);
+        if (terminal && item.data?.partial_text_unverified === true &&
+            typeof rememberFailedRecoveryPreview === "function") {
+          rememberFailedRecoveryPreview(conversation, assistant,
+            {...item.data,status:assistant.replayTerminalStatus,terminal:true}, owner, storageKey);
+        }
         conversation.updatedAt = new Date().toISOString();
         saveHistory();
         if (currentConversation()?.id === conversation.id) renderMessages();
@@ -7846,6 +7878,9 @@
   async function recoverPendingMessage(conversation, assistant, existingController = null) {
     if (!assistant || assistant.pending !== true || !assistant.requestId) return {status:"not_pending"};
     const record = {request_id:String(assistant.requestId),assistant_message_id:String(assistant.id || "")};
+    const owner = state.user?.user_id, storageKey = state.storageKey;
+    const sameRecovery = () => state.user?.user_id === owner && state.storageKey === storageKey &&
+      assistant.requestId === record.request_id && String(assistant.id || "") === record.assistant_message_id;
     const recoveryKey = record.request_id + ":" + record.assistant_message_id;
     if (state.recoveryInFlight.has(recoveryKey)) return {status:"already_recovering"};
     const controller = existingController || makeRecoveryController(conversation, assistant);
@@ -7884,6 +7919,7 @@
         }
       }
       if (!result) result = await controller.resume(record);
+      if (!sameRecovery()) return {status:"auth_required"};
       const status = String(result?.status || "recovery_failed");
       if (result?.terminal === true) {
         if (Array.isArray(result.references)) applyMessageReferences(assistant, result.references);
@@ -7892,6 +7928,13 @@
         if(Number.isFinite(Date.parse(result.started_at))&&!assistant.toolEvents?.length&&!String(assistant.requestId||'').startsWith('req_plugin_'))assistant.startedAt=result.started_at;
         assistant.recoveryStatus = status;
         if (status === "completed" && typeof result.response_text === "string") assistant.content = limitAssistantText(result.response_text);
+        else if (result.partial_text_unverified === true && ["error","cancelled","stalled"].includes(status)) {
+          if (typeof rememberFailedRecoveryPreview === "function")
+            rememberFailedRecoveryPreview(conversation, assistant, result, owner, storageKey);
+          assistant.content = result.fallback_text_available === true && typeof result.fallback_text === "string"
+            ? limitAssistantText(result.fallback_text) : "";
+          assistant.provisionalRecoveryText = false;
+        }
         else if (status === "stalled" && typeof result.partial_text === "string" && result.partial_text) assistant.content = limitAssistantText(result.partial_text);
         else if (result.fallback_text_available === true
             && typeof result.fallback_text === "string" && result.fallback_text) {
@@ -7909,16 +7952,19 @@
       }
       return result;
     } catch (error) {
+      if (!sameRecovery()) return {status:"auth_required"};
       assistant.pending = !(error && error.name === "TypeError");
       assistant.recoveryStatus = assistant.pending ? "recovery_error" : "invalid_request";
       return {status:assistant.recoveryStatus};
     } finally {
       state.recoveryInFlight.delete(recoveryKey);
-      conversation.updatedAt = new Date().toISOString();
-      saveHistory();
-      if (currentConversation()?.id === conversation.id) renderMessages();
-      resizeComposer();
-      if (typeof drainPendingConversationDelta === "function") drainPendingConversationDelta();
+      if (sameRecovery()) {
+        conversation.updatedAt = new Date().toISOString();
+        saveHistory();
+        if (currentConversation()?.id === conversation.id) renderMessages();
+        resizeComposer();
+        if (typeof drainPendingConversationDelta === "function") drainPendingConversationDelta();
+      }
     }
   }
 
@@ -8571,12 +8617,22 @@
         row.until > now && row.until <= now + 1800000) : [];
       const matches = row => row.conversationId === conversationId &&
         (operation === "delete" || row.requestId === requestId);
-      if (operation === "read") {
+      if (operation === "read" || operation === "read-worker") {
         if (Array.isArray(raw) && rows.length !== raw.length)
           sessionStorage.setItem(previewCacheKey,JSON.stringify(rows));
-        return requestId ? rows.find(matches)?.text || "" : "";
+        const row = rows.find(item => matches(item) &&
+          (operation === "read-worker" ? item.source === "worker-journal" : item.source !== "worker-journal"));
+        return requestId ? row?.text || "" : "";
       }
+      // The native sidecar must not overwrite a subsequently recovered Worker
+      // journal checkpoint for this exact request.
+      if (operation === "save" && rows.some(row => matches(row) && row.source === "worker-journal")) return "";
       const keep = rows.filter(row => !matches(row));
+      if (operation === "save-worker" && requestId && typeof root === "string" && root) {
+        const text = root.slice(0,32000);
+        if (text) keep.push({owner,scope:state.storageKey,conversationId,requestId,text,
+          source:"worker-journal",until:now+1800000});
+      }
       if (operation === "save" && requestId && root) {
         let text = "";
         function visit(node) {
@@ -8595,6 +8651,66 @@
       else sessionStorage.removeItem(previewCacheKey);
     } catch (_) { /* Private browsing or quota denial must not break streaming. */ }
     return "";
+  }
+
+  function ownsFailedRecoveryPreview(conversation, assistant, owner, storageKey, requestId) {
+    return Boolean(owner && storageKey && requestId && owner === state.user?.user_id &&
+      storageKey === state.storageKey && assistant?.role === "assistant" && assistant.requestId === requestId &&
+      state.conversations.includes(conversation) && conversation.messages.includes(assistant));
+  }
+
+  function rememberFailedRecoveryPreview(conversation, assistant, payload, owner, storageKey) {
+    const requestId = assistant?.requestId;
+    if (!ownsFailedRecoveryPreview(conversation,assistant,owner,storageKey,requestId) ||
+        payload?.terminal !== true || payload.partial_text_unverified !== true ||
+        !["error","cancelled","stalled"].includes(payload.status) ||
+        (payload.request_id && payload.request_id !== requestId) ||
+        typeof payload.partial_text !== "string" || !payload.partial_text) return false;
+    interruptedTextCache("save-worker",conversation.id,requestId,payload.partial_text);
+    return true;
+  }
+
+  function renderFailedRecoveryPreview(conversation, assistant) {
+    const owner = state.user?.user_id, storageKey = state.storageKey, requestId = assistant?.requestId;
+    if (assistant.pending || !["error","cancelled","stalled"].includes(assistant.recoveryStatus) ||
+        !ownsFailedRecoveryPreview(conversation,assistant,owner,storageKey,requestId)) return null;
+    const area = document.createElement("aside");
+    area.className = "native-interrupted-preview";
+    const text = interruptedTextCache("read-worker",conversation.id,requestId);
+    if (text) {
+      const label = document.createElement("strong");
+      label.textContent = "未完成正文 · 未确认完整，仅供参考（最多 32000 字符）";
+      const preview = document.createElement("div");
+      preview.style.whiteSpace = "pre-wrap";
+      preview.style.overflowWrap = "anywhere";
+      preview.textContent = text;
+      area.append(label,preview);
+    } else {
+      const load = document.createElement("button");
+      load.type = "button";
+      load.className = "recovery-action";
+      load.textContent = "查看已保存的未完成正文";
+      load.addEventListener("click", async () => {
+        if (!ownsFailedRecoveryPreview(conversation,assistant,owner,storageKey,requestId)) return;
+        load.disabled = true;
+        try {
+          const response = await fetch("/api/user/chat/requests/" + encodeURIComponent(requestId) + "/recovery",
+            {method:"GET",credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}});
+          const payload = await response.json();
+          if (!ownsFailedRecoveryPreview(conversation,assistant,owner,storageKey,requestId)) return;
+          if (!response.ok || payload?.request_id !== requestId ||
+              !rememberFailedRecoveryPreview(conversation,assistant,payload,owner,storageKey)) {
+            toast("暂无可恢复的未完成正文"); return;
+          }
+          if (currentConversation() === conversation) renderMessages();
+        } catch {
+          if (ownsFailedRecoveryPreview(conversation,assistant,owner,storageKey,requestId))
+            toast("未完成正文暂时无法读取，可稍后重试");
+        } finally { load.disabled = false; }
+      });
+      area.appendChild(load);
+    }
+    return area;
   }
 
   function consumeNativeSseFrame(frame,requestId,onInterrupted) {
