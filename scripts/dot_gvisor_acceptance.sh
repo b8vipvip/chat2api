@@ -3,12 +3,81 @@
 # This is an actual runsc execution probe, not a static configuration check.
 set -euo pipefail
 
-: "\${DOT_CODE_IMAGE:?Set DOT_CODE_IMAGE to a pinned image digest}"
-: "\${DOT_BROWSER_IMAGE:?Set DOT_BROWSER_IMAGE to a pinned image digest}"
-: "\${DOT_BROWSER_SESSION_IMAGE:?Set DOT_BROWSER_SESSION_IMAGE to a pinned image digest}"
-: "\${DOT_DESKTOP_SESSION_IMAGE:?Set DOT_DESKTOP_SESSION_IMAGE to a pinned image digest}"
+: "${DOT_CODE_IMAGE:?Set DOT_CODE_IMAGE to a pinned image digest}"
+: "${DOT_BROWSER_IMAGE:?Set DOT_BROWSER_IMAGE to a pinned image digest}"
+: "${DOT_BROWSER_SESSION_IMAGE:?Set DOT_BROWSER_SESSION_IMAGE to a pinned image digest}"
+: "${DOT_DESKTOP_SESSION_IMAGE:?Set DOT_DESKTOP_SESSION_IMAGE to a pinned image digest}"
 
-docker info --format '{{json .Runtimes}}' | python3 -c '
+# Validate the entire candidate set before contacting Docker or starting any
+# probe. These are immutable, locally available images, not mutable tags.
+for image in "$DOT_CODE_IMAGE" "$DOT_BROWSER_IMAGE" "$DOT_BROWSER_SESSION_IMAGE" "$DOT_DESKTOP_SESSION_IMAGE"; do
+  if [[ ! "$image" =~ ^[a-zA-Z0-9][a-zA-Z0-9./:_-]*@sha256:[0-9a-f]{64}$ ]]; then
+    echo "FAIL: Dot image must be pinned by sha256 digest" >&2
+    exit 2
+  fi
+done
+
+# A broken daemon/runtime or a hung in-container resolver must not make this
+# acceptance probe wait forever. GNU timeout is required on the Linux host.
+probe_seconds="${DOT_GVISOR_PROBE_TIMEOUT_SECONDS:-90}"
+if [[ ! "$probe_seconds" =~ ^[1-9][0-9]{0,2}$ ]] || (( probe_seconds > 300 )); then
+  echo "FAIL: DOT_GVISOR_PROBE_TIMEOUT_SECONDS must be an integer from 1 to 300" >&2
+  exit 2
+fi
+if ! command -v timeout >/dev/null; then
+  echo "FAIL: GNU timeout is required to bound Docker acceptance probes" >&2
+  exit 2
+fi
+
+probe_label="chat2api.dot.acceptance-probe"
+probe_token=""
+probe_name=""
+
+cleanup_probe() {
+  local rc=$? identity id token
+  trap - EXIT
+  if [[ -n "$probe_name" ]]; then
+    # The Docker CLI may have timed out while the daemon kept the container.
+    # Inspect the unique name, then remove only the exact ID with our label;
+    # never remove by a name which may now identify another operator task.
+    if identity=$(timeout --kill-after=5s 15s docker inspect --type container \
+        --format '{{.Id}} {{index .Config.Labels "chat2api.dot.acceptance-probe"}}' "$probe_name" 2>/dev/null); then
+      read -r id token <<< "$identity"
+      if [[ "$id" =~ ^[0-9a-f]{64}$ && "$token" == "$probe_token" && "$identity" == "$id $token" ]]; then
+        if timeout --kill-after=5s 15s docker rm -f "$id" >/dev/null; then
+          echo "Cleaned up failed acceptance probe $probe_name" >&2
+        else
+          echo "WARNING: could not remove failed acceptance probe $probe_name; inspect it on the dedicated host" >&2
+        fi
+      else
+        echo "WARNING: cannot establish ownership of $probe_name; no container removed" >&2
+      fi
+    else
+      echo "WARNING: could not verify cleanup of $probe_name; inspect it on the dedicated host if it remains" >&2
+    fi
+  fi
+  exit "$rc"
+}
+trap cleanup_probe EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+run_probe() {
+  local rc
+  probe_token=$(python3 -c 'import uuid; print(uuid.uuid4().hex)')
+  probe_name="chat2api-dot-acceptance-$probe_token"
+  if timeout --kill-after=5s "${probe_seconds}s" docker run --rm \
+      --name "$probe_name" --label "$probe_label=$probe_token" "$@"; then
+    probe_name=""
+    probe_token=""
+  else
+    rc=$?
+    echo "FAIL: Docker acceptance probe $probe_name exited with status $rc" >&2
+    return "$rc"
+  fi
+}
+
+timeout --kill-after=5s "${probe_seconds}s" docker info --format '{{json .Runtimes}}' | python3 -c '
 import json,sys
 runtimes=json.load(sys.stdin)
 if not isinstance(runtimes,dict) or "runsc" not in runtimes:
@@ -75,24 +144,16 @@ print("PASS: writable task rootfs, unprivileged UID, zero capabilities and netwo
 '
 
 for image in "$DOT_CODE_IMAGE" "$DOT_BROWSER_IMAGE" "$DOT_BROWSER_SESSION_IMAGE"; do
-  if [[ ! "$image" =~ ^[a-zA-Z0-9][a-zA-Z0-9./:_-]*@sha256:[0-9a-f]{64}$ ]]; then
-    echo "FAIL: Dot image must be pinned by sha256 digest" >&2
-    exit 2
-  fi
   echo "Checking read-only gVisor isolation for $image"
-  docker run --rm --pull=never --runtime=runsc --network=none --read-only --init \
+  run_probe --pull=never --runtime=runsc --network=none --read-only --init \
     --cap-drop=ALL --security-opt=no-new-privileges --user=65532:65532 \
     --pids-limit=32 --memory=64m --memory-swap=64m --cpus=0.25 \
     --tmpfs /tmp:rw,nosuid,nodev,noexec,size=8m,mode=1777 \
     --entrypoint python3 "$image" -I -B -c "$readonly_probe"
 done
 
-if [[ ! "$DOT_DESKTOP_SESSION_IMAGE" =~ ^[a-zA-Z0-9][a-zA-Z0-9./:_-]*@sha256:[0-9a-f]{64}$ ]]; then
-  echo "FAIL: desktop image must be pinned by sha256 digest" >&2
-  exit 2
-fi
 echo "Checking writable task-scoped rootfs under gVisor for $DOT_DESKTOP_SESSION_IMAGE"
-docker run --rm --pull=never --runtime=runsc --network=none --init \
+run_probe --pull=never --runtime=runsc --network=none --init \
   --cap-drop=ALL --security-opt=no-new-privileges --user=65532:65532 \
   --pids-limit=128 --memory=512m --memory-swap=512m --cpus=1 \
   --tmpfs /tmp:rw,nosuid,nodev,noexec,size=96m,mode=1777 \

@@ -1,5 +1,15 @@
 # chat2api 版本契约
 
+## v0.22.413
+
+- #1210 Web Chat 恢复 HTTP/SSE 和中断归档遵循 256,000 字符正文预算；保留已验证兼容的 provisional 前缀、明确 stalled/unverified，不冒充 completed。
+- #1220 公开健康检查/根端点与运行时版本契约保持一致；运行时 SHA 仅来自独立小型普通文件、拒绝符号/硬链接和竞争替换，不能验证则返回空。
+- #1193 删除子 Worker 前后分别要求目标 Slot 的 systemd/进程/Profile/CDP 正向证明，身份或状态不明时拒绝删除/释放；Linux Worker Agent 升至 0.3.17，需按设备升级流程安全更新。
+- #1241 更新器容器发现和回滚身份预检 fail-closed；拒绝构建过程中身份改变，旧容器/镜像保留，严格失败检查。
+- #974 gVisor 验收探针有限超时、先核验所有摘要、仅清理本次探针容器；生产服务器现无 runsc，真实隔离验收仍待专用主机。
+- Server runtime、Chrome Bridge、Worker Bundle / manifest 统一为 0.22.413；Python package 0.7.4 与 Realtime Voice 协议不变。
+- 真实生产部署、Web Chat 登录态长正文、Worker 删除/回收、升级回滚和 gVisor 单独验收；CI 不替代实机。
+
 ## v0.22.412
 
 - 修复旧容器引用的 Docker image ID 已从本机镜像存储丢失时，更新器无法创建回滚快照的问题：核对运行容器身份后，从更新前源码提交读取对应 Dockerfile，导出容器 rootfs 并重建本地回滚镜像。
@@ -138,9 +148,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.412`
-- Chrome Bridge：`0.22.412`
-- Chrome Bundle / manifest：`0.22.412`
+- Server runtime / console：`0.22.413`
+- Chrome Bridge：`0.22.413`
+- Chrome Bundle / manifest：`0.22.413`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
@@ -172,14 +182,14 @@ GET /version
   "contract_version": 1,
   "server": {
     "package_version": "0.7.4",
-    "runtime_version": "0.22.412",
-    "expected_runtime_version": "0.22.412",
+    "runtime_version": "0.22.413",
+    "expected_runtime_version": "0.22.413",
     "entrypoint": "app.entry:app",
     "runtime_aligned": true
   },
   "chrome_bridge": {
-    "version": "0.22.412",
-    "bundle_version": "0.22.412",
+    "version": "0.22.413",
+    "bundle_version": "0.22.413",
     "multimodal_revision": 85
   },
   "protocols": {
