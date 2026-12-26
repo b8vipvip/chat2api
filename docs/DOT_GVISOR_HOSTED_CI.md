@@ -137,3 +137,25 @@ original processes remain alive, terminates only those temporary diagnostic
 children, and records process wait states and FD types (not contents).
 The original calculator assertion is unchanged and remains failed if no
 real changed window frame appears.
+
+## Controlled X11 bitmap-font differential
+
+Actual hosted diagnostics showed a live but unmapped Calculator window and
+the same-UID xcalc warning `Cannot convert string "8x13" to type FontStruct`.
+The desktop image adds only Debian's `xfonts-base` core bitmap font package;
+this is a candidate causal correction, not a claim that fonts alone solve
+window mapping.
+
+The hosted image builder reconstructs the exact previously failing desktop
+Dockerfile by removing only the new package and checks its known Git blob
+SHA before building a separate loopback-only digest-pinned old-font image
+from the same pinned Python base and source. The actual runner uses corrected
+private tmpfs ownership for both font variants. The old-font control must
+start real GUI IPC, show 8x13 absent, reproduce unchanged frame and unmapped
+Calculator with the exact font warning, then remove its task container.
+The corrected image must actually expose the 8x13 X server font and pass
+the unchanged actual visible calculator/frame gate, additionally verifying
+X11 map_state=2, stale input refusal and real teardown. Any unexpected
+old-font success, different baseline error, or still-unmapped corrected
+window remains a failed gate rather than a font-fix claim. Both image
+identities are logged and no production changes or host mounts occur.

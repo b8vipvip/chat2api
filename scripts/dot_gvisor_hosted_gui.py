@@ -124,7 +124,7 @@ try:
     focused=W();revert=I();focus(display,c.byref(focused),c.byref(revert))
     print(json.dumps({'root':root,'windows':rows,'focus':focused.value,
         'wm_check':prop('_NET_SUPPORTING_WM_CHECK'),'active':prop('_NET_ACTIVE_WINDOW'),
-        'fixed':fonts('fixed'),'helvetica':fonts('-*-helvetica-*-*-*-*-*-*-*-*-*-*-*-*'),
+        'fixed':fonts('fixed'),'bitmap_8x13':fonts('8x13'),'helvetica':fonts('-*-helvetica-*-*-*-*-*-*-*-*-*-*-*-*'),
         'font_paths':font_paths}))
 finally:close_display(display)
 """
@@ -168,7 +168,7 @@ for window in visible.get('stdout','').splitlines()[:12]:
         windows.append({'id':window,'name':command(['xdotool','getwindowname',window],160),
                         'geometry':command(['xdotool','getwindowgeometry','--shell',window],240),
                         'pid':command(['xdotool','getwindowpid',window],40)})
-xlib_report=command([sys.executable,'-I','-B','-c',sys.argv[1]],4000)
+xlib_report=command([sys.executable,'-I','-B','-c',sys.argv[1]],8000)
 out={'xlib':xlib_report,'uid':os.getuid(),'gid':os.getgid(),'display':os.environ.get('DISPLAY'),
      'known_processes':processes[:32],'active':active,'visible':visible,'windows':windows,
      'root_wm':command(['xprop','-root','_NET_SUPPORTING_WM_CHECK','_NET_ACTIVE_WINDOW']),
@@ -223,9 +223,123 @@ def jpeg_frame(result):
     raise AssertionError("No JPEG size marker")
 
 
+def exec_gui_metadata(name,owner,task,image,program,*args,timeout=45):
+    runner.rootfs_runtime.require_container_runtime(name,owner,task,image)
+    return subprocess.run(
+        ["docker","exec","--user","65532:65532","--env","DISPLAY=:97",
+         "--env","HOME=/home/dot/workspace","--env","XDG_CONFIG_HOME=/home/dot/.config",
+         "--env","XDG_RUNTIME_DIR=/home/dot/runtime","--env","XDG_CACHE_HOME=/home/dot/cache",
+         name,"python3","-I","-B","-c",program,*args],
+        capture_output=True,text=True,timeout=timeout)
+
+
+def xlib_state(name,owner,task,image):
+    report=exec_gui_metadata(name,owner,task,image,XLIB_DIAGNOSTIC,timeout=10)
+    assert report.returncode==0, "Synthetic Xlib state unavailable"
+    return json.loads(report.stdout)
+
+
+def diagnose_gui(name,owner,task,image):
+    report=exec_gui_metadata(name,owner,task,image,GUI_DIAGNOSTIC,XLIB_DIAGNOSTIC)
+    print("Synthetic live GUI diagnostic:",report.stdout[:20000],
+          "rc=",report.returncode,"stderr=",report.stderr[:1000],flush=True)
+    assert report.returncode==0, "Synthetic GUI diagnostic failed"
+    return json.loads(report.stdout)
+
+
+def calculator_windows(state):
+    return [row for row in state["windows"]
+            if "calculator" in row["title"].lower() or "xcalc" in row["title"].lower()]
+
+
+def old_font_baseline(image, candidate):
+    """Actual controlled baseline: old exact source image, corrected ownership."""
+    assert image != candidate and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./:_-]*@sha256:[0-9a-f]{64}",image)
+    owner=uuid.uuid4().hex+uuid.uuid4().hex
+    task=str(uuid.uuid4())
+    tag=checkpoint.image_tag(owner,task)
+    names=[]
+    labels={"chat2api.dot.desktop":"1","chat2api.dot.owner":owner,
+            "chat2api.dot.task":task,"chat2api.dot.base_image":image}
+    original=runner.start_session_process
+    def record_start(command,name):
+        names.append(name)
+        return original(command,name)
+
+    def remove_owned(name):
+        result=subprocess.run(["docker","inspect","--type","container",name],
+                              capture_output=True,text=True,timeout=15)
+        if result.returncode:
+            if "No such" in result.stderr:
+                return
+            raise RuntimeError("Cannot inspect old-font synthetic desktop for cleanup")
+        row,=json.loads(result.stdout)
+        assert row["Name"]=="/"+name
+        assert all(row["Config"]["Labels"].get(k)==v for k,v in labels.items())
+        assert re.fullmatch(r"[0-9a-f]{64}",row["Id"])
+        docker("rm","-f",row["Id"])
+
+    with tempfile.TemporaryDirectory(prefix="dot-hosted-old-font-") as directory:
+        key=Path(directory)/"key";key.write_bytes(os.urandom(32));key.chmod(0o600)
+        state=Path(directory)/"state";state.mkdir(mode=0o700)
+        update={"DOT_DESKTOP_SESSION_IMAGE":image,"DOT_DESKTOP_SESSION_ENABLED":"1",
+                "DOT_DESKTOP_PERSISTENCE_ENABLED":"1","DOT_DESKTOP_ROOTFS_ENABLED":"1",
+                "DOT_DESKTOP_ROOTFS_RUNTIME":"runsc-dot-rootfs",
+                "DOT_DESKTOP_STATE_DIR":str(state),"DOT_DESKTOP_STATE_KEY_FILE":str(key)}
+        previous={k:os.environ.get(k) for k in update}
+        os.environ.update(update)
+        runner.DESKTOP_ROOTFS_IMAGE_READY=lifecycle.image_supports_rootfs(image)
+        assert runner.DESKTOP_ROOTFS_IMAGE_READY
+        assert runner.require_desktop_rootfs_runtime(startup=True)=="runsc-dot-rootfs"
+        runner.start_session_process=record_start
+        try:
+            def command(tool,args=None):
+                return runner.desktop_command(owner,task,tool,args or {},manual=True)
+            initial=jpeg_frame(command("start"))
+            live=runner.DESKTOP_SESSIONS[owner]["name"]
+            before=xlib_state(live,owner,task,image)
+            print("Controlled old-font pre-launch availability:",
+                  json.dumps({"8x13":before["bitmap_8x13"],"font_paths":before["font_paths"]}),flush=True)
+            assert not before["bitmap_8x13"], "Old-font image unexpectedly supplies 8x13"
+            result=command("open_app",{"app":"calculator"})
+            deadline=time.monotonic()+8
+            while time.monotonic()<deadline:
+                assert jpeg_frame(result)==initial, "Old-font calculator unexpectedly changed the GUI frame"
+                assert not result["data"][0]["active_window"], "Old-font calculator unexpectedly became active"
+                time.sleep(.2)
+                result=command("observe")
+            report=diagnose_gui(live,owner,task,image)
+            info=json.loads(report["xlib"]["stdout"])
+            assert report["xlib"]["rc"]==0
+            windows=calculator_windows(info)
+            assert windows and all(row["map_state"]==0 for row in windows)
+            assert not info["bitmap_8x13"]
+            assert 'Cannot convert string "8x13" to type FontStruct' in report["direct_xcalc"]["stderr"]
+            print("PASS: controlled old-font image exact 8x13 warning + unmapped Calculator + unchanged frame",flush=True)
+            command("delete_task_state")
+            assert owner not in runner.DESKTOP_SESSIONS
+            gone=subprocess.run(["docker","inspect","--type","container",live],
+                                capture_output=True,text=True,timeout=15)
+            assert gone.returncode!=0 and "No such" in gone.stderr
+        finally:
+            runner.start_session_process=original
+            if owner in runner.DESKTOP_SESSIONS:
+                runner.close_session(owner,sessions=runner.DESKTOP_SESSIONS)
+            for name in names:
+                remove_owned(name)
+            if lifecycle._inspect_image_for_cleanup(tag) is not None:
+                lifecycle._verify_image(tag,owner,task,image)
+                lifecycle.remove_owned_image(owner,task)
+            checkpoint.clear_snapshot(state,owner,task)
+            for k,v in previous.items():
+                if v is None:os.environ.pop(k,None)
+                else:os.environ[k]=v
+
+
 def main():
     assert docker("context","inspect","--format","{{.Endpoints.docker.Host}}")=="unix:///var/run/docker.sock"
     image=os.environ["DOT_DESKTOP_SESSION_IMAGE"]
+    old_font_baseline(os.environ["DOT_HOSTED_OLD_FONT_DESKTOP_IMAGE"],image)
     owner=uuid.uuid4().hex+uuid.uuid4().hex
     task=str(uuid.uuid4())
     tag=checkpoint.image_tag(owner,task)
@@ -316,6 +430,11 @@ def main():
                 return runner.desktop_command(owner,task,tool,args or {},manual=True)
             initial=jpeg_frame(command("start"))
             print("PASS: real runner IPC desktop start (800x450 JPEG)",flush=True)
+            live=runner.DESKTOP_SESSIONS[owner]["name"]
+            before=xlib_state(live,owner,task,image)
+            print("Candidate font availability:",
+                  json.dumps({"8x13":before["bitmap_8x13"],"font_paths":before["font_paths"]}),flush=True)
+            assert before["bitmap_8x13"], "Candidate lacks required X11 8x13 bitmap font"
             result=command("open_app",{"app":"calculator"})
             deadline=time.monotonic()+8
             observations=[]
@@ -332,19 +451,13 @@ def main():
                 print("Calculator frame/active-window observations:",json.dumps(observations),flush=True)
                 try:
                     live=runner.DESKTOP_SESSIONS[owner]["name"]
-                    runner.rootfs_runtime.require_container_runtime(live,owner,task,image)
-                    report=subprocess.run(
-                        ["docker","exec","--user","65532:65532","--env","DISPLAY=:97",
-                         "--env","HOME=/home/dot/workspace","--env","XDG_CONFIG_HOME=/home/dot/.config",
-                         "--env","XDG_RUNTIME_DIR=/home/dot/runtime","--env","XDG_CACHE_HOME=/home/dot/cache",
-                         live,"python3","-I","-B","-c",GUI_DIAGNOSTIC,XLIB_DIAGNOSTIC],
-                        capture_output=True,text=True,timeout=45)
-                    print("Synthetic live GUI diagnostic:",report.stdout[:14000],
-                          "rc=",report.returncode,"stderr=",report.stderr[:1000],flush=True)
+                    diagnose_gui(live,owner,task,image)
                 except Exception as diagnostic_error:
                     print("Synthetic GUI diagnostic incomplete:",type(diagnostic_error).__name__,flush=True)
                 raise AssertionError("Calculator did not present a real changed GUI frame")
-            print("PASS: real calculator window and changed GUI frame",flush=True)
+            visible=xlib_state(live,owner,task,image)
+            assert any(row["map_state"]==2 for row in calculator_windows(visible))
+            print("PASS: real mapped calculator window and changed GUI frame",flush=True)
             stale=command("click",{"x":1,"y":1,"frame_sha256":"0"*64})
             jpeg_frame(stale)
             assert stale["data"][0]["action_applied"] is False

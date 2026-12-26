@@ -109,6 +109,20 @@ class DotGvisorHostedTests(unittest.TestCase):
             self.assertNotIn(forbidden, src)
         self.assertRegex(src, r"actions/checkout@[0-9a-f]{40}")
 
+    def test_gui_control_uses_verified_old_font_dockerfile_and_candidate(self):
+        src = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("sed 's/ xfonts-base / /'", src)
+        self.assertIn("a578ecb9269741ff681ff4eb9b2f5143027109a1", src)
+        self.assertIn('git hash-object "$old_font_dockerfile"', src)
+        self.assertIn("DOT_HOSTED_OLD_FONT_DESKTOP_IMAGE", src)
+        dockerfile = (ROOT / "dot_compute" / "Dockerfile.desktop").read_text(encoding="utf-8")
+        self.assertEqual(dockerfile.count(" xfonts-base "), 1)
+        harness = (ROOT / "scripts" / "dot_gvisor_hosted_gui.py").read_text(encoding="utf-8")
+        self.assertIn("controlled old-font image", harness)
+        self.assertIn("Old-font image unexpectedly supplies 8x13", harness)
+        self.assertIn("Candidate lacks required X11 8x13 bitmap font", harness)
+        self.assertIn('row["map_state"]==2', harness)
+
 
 if __name__ == "__main__":
     unittest.main()

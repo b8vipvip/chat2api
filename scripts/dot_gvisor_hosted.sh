@@ -152,6 +152,16 @@ DOT_BROWSER_SESSION_IMAGE=$(build_candidate session dot_compute/Dockerfile.sessi
 export DOT_BROWSER_SESSION_IMAGE
 DOT_DESKTOP_SESSION_IMAGE=$(build_candidate desktop dot_compute/Dockerfile.desktop)
 export DOT_DESKTOP_SESSION_IMAGE
+# Controlled old-font differential: reconstruct the exact earlier Dockerfile
+# by removing ONLY the added bitmap-font package. Require its known Git blob
+# digest before building either GUI comparison against this baseline.
+old_font_dockerfile="$scratch/Dockerfile.desktop.old-font"
+[[ "$(grep -Fc ' xfonts-base ' dot_compute/Dockerfile.desktop)" == 1 ]]
+sed 's/ xfonts-base / /' dot_compute/Dockerfile.desktop > "$old_font_dockerfile"
+[[ "$(git hash-object "$old_font_dockerfile")" == a578ecb9269741ff681ff4eb9b2f5143027109a1 ]]
+DOT_HOSTED_OLD_FONT_DESKTOP_IMAGE=$(build_candidate desktop-old-font "$old_font_dockerfile")
+export DOT_HOSTED_OLD_FONT_DESKTOP_IMAGE
+printf 'Verified old-font Dockerfile blob=%s candidate=%s\n' "$(git hash-object "$old_font_dockerfile")" "$DOT_HOSTED_OLD_FONT_DESKTOP_IMAGE"
 
 # Preserve exact provenance in job logs. A failing probe cannot print PASS
 # or write a successful job summary; never substitute runc for this probe.
@@ -163,6 +173,7 @@ bash scripts/dot_gvisor_acceptance.sh
 # The pinned candidate is already pulled locally. Pass only that immutable
 # identity to the separate hosted rootfs gate; the loopback registry is then
 # removed and no network registry is required during rootfs restoration.
-printf 'DOT_DESKTOP_SESSION_IMAGE=%s\n' "$DOT_DESKTOP_SESSION_IMAGE" >> "$GITHUB_ENV"
+printf 'DOT_DESKTOP_SESSION_IMAGE=%s\nDOT_HOSTED_OLD_FONT_DESKTOP_IMAGE=%s\n' \
+  "$DOT_DESKTOP_SESSION_IMAGE" "$DOT_HOSTED_OLD_FONT_DESKTOP_IMAGE" >> "$GITHUB_ENV"
 printf '%s\n' 'Hosted candidate isolation passed; NOT production compute-host acceptance.' \
   >> "$GITHUB_STEP_SUMMARY"
