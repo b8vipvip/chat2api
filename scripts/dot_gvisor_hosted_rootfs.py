@@ -150,7 +150,7 @@ def main():
     if ((negative, runtime) not in {("1", "runsc"), ("0", "runsc-dot-rootfs")}):
         raise RuntimeError("Default mode requires explicit negative test; positive mode requires dedicated alias")
     runtime_config = json.loads(docker("info", "--format", "{{json .Runtimes}}"))
-    expected_path = "/opt/chat2api-hosted-gvisor/runsc"
+    expected_path = "/usr/libexec/chat2api-hosted-gvisor/runsc"
     default = runtime_config.get("runsc")
     selected = runtime_config.get(runtime)
     if (not isinstance(default, dict) or not isinstance(selected, dict)

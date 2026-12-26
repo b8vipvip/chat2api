@@ -47,8 +47,8 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$RUNNER_OS" = Linux
           test "$RUNNER_ARCH" = X64
-          sudo /opt/chat2api-hosted-gvisor/runsc install --runtime=runsc-dot-rootfs -- --overlay2=none
+          sudo /usr/libexec/chat2api-hosted-gvisor/runsc install --runtime=runsc-dot-rootfs -- --overlay2=none
           sudo systemctl reload docker
-          sudo python3 -c 'import json; r=json.load(open("/etc/docker/daemon.json"))["runtimes"]["runsc-dot-rootfs"]; assert r["path"]=="/opt/chat2api-hosted-gvisor/runsc" and r["runtimeArgs"]==["--overlay2=none"]; print("PASS: dedicated verified rootfs runtime args")'
+          sudo python3 -c 'import json; r=json.load(open("/etc/docker/daemon.json"))["runtimes"]["runsc-dot-rootfs"]; assert r["path"]=="/usr/libexec/chat2api-hosted-gvisor/runsc" and r["runtimeArgs"]==["--overlay2=none"]; print("PASS: dedicated verified rootfs runtime args")'
           python3 -m scripts.dot_gvisor_hosted_rootfs
           echo 'Hosted dedicated runsc encrypted rootfs lifecycle passed; NOT production acceptance.' >> "$GITHUB_STEP_SUMMARY"
