@@ -440,11 +440,33 @@ try_release_images() {
   tag="$(git -C "$APP_DIR" tag --points-at "$TARGET_COMMIT" --list 'v*' | head -n 1)" || return 1
   [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
   manifest="$(mktemp)" || return 1
-  if ! curl -fsSL --connect-timeout 8 --max-time 30 \
-      "https://github.com/b8vipvip/chat2api/releases/download/$tag/images.json" -o "$manifest"; then
-    rm -f "$manifest"
-    return 1
-  fi
+  # A short transient connection timeout should not skip the immutable
+  # release path altogether. All attempts share the former 30s total
+  # transport budget, including retry delay. Do not retry HTTP errors or
+  # invalid metadata; only curl timeout (28) is eligible.
+  local manifest_deadline=$((SECONDS + 30)) manifest_remaining manifest_attempt=1 manifest_rc
+  while true; do
+    # SECONDS has integer resolution; reserve one second so its rounding
+    # cannot extend the original transport budget.
+    manifest_remaining=$((manifest_deadline - SECONDS - 1))
+    if (( manifest_remaining <= 0 )) || ! : > "$manifest"; then
+      rm -f "$manifest"
+      return 1
+    fi
+    if curl -fsSL --connect-timeout 8 --max-time "$manifest_remaining" \
+        "https://github.com/b8vipvip/chat2api/releases/download/$tag/images.json" -o "$manifest"; then
+      break
+    else
+      manifest_rc=$?
+    fi
+    if (( manifest_rc != 28 || manifest_attempt >= 3 || manifest_deadline - SECONDS <= 2 )); then
+      rm -f "$manifest"
+      return 1
+    fi
+    manifest_attempt=$((manifest_attempt + 1))
+    log "release image manifest transport timed out; retrying within original 30s budget (attempt $manifest_attempt/3)"
+    sleep 1 || { rm -f "$manifest"; return 1; }
+  done
   # Set only on this child, including explicit default zero: inherited host
   # environment must never opt another queued request or rollback into Engine.
   if ! verified="$(CHAT2API_UPDATE_ENGINE_PROGRESS="$engine_progress" python3 "$APP_DIR/scripts/chat2api_image_manifest.py" "$manifest" "$TARGET_COMMIT" "$tag" --pull)"; then

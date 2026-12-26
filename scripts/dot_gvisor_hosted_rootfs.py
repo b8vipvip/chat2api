@@ -180,6 +180,7 @@ def main():
         assert runner.require_desktop_rootfs_runtime(startup=True) == runtime
         print("PASS: production dedicated rootfs runtime verification", flush=True)
     names = []
+    other_labels = {}
     marker = "/home/dot/workspace/hosted-proof.txt"
     transient = "/tmp/hosted-proof-excluded.txt"
 
@@ -229,7 +230,8 @@ def main():
                 return
             raise RuntimeError("Container cleanup inspection failed")
         row, = json.loads(result.stdout)
-        if row["Name"] != "/" + name or any(row["Config"]["Labels"].get(k) != v for k,v in labels.items()):
+        expected_labels=other_labels.get(name,labels)
+        if row["Name"] != "/" + name or any(row["Config"]["Labels"].get(k) != v for k,v in expected_labels.items()):
             raise RuntimeError("Refusing foreign container cleanup")
         identity = row["Id"]
         assert re.fullmatch(r"[0-9a-f]{64}", identity)
@@ -333,10 +335,45 @@ def main():
             key_file.chmod(0o600)
             os.environ["DOT_DESKTOP_STATE_DIR"]=str(directory)
             os.environ["DOT_DESKTOP_STATE_KEY_FILE"]=str(key_file)
+            late_id=lifecycle.inspect_desktop_container(late_name)["container_id"]
+            # Controlled old behavior on the exact same real container: the
+            # prior deletion had no orphan scan, so omit only the newly added
+            # removal helper. It must ACK while the actual full ID survives.
+            remove_exact=lifecycle.remove_owned_task_containers
+            lifecycle.remove_owned_task_containers=lambda candidate_owner,candidate_task:[]
+            try:
+                old_ack=runner.desktop_command(owner,task,"delete_task_state",{},manual=True)
+            finally:
+                lifecycle.remove_owned_task_containers=remove_exact
+            assert old_ack["ok"] is True and runner.desktop_task_retired(owner,task)
+            old_orphan=lifecycle.inspect_owned_task_container_id(late_id,owner,task)
+            assert old_orphan["name"]==late_name
+            assert docker("inspect","--format","{{.State.Running}}",late_id)=="true"
+            print("CONTROL: old omitted orphan cleanup ACKed while real exact task container remained running:",late_id,flush=True)
+
+            # Same owner, distinct task: actual unrelated container must stay
+            # alive when the exact retired task cleanup retries.
+            other_task=str(uuid.uuid4())
+            other_name="dot-"+uuid.uuid4().hex
+            names.append(other_name)
+            other_labels[other_name]={**labels,lifecycle.TASK_LABEL:other_task}
+            other_argv=runner.desktop_sandbox_command(other_name,image,owner,other_task,image)
+            idx=other_argv.index(image)
+            docker(*other_argv[1:idx],"--detach",image,"--signal=KILL","900s",
+                   "python3","-I","-B","-c","import time; time.sleep(900)")
+            other_id=lifecycle.inspect_desktop_container(other_name)["container_id"]
             retired=runner.desktop_command(owner,task,"delete_task_state",{},manual=True)
             assert retired["ok"] is True and runner.desktop_task_retired(owner,task)
             assert not current.exists() and not previous.exists()
             assert lifecycle._inspect_image_for_cleanup(tag) is None
+            gone=subprocess.run(["docker","inspect","--type","container",late_id],
+                                capture_output=True,text=True,timeout=20)
+            assert gone.returncode!=0 and "No such" in gone.stderr
+            other_info=lifecycle.inspect_owned_task_container_id(other_id,owner,other_task)
+            assert other_info["name"]==other_name
+            assert docker("inspect","--format","{{.State.Running}}",other_id)=="true"
+            assert not lifecycle.list_owned_task_container_ids(owner,task)
+            print("PASS: actual exact retired orphan ID absent; unrelated real same-owner different-task ID still running",flush=True)
             try:
                 runner.save_verified_desktop_rootfs(late_name,directory,key,owner,task,image)
             except runner.SessionMissing:

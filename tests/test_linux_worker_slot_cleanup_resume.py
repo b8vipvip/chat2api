@@ -15,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_child_cleanup_survives_restart_disconnect_and_partial_revoke(tmp_path):
     env = dict(os.environ, CHAT2API_DATA_DIR=str(tmp_path), PYTHONPATH=str(ROOT),
                CHAT2API_PAIRING_CODE="", CHAT2API_ADMIN_PASSWORD="Fixture-WorkerCleanup-Only")
-    for step in ["reserve", "lost-ack", "verified", "finish"]:
+    for step in ["reserve", "lost-ack", "false-ack", "verified",
+                 "legacy-checkpoint", "legacy-false-ack", "legacy-reverified", "finish"]:
         subprocess.run([sys.executable, str(Path(__file__).resolve()), step], cwd=ROOT, env=env,
                        timeout=35, check=True)
 
@@ -93,8 +94,24 @@ def scenario(step):
         assert workers[primary]["extension_client_id"] == ids[0]
         assert state.registry.removing_worker_clients == {ids[1]}
         assert workers[child]["slot_cleanup"]["worker_id"] == child
+        if step == "legacy-checkpoint":
+            # Simulate the precise old-release checkpoint after some stores
+            # were already revoked, but before the Worker row could commit.
+            job = workers[child]["slot_cleanup"]
+            assert job["phase"] == "cleanup_verified" and job["host_cleanup_verified"] is True
+            assert not state.pairings.get(pairing_id) and ids[1] not in state.registry.clients
+            job.pop("receipt_version")
+            job.pop("host_cleanup_verified")
+            state.linux_workers._save()
+            pending = api("admin/linux-workers/" + child + "?resume=1", method="DELETE")
+            assert pending["pending"] and not pending["deleted"]
+            assert workers[child]["slot_cleanup"]["legacy_verified_recheck"] is True
+            assert workers[child]["slot_cleanup"]["phase"] == "cleanup_pending"
+            return
         if step == "finish":
             assert workers[child]["slot_cleanup"]["phase"] == "cleanup_verified"
+            assert workers[child]["slot_cleanup"]["receipt_version"] == 1
+            assert workers[child]["slot_cleanup"]["host_cleanup_verified"] is True
             assert not state.pairings.get(pairing_id)
             # A read/prepare cannot recreate the authorization in this gap.
             before = api("admin/linux-devices")["data"][0]
@@ -115,7 +132,7 @@ def scenario(step):
                               "result": {"ok": True, "worker_id": replacement["worker_id"], "worker_slot": 2}})
             return
 
-        if step == "verified":
+        if step in {"verified", "legacy-reverified"}:
             original_save = state.linux_workers._save
             def interrupt_final_save():
                 if child not in workers:
@@ -128,11 +145,25 @@ def scenario(step):
             assert msg["arguments"] == {"worker_id": child, "worker_slot": 2}
             if step == "lost-ack":
                 return  # Drop the socket with the host outcome still unknown.
-            ws.send_json({"type": "command.result", "request_id": msg["request_id"],
-                          "result": {"ok": True, "worker_id": child, "worker_slot": 2, "already_removed": True}})
+            receipt = {"ok": True, "worker_id": child, "worker_slot": 2, "already_removed": True}
+            if step not in {"false-ack", "legacy-false-ack"}:
+                receipt["host_cleanup_verified"] = True
+            ws.send_json({"type": "command.result", "request_id": msg["request_id"], "result": receipt})
             wait_until(lambda: primary not in state.worker_authorizations.tasks)
-            assert workers[child]["slot_cleanup"]["phase"] == "cleanup_verified"
-            assert not state.pairings.get(pairing_id) and ids[1] not in state.registry.clients
+            job = workers[child]["slot_cleanup"]
+            if step in {"false-ack", "legacy-false-ack"}:
+                assert job["phase"] == "cleanup_pending" and "host_cleanup_verified" not in job
+                assert state.registry.removing_worker_clients == {ids[1]}
+                if step == "false-ack":
+                    assert state.pairings.get(pairing_id).bound_client_id == ids[1]
+                    assert ids[1] in state.registry.clients
+                else:
+                    assert job["legacy_verified_recheck"] is True
+                    assert not state.pairings.get(pairing_id) and ids[1] not in state.registry.clients
+            else:
+                assert job["phase"] == "cleanup_verified" and job["receipt_version"] == 1
+                assert job["host_cleanup_verified"] is True
+                assert not state.pairings.get(pairing_id) and ids[1] not in state.registry.clients
             assert workers[primary]["extension_client_id"] == ids[0]
 
 

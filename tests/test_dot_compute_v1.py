@@ -2907,6 +2907,7 @@ def test_deleted_desktop_task_closes_session_even_if_rootfs_image_cleanup_fails(
     monkeypatch.setattr(runner,"DESKTOP_SESSIONS",{owner:session})
     monkeypatch.setattr(runner,"desktop_checkpoint",lambda *args,**kwargs:[])
     monkeypatch.setattr(runner,"desktop_rootfs_clear_snapshot",lambda *args,**kwargs:0)
+    monkeypatch.setattr(runner.rootfs_lifecycle,"remove_owned_task_containers",lambda *args,**kwargs:[])
     def fail_remove(*args,**kwargs):
         raise runner.rootfs_lifecycle.RootfsLifecycleError("docker unavailable")
     monkeypatch.setattr(runner,"desktop_rootfs_remove_image",fail_remove)

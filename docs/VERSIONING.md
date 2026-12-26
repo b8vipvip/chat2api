@@ -1,5 +1,13 @@
 # chat2api 版本契约
 
+## v0.22.424
+
+- #1241 .422真实官方升级在正式不可变镜像清单的curl单次8秒连接超时后立即回退，未执行任一镜像pull。仅对同一正式清单URL的curl exit28最多3次，共用原30秒总运输预算及短延期、每次清空私有临时文件，HTTP/其它错误和内容完整性拒绝不重试；保持精确tag/source/digest/OCI/platform、准备与回滚保护和本地BuildKit缓存路径。
+- #1193 中心端只有在当前controller已经证明精确slot的主机环境清理、且具备严格类型和匹配worker/slot的独立host_cleanup_verified正向回执时，才能退役或重新配发孤儿slot；旧身份或不完整回执、旧持久化cleanup_verified阶段重启，必须按原durable identity重新确认、缺证维持待清理和授权，不自动扩大操作或撤销。当前Agent三种成功路径已有proof，Agent版本不变。实际生产未执行物理删除。
+- #974 .423精确真实源码复现退役任务返回成功后本地受控孤儿子进程仍然存在（Docker边界合成）。只按精确任务标签查询完整immutable容器ID，再核对owner/task/name/base/runtime、按ID清除及最终集合为空，保持不同任务容器。rootfs创建同一生命周期锁内先持久化私有startup-pending凭据，首次实际IPC及确定身份后方可清除；未知创建/管道失败或未证实清理跨重启均不确认删除，唯实际精确ID移除才解除，不TTL自动清除，不改变普通非rootfs工作流。专用hosted实际容器、首IPC回执及隔离门禁仍待精确候选验证。
+- Server runtime、Chrome Bridge、Worker Bundle / manifest同步升级至0.22.424；Linux Worker Agent 0.3.20、Python package 0.7.4、Realtime Voice协议不变。
+- 正式发布须准确独立与联合CI、生产镜像和适用真实hosted验收通过；使用官方安全更新入口和旧镜像回滚，真实新请求核验，不将模拟测试当实机。
+
 ## v0.22.423
 
 - #974 D07 真实合成加密文件及跨进程复现退休任务的清理错误被吞掉、迟到 commit/load 在删除确认后重建 snapshot 或镜像标签。独立生命周期锁按精准任务身份派生最多256个私有固定stripe，保持现有任务tombstone、目录/锁文件身份和加密存储权限门禁，序列化共享 Docker commit/load 与清理；清理失败返回失败、仍尝试精确镜像清理和关闭当前owned session，不扩大删除范围。专用hosted gVisor独立证据通过，生产共享runsc及孤儿容器即时回收未验收。

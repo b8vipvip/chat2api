@@ -59,7 +59,8 @@ class RootfsDeletion(unittest.TestCase):
         return self.snapshot()
 
     def delete(self):
-        with patch.object(runner,"desktop_rootfs_remove_image",side_effect=self.remove_tag):
+        with patch.object(runner,"desktop_rootfs_remove_image",side_effect=self.remove_tag), \
+                patch.object(runner.rootfs_lifecycle,"remove_owned_task_containers",return_value=[]):
             return runner.desktop_command(OWNER,TASK,"delete_task_state",{},manual=True)
 
     def no_state(self):

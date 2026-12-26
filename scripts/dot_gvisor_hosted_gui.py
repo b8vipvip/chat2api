@@ -368,7 +368,7 @@ def controlled_gui_trial(image, candidate, *, expect_old, stabilize, without_rea
     labels={"chat2api.dot.desktop":"1","chat2api.dot.owner":owner,
             "chat2api.dot.task":task,"chat2api.dot.base_image":image}
     original=runner.start_session_process
-    def record_start(command,name):
+    def record_start(command,name,**kwargs):
         names.append(name)
         if without_readiness:
             # Synthetic control only: exact same image and sandbox argv, but
@@ -379,7 +379,7 @@ def controlled_gui_trial(image, candidate, *, expect_old, stabilize, without_rea
                     "d=importlib.util.module_from_spec(s);s.loader.exec_module(d); "
                     "d.Desktop.wait_window_manager_ready=lambda self,wm:None; d.main()")
             command=command[:-1]+["-c",loader]
-        return original(command,name)
+        return original(command,name,**kwargs)
 
     def remove_owned(name):
         result=subprocess.run(["docker","inspect","--type","container",name],
@@ -541,9 +541,9 @@ def main():
         assert runner.DESKTOP_ROOTFS_IMAGE_READY
         assert runner.require_desktop_rootfs_runtime(startup=True)=="runsc-dot-rootfs"
         original=runner.start_session_process
-        def record_start(command,name):
+        def record_start(command,name,**kwargs):
             names.append(name)
-            return original(command,name)
+            return original(command,name,**kwargs)
         runner.start_session_process=record_start
         try:
             run_probe(old=True)
@@ -562,6 +562,9 @@ def main():
             result=command("start")
             jpeg_frame(result)
             print("PASS: real runner IPC desktop start (800x450 JPEG)",flush=True)
+            assert runner.desktop_rootfs_pending_start(state,owner,task) is None
+            assert not runner.desktop_rootfs_pending_path(state,owner,task).exists()
+            print("PASS: actual first IPC and live immutable identity resolved durable startup receipt",flush=True)
             live=runner.DESKTOP_SESSIONS[owner]["name"]
             before=xlib_state(live,owner,task,image)
             print("Candidate font availability:",
