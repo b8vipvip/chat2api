@@ -1,6 +1,10 @@
 import asyncio
 import json
 import logging
+import os
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -102,3 +106,110 @@ def test_console_query_redaction_preserves_uvicorn_formatter_arguments():
         record = logging.LogRecord(name, logging.INFO, "", 1, fmt, args, None)
         assert _transport_filter.filter(record)
         assert "hidden" not in record.getMessage() and len(record.args) == len(args)
+
+
+def _exercise_worker_connection_generation(app):
+    """Exercise the actual ingress and registry without external sockets."""
+    class Socket:
+        def __init__(self):
+            self.incoming = asyncio.Queue()
+            self.outgoing = asyncio.Queue()
+
+        async def accept(self):
+            pass
+
+        async def close(self, code=1000, reason=None):
+            self.incoming.put_nowait(WebSocketDisconnect(code))
+
+        async def send_json(self, payload):
+            self.outgoing.put_nowait(payload)
+
+        async def receive_json(self):
+            message = await self.incoming.get()
+            if isinstance(message, Exception):
+                raise message
+            return message
+
+    async def scenario():
+        registry = app.state.registry
+        cid, token = await registry.register("worker", "Chrome", "1.0", {})
+        endpoint = next(route.endpoint for route in app.routes
+                        if getattr(route, "path", None) == "/ws/extensions/{client_id}")
+        old = Socket()
+        old_task = asyncio.create_task(endpoint(old, cid, token))
+        try:
+            assert (await asyncio.wait_for(old.outgoing.get(), 2))["type"] == "server.hello"
+            guard = registry.socket_guards[cid]
+            for _ in range(2):
+                old.incoming.put_nowait({"type": "heartbeat"})
+                assert (await asyncio.wait_for(old.outgoing.get(), 2))["type"] == "heartbeat.ack"
+            assert guard.generation == 1
+            prior_heartbeat = (guard.last_heartbeat, guard.heartbeat_gap_ms)
+
+            # Durable credential acknowledgement fails before socket install.
+            # The still-current predecessor's generation and heartbeat are
+            # unchanged even though another admission credit was consumed.
+            registry.unacknowledged_worker_registrations[cid] = {"synthetic": True}
+            async def failed_save():
+                raise OSError("synthetic durable attach failure")
+            failed = Socket()
+            with patch.object(registry, "save", side_effect=failed_save):
+                await asyncio.wait_for(endpoint(failed, cid, token), 2)
+            assert registry.sockets[cid] is old
+            assert failed.outgoing.empty()
+            assert guard.generation == 1
+            assert guard.replacements == 0
+            assert (guard.last_heartbeat, guard.heartbeat_gap_ms) == prior_heartbeat
+            assert cid in registry.unacknowledged_worker_registrations
+
+            # A genuine replacement advances only at installation, resetting
+            # heartbeat evidence and retaining exact-socket detach ownership.
+            replacement = Socket()
+            replacement_task = asyncio.create_task(endpoint(replacement, cid, token))
+            try:
+                assert (await asyncio.wait_for(replacement.outgoing.get(), 2))["type"] == "server.hello"
+                await asyncio.wait_for(old_task, 2)
+                assert registry.sockets[cid] is replacement
+                assert guard.generation == 2
+                assert guard.replacements == 1
+                assert guard.last_heartbeat is None and guard.heartbeat_gap_ms is None
+                replacement.incoming.put_nowait({"type": "heartbeat"})
+                assert (await asyncio.wait_for(replacement.outgoing.get(), 2))["type"] == "heartbeat.ack"
+                assert guard.last_heartbeat is not None
+            finally:
+                await replacement.close()
+                await asyncio.wait_for(replacement_task, 2)
+        finally:
+            if not old_task.done():
+                await old.close()
+                await asyncio.wait_for(old_task, 2)
+            if registry._telemetry_timer is not None:
+                registry._telemetry_timer.cancel()
+
+    asyncio.run(scenario())
+
+
+def test_failed_worker_attach_does_not_advance_live_generation(tmp_path):
+    app = create_app(Settings(CHAT2API_DATA_DIR=tmp_path, CHAT2API_API_KEY="test-key"))
+    _exercise_worker_connection_generation(app)
+
+
+def test_production_entry_generation_survives_attach_wrappers(tmp_path):
+    # Linux bridge, request stall and model-management wrap attach without
+    # returning a value. The socket-bound diagnostic receipt must survive the
+    # complete production entry composition without changing these contracts.
+    script = (
+        "from app.entry import app\n"
+        "import runpy\n"
+        "runpy.run_path('tests/test_worker_storm_guard.py')"
+        "['_exercise_worker_connection_generation'](app)\n"
+    )
+    env = os.environ.copy()
+    env.update(CHAT2API_DATA_DIR=str(tmp_path / "entry-data"), CHAT2API_API_KEY="synthetic-entry-key")
+    for name in ("WEB_CONCURRENCY", "UVICORN_WORKERS", "GUNICORN_WORKERS"):
+        env.pop(name, None)
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[1],
+        env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

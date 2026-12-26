@@ -342,6 +342,7 @@ class ClientRegistry:
         )
 
     async def attach(self, client_id: str, websocket: WebSocket) -> None:
+        connection_receipt: tuple[int, int, int] | None = None
         async with self.lock:
             client = self.clients[client_id]
             if not self.worker_admin_enabled(client_id):
@@ -361,12 +362,27 @@ class ClientRegistry:
                     raise
             old = self.sockets.get(client_id)
             self.sockets[client_id] = websocket
+            # Commit diagnostic generation at the same point as socket
+            # ownership, not at handshake admission. A failed durable attach
+            # must not reset the live predecessor's heartbeat evidence.
+            guard = self.socket_guards.get(client_id)
+            if guard is not None:
+                generation = guard.opened(replacing=old is not None and old is not websocket)
+                websocket._chat2api_worker_socket_generation = generation
+                connection_receipt = (generation, len(guard.accepted), guard.replacements)
             # New Chrome connection means any former physical window IDs may
             # no longer exist. Require a new v132 verified snapshot.
             self.worker_pool_capacity_received_at.pop(client_id, None)
             self.socket_locks.setdefault(client_id, asyncio.Lock())
             client.last_seen_at = utc_now()
             self.defer_telemetry_save()
+        if connection_receipt is not None:
+            # Keep log I/O outside the registry lock, with the exact installed
+            # generation captured even if another connection replaces it.
+            logging.getLogger("chat2api").info(
+                "Worker connected client_id=%s generation=%d accepted_60s=%d replacements=%d",
+                client_id, *connection_receipt,
+            )
         if old and old is not websocket:
             try:
                 await asyncio.wait_for(old.close(code=4001, reason="Replaced by a newer connection"), 1)

@@ -41,12 +41,10 @@ class WorkerSocketGuard:
         self.accepted.append(now)
         return True
 
-    def opened(self, client_id: str, replacing: bool) -> int:
+    def opened(self, replacing: bool) -> int:
         self.generation += 1
         self.replacements += int(replacing)
         self.last_heartbeat = self.heartbeat_gap_ms = None
-        logger.info("Worker connected client_id=%s generation=%d accepted_60s=%d replacements=%d",
-                    client_id, self.generation, len(self.accepted), self.replacements)
         return self.generation
 
     def heartbeat(self) -> None:
