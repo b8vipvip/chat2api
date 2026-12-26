@@ -60,6 +60,10 @@ class PairingCode:
         }
 
 
+class ClosedWorkerReservation(ValueError):
+    """The exact device-scoped add request already ended with deletion."""
+
+
 class PairingStore:
     """Persistent per-Worker authorizations and Windows device inventory.
 
@@ -73,6 +77,9 @@ class PairingStore:
         self.path = data_dir / "pairing_codes.json"
         self.items: dict[str, PairingCode] = {}
         self.windows_devices: dict[str, str] = {}
+        # Permanent, fixed-length digests only. Expiring a digest would
+        # turn a late retry of a deleted Worker into a fresh reservation.
+        self.closed_linux_worker_requests: set[str] = set()
         self.registration_lock = asyncio.Lock()
         self.lock = asyncio.Lock()
         self.cipher = _cipher(load_or_create_data_secret(data_dir))
@@ -96,10 +103,20 @@ class PairingStore:
                 item.worker_slot = owner.get("worker_slot", 0)
                 item.request_id = owner.get("request_id", "")
                 loaded[item.pairing_id] = item
+            closed = payload.get("closed_linux_worker_requests", [])
+            if (not isinstance(closed, list) or any(
+                not isinstance(digest, str) or len(digest) != 64
+                or any(char not in "0123456789abcdef" for char in digest)
+                for digest in closed
+            )):
+                raise RuntimeError("Invalid closed Linux Worker request history; refusing to discard it")
             self.windows_devices = dict(payload.get("windows_devices", {}))
+            self.closed_linux_worker_requests = set(closed)
             self.items = loaded
-        except (OSError, ValueError, TypeError):
-            self.items = {}
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            # A corrupt existing store is not an empty store. In particular
+            # losing deletion history would permit a stale add request again.
+            raise RuntimeError("Pairing authorization history unreadable; refusing replacement") from exc
         self.loaded = True
 
     async def ensure_loaded(self) -> None:
@@ -117,9 +134,22 @@ class PairingStore:
                 assignments[item.pairing_id] = owner
             codes.append(fields)
         payload = {"pairing_codes": codes, "windows_devices": self.windows_devices,
-                   "worker_assignments": assignments}
+                   "worker_assignments": assignments,
+                   "closed_linux_worker_requests": sorted(self.closed_linux_worker_requests)}
         serialized = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
         write_private_bytes_atomic(self.path, serialized)
+
+    @staticmethod
+    def _linux_request_digest(device_key: str, request_id: str) -> str:
+        if not device_key.startswith("linux:") or not request_id:
+            return ""
+        # JSON encoding disambiguates device/request boundaries, and no raw
+        # request ID or pairing secret survives the deleted authorization.
+        return _hash(json.dumps([device_key, request_id], ensure_ascii=False, separators=(",", ":")))
+
+    def linux_worker_request_closed(self, device_key: str, request_id: str) -> bool:
+        digest = self._linux_request_digest(device_key, request_id)
+        return bool(digest and digest in self.closed_linux_worker_requests)
 
     def _encrypt(self, raw: str) -> str:
         return self.cipher.encrypt(raw.encode("utf-8")).decode("ascii")
@@ -139,6 +169,10 @@ class PairingStore:
             source="worker" if device_key else "console",
         )
         async with self.lock:
+            # Check again under the same lock as delete/save, so a racing
+            # close cannot be followed by a fresh record with the old ID.
+            if self.linux_worker_request_closed(device_key, request_id):
+                raise ClosedWorkerReservation()
             self.items[item.pairing_id] = item
             try:
                 await self.save()
@@ -243,7 +277,19 @@ class PairingStore:
             item = self.items.pop(pairing_id, None)
             if not item:
                 raise KeyError("Unknown pairing code")
-            await self.save()
+            digest = self._linux_request_digest(item.device_key, item.request_id)
+            new_digest = bool(digest and digest not in self.closed_linux_worker_requests)
+            if new_digest:
+                self.closed_linux_worker_requests.add(digest)
+            try:
+                # The removed pairing and its closed request marker share
+                # one atomic store update; no intermediate reusable ID.
+                await self.save()
+            except Exception:
+                self.items[pairing_id] = item
+                if new_digest:
+                    self.closed_linux_worker_requests.discard(digest)
+                raise
             return item.public()
 
     def list_public(self) -> list[dict[str, Any]]:

@@ -296,6 +296,10 @@ def scenario():
             remaining = call("admin/linux-devices")["data"][0]["workers"]
             assert [w["worker_slot"] for w in remaining] == [1, 3]
             assert all(w["worker_id"] != child["worker_id"] for w in remaining)
+            # Delayed replay of the logically closed add must not recreate it
+            # even before a different authorized request reuses the free slot.
+            call("admin/unified-devices/workers", {"device_key": linux["device_key"], "request_id": "2"}, status=409)
+            assert [w["worker_slot"] for w in call("admin/linux-devices")["data"][0]["workers"]] == [1, 3]
             reused = add(linux, "after-host-delete-slot-reuse")
             assert reused["worker_slot"] == 2
             reused_worker = next(
@@ -309,6 +313,11 @@ def scenario():
             assert recreate["arguments"]["worker_id"] == reused_worker["worker_id"]
             ws.send_json({"type": "command.result", "request_id": recreate["request_id"],
                           "result": {"ok": True, "worker_id": reused_worker["worker_id"], "worker_slot": 2}})
+            call("admin/unified-devices/workers", {"device_key": linux["device_key"], "request_id": "2"}, status=409)
+            active_replay = call("admin/unified-devices/workers", {"device_key": linux["device_key"],
+                                "request_id": "after-host-delete-slot-reuse"})
+            assert active_replay["reused"] and active_replay["worker_id"] == reused_worker["worker_id"]
+            assert [w["worker_slot"] for w in call("admin/linux-devices")["data"][0]["workers"]] == [1, 2, 3]
         call("admin/linux-devices/" + linux["device_id"] + "/cleanup", {}, status=409)
         assert len(call("admin/linux-devices")["data"]) == 1
         # Enrolling an empty host must not mint a Worker or a usable binding ticket.
