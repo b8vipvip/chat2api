@@ -2027,8 +2027,13 @@
     const helper = globalThis.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__;
     const identify = () => helper?.resolveRequest?.(active,current?.latest,document,visible);
     if (!active?.requestId || current?.reason !== "fresh-roleless-compact-div-v248"
-        || !current.isNew || !current.latest?.isConnected || !scope?.isConnected
-        || !scope.contains?.(current.latest)) return reject("checkpoint-scope-unverified");
+        || !current.isNew || !current.latest?.isConnected || !scope?.isConnected)
+      return reject("checkpoint-scope-unverified");
+    const projection = !scope.contains?.(current.latest)
+      && isPureNativeSelectionWrapper(active,current,scope);
+    if (!scope.contains?.(current.latest) && !projection)
+      return reject(current.latest.contains?.(scope)
+        ? "checkpoint-wrapper-projection-unverified" : "checkpoint-scope-unverified");
     if (active.nativeMessageIdentityBound !== true
         || active.nativeMessageIdentityReason !== "verified-native-message-id")
       return reject("identity-unverified");
@@ -2040,7 +2045,8 @@
       return reject("checkpoint-abort-unverified");
     if (promptStillPresent(active) || active.cancelled) return reject("checkpoint-request-active");
     const identity = identify();
-    if (!identity?.ok || identity.candidate_count !== 1 || identity.node !== scope)
+    if (!identity?.ok || identity.candidate_count !== 1 || identity.node !== scope
+        || (projection && identity.heading !== current.rolelessHeading))
       return reject("checkpoint-live-identity-unverified");
     const unsafe = "a,button,input,textarea,select,form,nav,aside,header,footer,[role='dialog'],[role='button'],[contenteditable],img,picture,svg,canvas,video,audio,iframe,math,.katex,.cm-editor,.monaco-editor,[data-message-author-role='user'],[data-testid='user-message'],[data-conversation-role='user']";
     if (scope.closest?.(unsafe) || hasUntrustedReplyInput(scope))
@@ -2243,12 +2249,63 @@
     const recheck = identify();
     if (!recheck?.ok || recheck.candidate_count !== 1 || recheck.node !== scope
         || recheck.id !== identity.id || !scope.isConnected
+        || (projection && (recheck.heading !== current.rolelessHeading
+          || !isPureNativeSelectionWrapper(active,current,scope)))
         || streamId !== String(active.networkStreamResponseId || ""))
       return reject("checkpoint-final-identity-unverified");
     active.nativeProvisionalCheckpointGate = "checkpoint-captured";
     active.nativeProvisionalCheckpointGateRequestId = active.requestId;
     active.nativeProvisionalCheckpointGateStreamId = streamId;
     return {version:1,stream_id:streamId,text};
+  }
+
+  // A roleless H4's immediate reply can be a presentation-only DIV around
+  // the request-owned selection. Accept only a pure ancestor chain; never
+  // capture that wrapper or its siblings as assistant content.
+  function isPureNativeSelectionWrapper(active,current,scope) {
+    const candidate=current?.latest, heading=current?.rolelessHeading, user=current?.rolelessUserHeading;
+    // This new projection lane may not borrow an invisible/transparent
+    // outer wrapper. Existing descendant and ordinary terminal lanes keep
+    // their original authority checks.
+    const projectionVisible = node => {
+      if (!node?.isConnected || !visible(node)) return false;
+      try {
+        const style=getComputedStyle(node);
+        const opacity=Number(style.opacity);
+        return style.visibility==="visible" && style.display!=="none"
+          && style.contentVisibility!=="hidden"
+          && Number.isFinite(opacity) && opacity>0;
+      } catch (_) { return false; }
+    };
+    if (current?.reason!=="fresh-roleless-compact-div-v248" || !current?.isNew
+        || !candidate?.isConnected || !scope?.isConnected || !projectionVisible(scope)
+        || !candidate.contains?.(scope) || candidate===scope
+        || !heading?.isConnected || !user?.isConnected
+        || heading.nextElementSibling!==candidate
+        || !active?.baselineRolelessHeadings?.has
+        || active.baselineRolelessHeadings.has(heading) || active.baselineRolelessHeadings.has(user)
+        || !visible(heading) || !visible(user)
+        || !turnFollows(user,heading) || !turnFollows(heading,candidate)
+        || candidate.closest?.("main,[role='main'],#thread")!==current.rolelessRoot
+        || scope.closest?.("main,[role='main'],#thread")!==current.rolelessRoot)
+      return false;
+    const root=current.rolelessRoot;
+    if(!root?.isConnected || user.closest?.("main,[role='main'],#thread")!==root
+        || heading.closest?.("main,[role='main'],#thread")!==root) return false;
+    let child=scope;
+    for (let depth=0;depth<16;depth++) {
+      const wrapper=child.parentElement;
+      if(!wrapper?.isConnected || wrapper.tagName!=="DIV" || !projectionVisible(wrapper)
+          || typeof wrapper.getAttributeNames!=="function"
+          || wrapper.getAttributeNames().some(name=>!["class","style","lang","dir"].includes(name))
+          || ![...wrapper.childNodes].includes(child)
+          || [...wrapper.childNodes].some(node=>node!==child
+              && (node.nodeType!==Node.TEXT_NODE || normalize(node.nodeValue))))
+        return false;
+      if(wrapper===candidate)return true;
+      child=wrapper;
+    }
+    return false;
   }
 
   function verifiedNativeIdentityAbortedShortCandidate(active,current,generating) {
@@ -2278,9 +2335,13 @@
       return reject("structured-identity-unverified",2);
     if(!scope?.isConnected
         || (!structured && current?.reason!=="fresh-roleless-short-answer-v245")
-        || !current?.isNew || !current.latest?.isConnected || !visible(current.latest)
-        || !(scope===current.latest || scope.contains?.(current.latest)))
+        || !current?.isNew || !current.latest?.isConnected || !visible(current.latest))
       return reject("structured-scope-unverified",3);
+    const projection = structured && !scope.contains?.(current.latest)
+      && isPureNativeSelectionWrapper(active,current,scope);
+    if (!(scope===current.latest || scope.contains?.(current.latest) || projection))
+      return reject(structured && current.latest.contains?.(scope)
+        ? "structured-wrapper-projection-unverified" : "structured-scope-unverified",3);
     if(!active.networkStreamSeen || !streamId
         || streamId!==String(active.networkStreamResponseId||"")
         || streamId!==String(active.networkUnverifiedStreamId||""))
@@ -2303,7 +2364,8 @@
           && text.includes(active.promptNormalized.slice(0,100))))
       return reject("structured-text-integrity-unverified",8);
     const identity=identityHelper?.resolveRequest?.(active,current.latest,document,visible);
-    if(!identity?.ok || identity.node!==scope || identity.candidate_count!==1)
+    if(!identity?.ok || identity.node!==scope || identity.candidate_count!==1
+        || (projection && identity.heading!==current.rolelessHeading))
       return reject("structured-live-identity-unverified",9);
     const scopeText=normalize(scope.innerText||scope.textContent||"");
     if(!scopeText || !scopeText.includes(text))
@@ -2317,7 +2379,7 @@
         "same-stream-structure-unverified",15);
       return null;
     }
-    return {node:current.latest,scope,text,terminalText,observed,streamId,
+    return {node:projection?scope:current.latest,scope,text,terminalText,observed,streamId,
       terminalSource,error,structured:proof,
       reason:proof ? "verified-native-message-id-structured-aborted-sse-v291" : "verified-native-message-id-aborted-sse-v291"};
   }

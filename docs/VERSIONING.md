@@ -2,6 +2,7 @@
 
 ## v0.22.419
 
+- #1210 对经准确唯一live message ID验证的roleless compact富回复，只有fresh H4紧邻的纯DIV祖先链、严格可见的精确selection与无额外文本/元素/身份，才允许投影至该selection；不捕获外层，保持stream/source/外部回复级操作、稳定和最终ACK硬门禁，未验证检查点再次核实heading/geometry。实际 .418 单表格正式归档通过，组合rich AbortError作用域拒绝待本版真实复验。
 - #1193/#1220 Worker控制器 WebSocket 换连接时，按准确socket绑定生命周期命令waiter及心跳/result；旧连接只失败自己的命令，不能撤销新连接会话或污染新状态。握手后复验凭据，有界关闭旧连接，发送不确定不自动重发。保留原权限/清理保护。
 - #974 DOT桌面子进程保存拒绝既支持严格旧版422形状也支持准确有界诊断形状；真实IPC拒绝保留活跃桌面、手工保存与自动保存状态，不错误关闭/提交rootfs，不把异常当成功。
 - Server runtime、Chrome Bridge、Worker Bundle / manifest 同步升级至 0.22.419；Python package 0.7.4、Linux Worker Agent 0.3.19、Realtime Voice 协议保持。
