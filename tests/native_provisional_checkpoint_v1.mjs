@@ -51,7 +51,7 @@ class El {
 }
 
 
-function fixture({nested=false,wrapperExtra=null,wrapperAttrs={},unsafe=null,old=false,wrongStream=false,wrongScope=false,prompt=null,uncovered=false,tableVariant=null,codeVariant=null}={}){
+function fixture({nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={},scopeStyle={},unsafe=null,old=false,wrongStream=false,wrongScope=false,prompt=null,uncovered=false,tableVariant=null,codeVariant=null}={}){
   const id="2115ac8a-f0a0-4d81-a392-a8e02bbc9971";
   const user=new El("h4",{"data-conversation-role":"user"},["You said:"]);
   const heading=new El("h4",{"data-conversation-role":"assistant"},["ChatGPT said:"]);
@@ -109,7 +109,9 @@ function fixture({nested=false,wrapperExtra=null,wrapperAttrs={},unsafe=null,old
   if(uncovered)dil.append(new El("div",{},["uncovered text"]));
   const scope=new El("div",{"data-chatgpt-selection-message-id":id},
     [new El("div",{"data-markdown-text-style":"assistant-message"},[dil])]);
+  scope.style=scopeStyle;
   const selected=nested?new El("div",wrapperAttrs,[scope,...(wrapperExtra?[wrapperExtra]:[])]):scope;
+  if(nested)selected.style=wrapperStyle;
   const wrap=new El("article",{"data-chatgpt-search-message-ids":id},[heading,selected]);
   const main=new El("main",{},[new El("article",{},[user]),wrap]);
   const flatten=()=>{const a=[];const walk=n=>{a.push(n);for(const c of n.children)walk(c);};walk(main);return a;};
@@ -117,7 +119,7 @@ function fixture({nested=false,wrapperExtra=null,wrapperAttrs={},unsafe=null,old
     Node:{TEXT_NODE:3,ELEMENT_NODE:1},Element:El,
     document:{querySelectorAll:s=>main.querySelectorAll(s)},
     normalize:x=>String(x||"").replace(/\s+/g," ").trim(),
-    getComputedStyle:node=>({visibility:node.getAttribute("visibility")||"visible",display:"block",opacity:node.getAttribute("opacity")||"1",contentVisibility:"visible"}),
+    getComputedStyle:node=>({visibility:node.getAttribute("visibility")||"visible",display:"block",opacity:node.getAttribute("opacity")||"1",contentVisibility:"visible",...node.style}),
     visible:node=>node?.getAttribute?.("invisible")!=="true" && node?.getAttribute?.("hidden")===null,promptStillPresent:()=>false,hasUntrustedReplyInput:()=>false,
     transientText:()=>false,internalToolPayload:()=>false,
   };
@@ -205,5 +207,13 @@ for(const opts of [
  {nested:true,wrapperExtra:new El("pre",{},["outside code"])},
  {nested:true,wrapperAttrs:{"data-chatgpt-selection-message-id":"foreign"}},
  {nested:true,wrapperAttrs:{hidden:""}},
+ // Computed styles, not attributes: the existing visible() fixture can
+ // still see these boxes. The new exact projection must reject them.
+ {nested:true,wrapperStyle:{opacity:"0"}},
+ {nested:true,wrapperStyle:{visibility:"collapse"}},
+ {nested:true,wrapperStyle:{contentVisibility:"hidden"}},
+ {nested:true,wrapperStyle:{display:"none"}},
+ {nested:true,scopeStyle:{opacity:"0"}},
+ {nested:true,scopeStyle:{visibility:"collapse"}},
  {nested:true,wrongStream:true},{nested:true,old:true}
 ]) assert.equal(fixture(opts).checkpoint(),null);

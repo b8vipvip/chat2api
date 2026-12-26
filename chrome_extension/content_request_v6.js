@@ -2249,6 +2249,8 @@
     const recheck = identify();
     if (!recheck?.ok || recheck.candidate_count !== 1 || recheck.node !== scope
         || recheck.id !== identity.id || !scope.isConnected
+        || (projection && (recheck.heading !== current.rolelessHeading
+          || !isPureNativeSelectionWrapper(active,current,scope)))
         || streamId !== String(active.networkStreamResponseId || ""))
       return reject("checkpoint-final-identity-unverified");
     active.nativeProvisionalCheckpointGate = "checkpoint-captured";
@@ -2262,8 +2264,21 @@
   // capture that wrapper or its siblings as assistant content.
   function isPureNativeSelectionWrapper(active,current,scope) {
     const candidate=current?.latest, heading=current?.rolelessHeading, user=current?.rolelessUserHeading;
+    // This new projection lane may not borrow an invisible/transparent
+    // outer wrapper. Existing descendant and ordinary terminal lanes keep
+    // their original authority checks.
+    const projectionVisible = node => {
+      if (!node?.isConnected || !visible(node)) return false;
+      try {
+        const style=getComputedStyle(node);
+        const opacity=Number(style.opacity);
+        return style.visibility==="visible" && style.display!=="none"
+          && style.contentVisibility!=="hidden"
+          && Number.isFinite(opacity) && opacity>0;
+      } catch (_) { return false; }
+    };
     if (current?.reason!=="fresh-roleless-compact-div-v248" || !current?.isNew
-        || !candidate?.isConnected || !scope?.isConnected || !visible(scope)
+        || !candidate?.isConnected || !scope?.isConnected || !projectionVisible(scope)
         || !candidate.contains?.(scope) || candidate===scope
         || !heading?.isConnected || !user?.isConnected
         || heading.nextElementSibling!==candidate
@@ -2280,7 +2295,7 @@
     let child=scope;
     for (let depth=0;depth<16;depth++) {
       const wrapper=child.parentElement;
-      if(!wrapper?.isConnected || wrapper.tagName!=="DIV" || !visible(wrapper)
+      if(!wrapper?.isConnected || wrapper.tagName!=="DIV" || !projectionVisible(wrapper)
           || typeof wrapper.getAttributeNames!=="function"
           || wrapper.getAttributeNames().some(name=>!["class","style","lang","dir"].includes(name))
           || ![...wrapper.childNodes].includes(child)
