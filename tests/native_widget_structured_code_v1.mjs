@@ -108,7 +108,7 @@ function makeFixture(variant="good"){
   if(variant==="foreign-editable")outer.append(new El("div",{contenteditable:"true"},["secret"]));
   if(variant==="nested-line")content.append(new El("div",{},[new El("div",{class:"cm-line"},["old"])]));
   if(variant==="hidden-line")line.attrs.hidden="";
-  if(variant.startsWith("compact-run")) {
+  if(variant.startsWith("compact-run") || variant.startsWith("native-header")) {
     run.attrs.class="native-run-control";
     run.attrs["data-state"]="closed";
     run.attrs.type="button";
@@ -123,6 +123,44 @@ function makeFixture(variant="good"){
     if(variant==="compact-run-extra-element")run.append(new El("span",{},[]));
     if(variant==="compact-run-wrong-icon")run.children[0].children[0].attrs.href=copy.children[0].children[0].attrs.href;
     if(variant==="compact-run-wrong-toolbar")chrome.attrs.role="group";
+  }
+  if(variant.startsWith("native-header")) {
+    chrome.attrs["data-code-block-controls"]="true";
+    outer.childNodes.splice(outer.childNodes.indexOf(chrome),1);
+    const headerIconUse=new El("use",{class:"select-none",fill:"currentColor",
+      href:"/cdn/assets/startup-v2/optimized/assets/icons-14c5398605fb2ba6.svg#codex-icon-code-light-20"});
+    const headerIcon=new El("svg",{"aria-hidden":"true",class:"X4VkKCza",focusable:"false",
+      height:"20",viewBox:"0 0 20 20",width:"20",xmlns:"http://www.w3.org/2000/svg"},[headerIconUse]);
+    const headerBadge=new El("div",{class:"min-w-0 truncate flex-1"},["Python"]);
+    const toolbarWrapper=new El("div",{class:"ms-auto flex items-center min-w-0 max-w-full"},[chrome]);
+    const header=new El("div",{"data-markdown-copy":"exclude",contenteditable:"false",
+      class:"flex items-center font-sans text-sm select-none gap-2 KWWActt8 min-h-12 py-1.5 ps-4 pe-1.5 font-medium text-default md:ps-5 sticky z-10 RZfVQhuH"},
+      [headerIcon,headerBadge,toolbarWrapper]);
+    inner.childNodes.unshift(header);header.parentElement=inner;
+    if(variant==="native-header-unknown-attr")header.attrs["data-other"]="unknown";
+    if(variant==="native-header-editable")header.attrs.contenteditable="true";
+    if(variant==="native-header-missing-editable")delete header.attrs.contenteditable;
+    if(variant==="native-header-wrong-class")header.attrs.class="other";
+    if(variant==="native-header-wrong-parent"){inner.childNodes.shift();outer.append(header);}
+    if(variant==="native-header-extra-text")header.append(new Text("foreign"));
+    if(variant==="native-header-extra-child")header.append(new El("div"));
+    if(variant==="native-header-hidden")header.attrs.hidden="";
+    if(variant==="native-header-wrong-icon")headerIconUse.attrs.href=copy.children[0].children[0].attrs.href;
+    if(variant==="native-header-external-icon")headerIconUse.attrs.href="https://example.invalid/icons.svg#codex-icon-code-light-20";
+    if(variant==="native-header-icon-extra-attr")headerIcon.attrs.onload="unknown";
+    if(variant==="native-header-use-extra-attr")headerIconUse.attrs["xlink:href"]="https://example.invalid";
+    if(variant==="native-header-icon-extra-child")headerIcon.append(new El("title",{},["unknown"]));
+    if(variant==="native-header-use-child")headerIconUse.append(new El("span"));
+    if(variant==="native-header-badge-wrong")headerBadge.childNodes[0].nodeValue="JavaScript";
+    if(variant==="native-header-badge-nested"){headerBadge.childNodes=[];headerBadge.append(new El("span",{},["Python"]));}
+    if(variant==="native-header-badge-extra-text")headerBadge.append(new Text(" "));
+    if(variant==="native-header-badge-attr")headerBadge.attrs.title="Python";
+    if(variant==="native-header-toolbar-marker")chrome.attrs["data-code-block-controls"]="";
+    if(variant==="native-header-toolbar-role")chrome.attrs.role="group";
+    if(variant==="native-header-toolbar-extra-node")toolbarWrapper.append(new Text(" "));
+    if(variant==="native-header-toolbar-missing") {toolbarWrapper.childNodes=[];outer.append(chrome);}
+    if(variant==="native-header-duplicate")inner.append(new El("div",{"data-markdown-copy":"exclude"}));
+    if(variant==="native-header-foreign-editable")inner.append(new El("div",{contenteditable:"false"}));
   }
   if(variant==="old-run-label")run.append(new Text("Run code"));
   if(variant==="other-compact-label")copy.append(new Text("Copy"));
@@ -178,6 +216,12 @@ assert.equal(compactProof?.markdown,expected,"exact observed native Run label/di
 assert.deepEqual(compactReasons,[]);
 assert.equal(ctx.covers(compactProof,expected),true);
 assert.equal(ctx.covers(compactProof,expected.replace("print(1)","print(2)")),false);
+const nativeHeader=makeFixture("native-header"),headerReasons=[];
+const headerProof=ctx.proof(nativeHeader,nativeHeader,reason=>headerReasons.push(reason));
+assert.equal(headerProof?.markdown,expected,"exact observed native code header with local icon, language and toolbar");
+assert.deepEqual(headerReasons,[]);
+assert.equal(ctx.covers(headerProof,expected),true);
+assert.equal(ctx.covers(headerProof,expected.replace("print(1)","print(2)")),false);
 const oldRun=makeFixture("old-run-label");
 assert.equal(ctx.proof(oldRun,oldRun)?.markdown,expected);
 const multiline=makeFixture("multiline-valid"),multilineProof=ctx.proof(multiline,multiline);
@@ -214,6 +258,30 @@ const rejectionReasons={
   "foreign-editable":"widget-wrapper-structure",
   "nested-line":"widget-line-shape",
   "hidden-line":"widget-line-shape",
+  "native-header-unknown-attr":"widget-wrapper-structure",
+  "native-header-editable":"widget-wrapper-structure",
+  "native-header-missing-editable":"widget-wrapper-structure",
+  "native-header-wrong-class":"widget-wrapper-structure",
+  "native-header-wrong-parent":"widget-wrapper-structure",
+  "native-header-extra-text":"widget-wrapper-structure",
+  "native-header-extra-child":"widget-wrapper-structure",
+  "native-header-hidden":"widget-control-visibility",
+  "native-header-wrong-icon":"widget-wrapper-structure",
+  "native-header-external-icon":"widget-wrapper-structure",
+  "native-header-icon-extra-attr":"widget-wrapper-structure",
+  "native-header-use-extra-attr":"widget-wrapper-structure",
+  "native-header-icon-extra-child":"widget-wrapper-structure",
+  "native-header-use-child":"widget-wrapper-structure",
+  "native-header-badge-wrong":"widget-wrapper-structure",
+  "native-header-badge-nested":"widget-wrapper-structure",
+  "native-header-badge-extra-text":"widget-wrapper-structure",
+  "native-header-badge-attr":"widget-wrapper-structure",
+  "native-header-toolbar-marker":"widget-wrapper-structure",
+  "native-header-toolbar-role":"widget-toolbar",
+  "native-header-toolbar-extra-node":"widget-wrapper-structure",
+  "native-header-toolbar-missing":"widget-wrapper-structure",
+  "native-header-duplicate":"widget-wrapper-structure",
+  "native-header-foreign-editable":"widget-wrapper-structure",
   "compact-run-missing-metadata":"widget-control-label",
   "compact-run-missing-type":"widget-control-label",
   "compact-run-title":"widget-control-label",
