@@ -167,3 +167,19 @@ def test_wrong_workflow_run_cannot_supply_pending_evidence():
     assert result.returncode != 0
     assert "Timed out waiting" in result.stdout
     assert "verified peer-pending evidence" not in result.stdout
+
+
+def test_older_release_can_publish_while_latest_peer_pending_remains():
+    early = run_row(2)
+    older = run_row(1, status="in_progress", conclusion=None)
+    published_older = run_row(1)
+    result = execute([[older], [older, early], [published_older, early]],
+                     pending_job(), proof_at=3)
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert "verified peer-pending evidence" in result.stdout
+    assert "release-published=true" in result.stdout
+    assert "release-id=123" in result.stdout
+    # Never label the proven skip as the publication run, or accidentally
+    # pick it again via the generic successful-workflow fallback.
+    assert "release-run-id=\n" in result.stdout
+    assert "release-run-id=2" not in result.stdout
