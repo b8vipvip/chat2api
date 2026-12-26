@@ -437,7 +437,13 @@ def install_runtime_contract(app: FastAPI) -> FastAPI:
             headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
             return Response(text, status_code=response.status_code, media_type="text/html", headers=headers)
 
-        if path.startswith("/api/admin/") and "application/json" in content_type:
+        # Historical health/root patches still return legacy APP_VERSION
+        # fields. Apply the same authoritative release version at successful
+        # public system endpoints without changing their health/status data.
+        public_system_version = (
+            path in {"/", "/healthz"} and 200 <= response.status_code < 300
+        )
+        if (path.startswith("/api/admin/") or public_system_version) and "application/json" in content_type:
             raw = await _response_bytes(response)
             try:
                 payload = json.loads(raw.decode("utf-8"))
