@@ -1,5 +1,12 @@
 # chat2api 版本契约
 
+## v0.22.427
+
+- #1241 依据生产多次 renderer 不可变镜像连接缓慢超时证据，双镜像全有或全无准备阶段先验证/拉取 renderer；失败直接既有 fallback，双方成功仍分别严格校验，返回 API-first 顺序及切换/回滚不变。若未来只有 API 拉取失败可能先花 renderer 时间。不调整超时、网络或校验。
+- #1220 Worker 连接 generation 在真实 socket 安装/持久化成功时绑定，不再提前重置旧 socket 心跳；失败 attach 无连接代次回执，日志在锁外记录精确代次；既有授权、退避、调度与 stale socket finally 保持。
+- #1210 针对 .426 实机已验证代码头部后的不可见包装节点，仅记录有限形状分类（tag、零矩形、可见性、子节点和属性类别、局部归属），不记录原始DOM、类名或正文，不放宽原拒绝规则。对单次 Send 未确认路径补齐前后可见页面通知的固定类别观察，排除既有/历史通知，保留原等待预算和禁止不确定重复发送；观察不是平台拒绝或重试授权。
+- Server runtime、Chrome Bridge、Worker Bundle / manifest 同步升级至0.22.427；Linux Worker Agent 0.3.20、Python package 0.7.4、Realtime Voice 协议不变。精确 CI 与正式发布门禁后才部署。
+
 ## v0.22.426
 
 - #1193 对 Linux 已关闭新增请求保留设备作用域固定摘要与私有 write-ahead sidecar，防止延迟重试重新占用 Slot；失败删除保留原配对幂等性，旧二进制不能强制新保护，旧写入不能清除已落盘历史。严格 16MiB 上限拒绝新的历史写入，不淘汰旧记录。

@@ -250,8 +250,9 @@ def test_verified_local_images_skip_unavailable_registry():
         service: {"reference": item["reference"], "id": "sha256:" + "d" * 64}
         for service, item in manifest()["images"].items()
     }
-    assert calls == [["docker", "image", "inspect", item["reference"]]
-                     for item in manifest()["images"].values()]
+    assert list(result) == ["chat2api", "video-renderer"]
+    assert calls == [["docker", "image", "inspect", manifest()["images"][service]["reference"]]
+                     for service in ("video-renderer", "chat2api")]
 
 
 def test_cache_hit_api_only_pulls_missing_renderer():
@@ -277,10 +278,10 @@ def test_cache_hit_api_only_pulls_missing_renderer():
 
     result = pull_verified_images(manifest(), COMMIT, TAG, run=run, pull=pull)
     assert set(result) == {"chat2api", "video-renderer"}
-    assert calls == [["docker", "image", "inspect", api],
-                     ["docker", "image", "inspect", renderer],
+    assert calls == [["docker", "image", "inspect", renderer],
                      ["docker", "pull", "--platform", "linux/amd64", renderer],
-                     ["docker", "image", "inspect", renderer]]
+                     ["docker", "image", "inspect", renderer],
+                     ["docker", "image", "inspect", api]]
 
 
 @pytest.mark.parametrize("bad_field", [
@@ -324,10 +325,10 @@ def test_unverified_cached_image_must_pull_then_reverify(bad_field):
     result = pull_verified_images(manifest(), COMMIT, TAG, run=run, pull=pull)
     assert result["chat2api"]["reference"] == api
     assert pulled == [api]
-    assert calls == [["docker", "image", "inspect", api],
-                     ["docker", "pull", "--platform", "linux/amd64", api],
+    assert calls == [["docker", "image", "inspect", renderer],
                      ["docker", "image", "inspect", api],
-                     ["docker", "image", "inspect", renderer]]
+                     ["docker", "pull", "--platform", "linux/amd64", api],
+                     ["docker", "image", "inspect", api]]
 
 
 def test_missing_renderer_pull_failure_rejects_whole_preflight():
@@ -351,8 +352,7 @@ def test_missing_renderer_pull_failure_rejects_whole_preflight():
 
     with pytest.raises(subprocess.CalledProcessError):
         pull_verified_images(manifest(), COMMIT, TAG, run=run, pull=pull)
-    assert calls == [["docker", "image", "inspect", api],
-                     ["docker", "image", "inspect", renderer],
+    assert calls == [["docker", "image", "inspect", renderer],
                      ["docker", "pull", "--platform", "linux/amd64", renderer]]
 
 
@@ -367,3 +367,88 @@ def test_invalid_release_manifest_never_checks_cache_or_pulls():
 
     with pytest.raises(ValueError):
         pull_verified_images(data, COMMIT, TAG, run=forbidden, pull=forbidden)
+
+
+def test_renderer_timeout_never_downloads_missing_api_image():
+    import subprocess
+    from chat2api_image_manifest import pull_verified_images
+
+    data = manifest()
+    renderer = data["images"]["video-renderer"]["reference"]
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        raise subprocess.CalledProcessError(1, args)
+
+    def pull(args):
+        calls.append(args)
+        raise subprocess.TimeoutExpired(args, 240)
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        pull_verified_images(data, COMMIT, TAG, run=run, pull=pull)
+
+    assert calls == [["docker", "image", "inspect", renderer],
+                     ["docker", "pull", "--platform", "linux/amd64", renderer]]
+
+
+def test_cached_renderer_only_pulls_and_reverifies_missing_api():
+    import json
+    import subprocess
+    from types import SimpleNamespace
+    from chat2api_image_manifest import pull_verified_images
+
+    data = manifest()
+    api, renderer = [item["reference"] for item in data["images"].values()]
+    available = {renderer}
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        if args[-1] not in available:
+            raise subprocess.CalledProcessError(1, args)
+        return SimpleNamespace(stdout=json.dumps([verified_inspect_record(args[-1])]))
+
+    def pull(args):
+        calls.append(args)
+        assert args[-1] == api
+        available.add(args[-1])
+
+    result = pull_verified_images(data, COMMIT, TAG, run=run, pull=pull)
+    assert list(result) == ["chat2api", "video-renderer"]
+    assert calls == [["docker", "image", "inspect", renderer],
+                     ["docker", "image", "inspect", api],
+                     ["docker", "pull", "--platform", "linux/amd64", api],
+                     ["docker", "image", "inspect", api]]
+
+
+def test_renderer_identity_failure_after_pull_never_touches_api():
+    import json
+    import subprocess
+    from types import SimpleNamespace
+    from chat2api_image_manifest import pull_verified_images
+
+    data = manifest()
+    renderer = data["images"]["video-renderer"]["reference"]
+    downloaded = False
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        if not downloaded:
+            raise subprocess.CalledProcessError(1, args)
+        record = verified_inspect_record(args[-1])
+        record["Architecture"] = "arm64"
+        return SimpleNamespace(stdout=json.dumps([record]))
+
+    def pull(args):
+        nonlocal downloaded
+        calls.append(args)
+        downloaded = True
+
+    with pytest.raises(ValueError, match="local image identity mismatch: video-renderer"):
+        pull_verified_images(data, COMMIT, TAG, run=run, pull=pull)
+
+    assert calls == [["docker", "image", "inspect", renderer],
+                     ["docker", "pull", "--platform", "linux/amd64", renderer],
+                     ["docker", "image", "inspect", renderer]]

@@ -1744,8 +1744,8 @@
   function nativeCompactStructuredMarkdown(scope, candidate, onRejected = null) {
     // Content-free diagnostics only; no rejection branch or proof object
     // changes its return value or acquires any terminal authority.
-    const rejectCoverage=(reason, value="")=>{
-      if (typeof onRejected==="function") onRejected(reason);
+    const rejectCoverage=(reason, value="", observation=null)=>{
+      if (typeof onRejected==="function") onRejected(reason,observation);
       return value;
     };
     const widgetSelector = "[data-client-defined-widget='code_block']";
@@ -2010,6 +2010,78 @@
       }
       const specializedNodes=new Set([outer,inner,editor,scrollport,toolbar]);
       const genericWrapperAttrs=new Set(["class","style","data-editor-search-surface","dir","aria-hidden"]);
+      // The exact widget is already request-scoped. Observe only finite
+      // shape categories for a node already rejected by visible(); never
+      // emit DOM names beyond DIV/SPAN, class strings, attrs or text.
+      const observeInvisibleWrapper = node => {
+        const parent=node.parentElement;
+        const observation={
+          tag:tag(node)==="DIV" ? "div" : "span",
+          box:"unavailable",display:"unavailable",ancestry:"unavailable",
+          children:"unavailable",attrs:"unavailable",class_kind:"unavailable",
+          owner:parent===widget ? "widget" : parent===outer ? "outer" : parent===inner ? "inner"
+            : parent===editor ? "editor" : parent===scrollport ? "scrollport"
+            : parent===codeHeader ? "header" : parent===toolbar ? "toolbar"
+            : widget.contains(parent) ? "local" : "outside",
+        };
+        try {
+          const rect=node.getBoundingClientRect();
+          const w=rect?.width,h=rect?.height;
+          observation.box=typeof w!=="number" || typeof h!=="number" || !Number.isFinite(w) || !Number.isFinite(h)
+            || w<0 || h<0 ? "invalid" : w===0 && h===0 ? "zero-both" : w===0 ? "zero-width"
+            : h===0 ? "zero-height" : "positive";
+        } catch (_) {}
+        try {
+          const display=getComputedStyle(node).display;
+          observation.display=["none","contents","block","inline","inline-block","flex","inline-flex","grid","inline-grid"].includes(display)
+            ? display : "other";
+          // visible() has already rejected the node. Distinguish hidden
+          // ancestry from a mere empty geometry without widening scope.
+          observation.ancestry="scope";
+          let depth=0;
+          for (let cursor=node; cursor && scope.contains(cursor) && depth<64; cursor=cursor.parentElement,depth++) {
+            const style=getComputedStyle(cursor);
+            if (cursor.matches("[hidden],[aria-hidden='true']")) {observation.ancestry="hidden-or-aria";break;}
+            if (style.display==="none") {observation.ancestry="display-none";break;}
+            if (style.visibility!=="visible") {observation.ancestry="visibility";break;}
+            if (style.contentVisibility==="hidden") {observation.ancestry="content-visibility";break;}
+            if (!Number.isFinite(Number(style.opacity)) || Number(style.opacity)<=0) {observation.ancestry="opacity";break;}
+            if (cursor===scope) {observation.ancestry="clear";break;}
+          }
+        } catch (_) {
+          observation.ancestry="unavailable";
+        }
+        try {
+          const children=node.childNodes;
+          if (children.length>64) observation.children="over-budget";
+          else {
+            const parts=[...children];
+            observation.children=parts.length===0 && node.textContent==="" ? "empty"
+              : parts.some(child=>child.nodeType===Node.ELEMENT_NODE) ? "element"
+              : parts.some(child=>child.nodeType!==Node.TEXT_NODE) ? "other"
+              : parts.some(child=>String(child.nodeValue||"").length>4096) ? "over-budget"
+              : parts.some(child=>String(child.nodeValue||"").trim()) ? "text" : "whitespace";
+          }
+        } catch (_) {}
+        try {
+          const attrs=node.getAttributeNames(), cls=node.getAttribute("class");
+          const knownClasses=new Set([
+            "cm-announced","cm-editor","cm-scroller chatgpt-code-scrollport",
+            "min-w-0 truncate flex-1","ms-auto flex items-center min-w-0 max-w-full",
+            "flex items-center font-sans text-sm select-none gap-2 KWWActt8 min-h-12 py-1.5 ps-4 pe-1.5 font-medium text-default md:ps-5 sticky z-10 RZfVQhuH",
+          ]);
+          observation.class_kind=cls===null ? "absent" : cls==="" ? "empty" : cls.length<=512 && knownClasses.has(cls) ? "known-exact" : "unknown";
+          observation.attrs=attrs.length>32 ? "over-budget" : attrs.length===0 ? "none"
+            : node.matches("[contenteditable],[role],[data-message-author-role],[data-conversation-role],[data-chatgpt-selection-message-id],[data-dil-message-id],[data-client-defined-widget]")
+              ? "forbidden"
+            : attrs.some(name=>!genericWrapperAttrs.has(name))
+              || (node.getAttribute("data-editor-search-surface")!==null && tag(node)!=="DIV")
+              || (node.getAttribute("dir")!==null && node.getAttribute("dir")!=="ltr")
+              || (node.getAttribute("aria-hidden")!==null && node.getAttribute("aria-hidden")!=="false")
+              ? "unknown" : "generic-allowed";
+        } catch (_) {}
+        return observation;
+      };
       const all=[...widget.querySelectorAll("*")];
       if (all.length>700) return rejectCoverage("structured-coverage-bounds");
       for (const node of all) {
@@ -2019,11 +2091,12 @@
           if (!controlNodes.has(control)) return rejectCoverage("structured-coverage-widget-control-owner");
           continue;
         }
-        const rejectWrapper=reason=>rejectCoverage((codeHeader
-          ? "structured-coverage-widget-wrapper-" : "structured-coverage-header-absent-wrapper-")+reason);
+        const rejectWrapper=(reason,observation=null)=>rejectCoverage((codeHeader
+          ? "structured-coverage-widget-wrapper-" : "structured-coverage-header-absent-wrapper-")+reason,"",observation);
         if (!["DIV","SPAN"].includes(tag(node))) return rejectWrapper("tag");
         let wrapperVisibility="";
-        if (!widgetVisible(node,reason=>{wrapperVisibility=reason;})) return rejectWrapper(wrapperVisibility);
+        if (!widgetVisible(node,reason=>{wrapperVisibility=reason;})) return rejectWrapper(wrapperVisibility,
+          wrapperVisibility==="node-not-visible" ? observeInvisibleWrapper(node) : null);
         if (node.matches("[contenteditable],[data-message-author-role],[data-conversation-role],[data-chatgpt-selection-message-id],[data-dil-message-id],[data-client-defined-widget]"))
           return rejectWrapper("identity");
         if (node!==editor && node.matches(".cm-editor,.monaco-editor")) return rejectWrapper("editor");
@@ -2271,7 +2344,7 @@
   // exact request and stream. Later polling can fail an earlier prerequisite
   // after a real structural/final-capture attempt; it must not erase that
   // evidence or supply completion authority.
-  function rememberNativeStructuredAbortGate(active, streamId, reason, stage) {
+  function rememberNativeStructuredAbortGate(active, streamId, reason, stage, observation = null) {
     if (!active?.requestId || !streamId
         || streamId !== String(active.networkStreamResponseId || "")) return;
     const sameRequestStream=active.nativeStructuredAbortReasonRequestId===active.requestId
@@ -2297,6 +2370,11 @@
     };
     if (sameRequestStream && stage===12 && previousStage===12
         && coverageSpecificity(active.nativeStructuredAbortReason)>coverageSpecificity(reason)) return;
+    const observationGate=reason==="structured-coverage-widget-wrapper-node-not-visible"
+      || reason==="structured-coverage-header-absent-wrapper-node-not-visible";
+    if (sameRequestStream && previousStage===stage && active.nativeStructuredAbortReason===reason
+        && observationGate && active.nativeStructuredWrapperObservation && !observation) return;
+    active.nativeStructuredWrapperObservation=observationGate && observation ? observation : null;
     active.nativeStructuredAbortReasonRequestId = active.requestId;
     active.nativeStructuredAbortReasonStreamId = streamId;
     active.nativeStructuredAbortReasonStage = stage;
@@ -2317,11 +2395,13 @@
         "structured-heading-scope-unverified",11);
       return null;
     }
-    let coverageGate="";
-    const expected = nativeCompactStructuredMarkdown(scope,current.latest,reason=>{coverageGate=reason;});
+    let coverageGate="",coverageObservation=null;
+    const expected = nativeCompactStructuredMarkdown(scope,current.latest,(reason,observation)=>{
+      coverageGate=reason;coverageObservation=observation;
+    });
     if (!expected) {
       rememberNativeStructuredAbortGate(active,String(active.networkTerminalStreamId||""),
-        coverageGate || "structured-coverage-unverified",12);
+        coverageGate || "structured-coverage-unverified",12,coverageObservation);
       return null;
     }
     // compareDocumentPosition(FOLLOWING) alone also matches DESCENDANTS.
@@ -3585,8 +3665,64 @@
     return error;
   }
 
+  // Sample only fixed, visible page alert/toast categories. Record the
+  // pre-Send category set, not notice text or node identity; an existing
+  // category cannot become fresh evidence merely because the DOM rerenders.
+  function submitVisibleNoticeKinds() {
+    try {
+      const kinds = new Set();
+      const nodes = [...document.querySelectorAll("[role='alert'],[data-sonner-toast],[data-toast]")]
+        .filter(visible).slice(-10);
+      for (const node of nodes) {
+        // Conversation content and the prompt editor are never page notices.
+        if (node.closest?.("[data-message-author-role],article[data-testid^='conversation-turn'],#prompt-textarea,[contenteditable='true']")) continue;
+        const raw = String(node.innerText || node.textContent || "");
+        if (!raw || raw.length > 320) continue;
+        const text = normalize(raw);
+        if (/^(?:network error|a network error occurred|网络错误)/i.test(text)) kinds.add("new-network-error-notice");
+        else if (/^(?:something went wrong|there was an error generating|出了点问题|发生错误|生成回复时出错)/i.test(text)) kinds.add("new-generic-error-notice");
+        else if (/^(?:failed to upload|couldn.?t upload|无法上传|上传失败)/i.test(text)) kinds.add("new-upload-error-notice");
+        else if (/^(?:please retry|please try again|try again later|请重试|稍后再试)/i.test(text)) kinds.add("new-retry-notice");
+      }
+      return kinds;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function prepareSubmitVisibleNoticeObservation(active) {
+    active.submitVisibleNoticeBaseline = submitVisibleNoticeKinds();
+    active.submitVisibleNotice = "not-sampled";
+    active.submitVisibleNoticeLastSampleAt = null;
+  }
+
+  function sampleSubmitVisibleNotice(active) {
+    if (!active.submitVisibleNoticeBaseline || active.cancelled) return;
+    // Preserve the first fresh known category. This is observation only,
+    // never proof of rejection, acceptance, or authorization to retry Send.
+    if (String(active.submitVisibleNotice).startsWith("new-")) return;
+    const now = performance.now();
+    if (active.submitVisibleNoticeLastSampleAt !== null
+        && now - active.submitVisibleNoticeLastSampleAt < 250) return;
+    active.submitVisibleNoticeLastSampleAt = now;
+    const current = submitVisibleNoticeKinds();
+    if (!current) return;
+    active.submitVisibleNotice = [...current].find(kind => !active.submitVisibleNoticeBaseline.has(kind))
+      || "no-new-allowlisted-notice";
+  }
+
+  function submitVisibleNoticeEvidence(active) {
+    return {
+      submit_visible_notice_v1: active.submitVisibleNotice || "not-sampled",
+      ...(active.submitVisibleNoticeBaseline ? {
+        submit_visible_notice_baseline_seen: active.submitVisibleNoticeBaseline.size > 0,
+      } : {}),
+    };
+  }
+
   async function waitAfterSend(active, reasonPrefix, timeout = 6000) {
     const result = await waitFor(() => {
+      sampleSubmitVisibleNotice(active);
       // A request-bound upstream rejection is terminal evidence for this
       // submission attempt; never relabel it as an unconfirmed Send timeout.
       if (requestScopedUpstreamHttpFailure(active)) return { upstreamHttpFailure: true };
@@ -3621,7 +3757,9 @@
       if (confirmed) return confirmed;
     }
     active.composerFailureCode = "composer_send_unconfirmed";
-    throw new Error("ChatGPT did not expose this request's accepted user turn or response evidence after clicking Send; duplicate send was suppressed");
+    const error = new Error("ChatGPT did not expose this request's accepted user turn or response evidence after clicking Send; duplicate send was suppressed");
+    error.diagnostics = submitVisibleNoticeEvidence(active);
+    throw error;
   }
 
   async function rewriteDriftedDraft(active, editor) {
@@ -3826,6 +3964,7 @@
       active.promptComposer = ready.current;
       refreshAssistantBaseline(active);
       ready.button.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      prepareSubmitVisibleNoticeObservation(active);
       // The pool's standby proof is not a request-level authorization.
       // Revalidate the exact editor and tool surfaces synchronously at submit.
       const authority=globalThis.__CHAT2API_LOGIN_DETECTOR_V27__;
@@ -5421,6 +5560,12 @@
                 ? String(active.nativeStructuredAbortReason || "structured-candidate-not-invoked").slice(0,60)
                 : "structured-candidate-not-invoked")
               : "",
+            native_structured_wrapper_observation_v1: current?.reason === "fresh-roleless-compact-div-v248"
+              && active.nativeStructuredAbortReasonRequestId===active.requestId
+              && active.nativeStructuredAbortReasonStreamId===String(active.networkStreamResponseId||"")
+              && ["structured-coverage-widget-wrapper-node-not-visible","structured-coverage-header-absent-wrapper-node-not-visible"]
+                .includes(active.nativeStructuredAbortReason)
+              ? active.nativeStructuredWrapperObservation || null : null,
             native_provisional_checkpoint_gate: active.nativeProvisionalCheckpointGateRequestId === active.requestId
               && active.nativeProvisionalCheckpointGateStreamId === String(active.networkStreamResponseId || "")
               ? String(active.nativeProvisionalCheckpointGate || "").slice(0,60) : "",

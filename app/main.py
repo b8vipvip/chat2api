@@ -5018,8 +5018,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await websocket.close(code=4401, reason="Invalid extension credentials")
             return
         started = time.monotonic()
-        generation = guard.opened(client_id, client_id in registry.sockets)
         close_code = "error"
+        socket_runtime_epoch = ""  # bound to this socket, not shared metadata
         try:
             await registry.attach(client_id, websocket)
             if registry.sockets.get(client_id) is not websocket:
@@ -5048,7 +5048,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # are pushed exactly once after this connection advertises control readiness.
             # The browser persistent pool remains the sole physical-window authority.
             window_target_synced = False
-            socket_runtime_epoch = ""  # bound to this socket, not shared metadata
             await websocket.send_json({
                 "type": "server.hello",
                 "client_id": client_id,
@@ -5868,9 +5867,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception:
             logger.exception("Extension WebSocket failed: %s", client_id)
         finally:
-            logger.info("Worker disconnected client_id=%s generation=%d code=%s duration_ms=%d heartbeat_gap_ms=%s",
-                        client_id, generation, close_code, (time.monotonic() - started) * 1000,
-                        guard.heartbeat_gap_ms if generation == guard.generation else None)
+            generation = getattr(websocket, "_chat2api_worker_socket_generation", None)
+            if generation is None:
+                logger.info("Worker connection not installed client_id=%s code=%s duration_ms=%d",
+                            client_id, close_code, (time.monotonic() - started) * 1000)
+            else:
+                logger.info("Worker disconnected client_id=%s generation=%d code=%s duration_ms=%d heartbeat_gap_ms=%s",
+                            client_id, generation, close_code, (time.monotonic() - started) * 1000,
+                            guard.heartbeat_gap_ms if generation == guard.generation else None)
             video_store = getattr(app.state, "native_video_streams", None)
             close_video_socket = getattr(video_store, "close_socket", None)
             if callable(close_video_socket):

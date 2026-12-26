@@ -553,6 +553,7 @@ def _merge_request_v6_dispatch_diagnostics(
     update.pop("response_recovery_roleless_last_anchor_state_v1", None)
     update.pop("response_recovery_capture_scope_v1", None)
     update.pop("native_structured_abort_gate", None)
+    update.pop("native_structured_wrapper_observation_v1", None)
     update.pop("native_provisional_checkpoint_gate", None)
     marker_key = "network_stream_parser_post_marker_state"
     if marker_key in update:
@@ -641,6 +642,38 @@ def _safe_aborted_capture_scope_observation(raw: dict[str, Any]) -> dict[str, An
     return {"mode": mode, "parts": parts, "outside": outside, "ancestors": ancestors}
 
 
+def _safe_structured_wrapper_observation(raw: dict[str, Any]) -> dict[str, str] | None:
+    # Shape only, never actual DOM attributes, classes, IDs, text or geometry.
+    gate = raw.get("native_structured_abort_gate")
+    stream = raw.get("network_stream_id")
+    if (not isinstance(gate, str) or gate not in {"structured-coverage-widget-wrapper-node-not-visible",
+                     "structured-coverage-header-absent-wrapper-node-not-visible"}
+            or raw.get("native_boundary_candidate_kind") != "fresh-roleless-compact-div-v248"
+            or not isinstance(stream, str) or not stream
+            or stream != raw.get("network_unverified_stream_id")
+            or stream != raw.get("network_terminal_stream_id")):
+        return None
+    fields = {
+        "tag": {"div", "span"},
+        "box": {"unavailable", "invalid", "zero-both", "zero-width", "zero-height", "positive"},
+        "display": {"unavailable", "other", "none", "contents", "block", "inline", "inline-block",
+                    "flex", "inline-flex", "grid", "inline-grid"},
+        "ancestry": {"unavailable", "scope", "hidden-or-aria", "display-none", "visibility",
+                     "content-visibility", "opacity", "clear"},
+        "children": {"unavailable", "empty", "element", "other", "text", "whitespace", "over-budget"},
+        "attrs": {"unavailable", "none", "forbidden", "unknown", "generic-allowed", "over-budget"},
+        "class_kind": {"unavailable", "absent", "empty", "known-exact", "unknown"},
+        "owner": {"widget", "outer", "inner", "editor", "scrollport", "header", "toolbar", "local", "outside"},
+    }
+    observed = raw.get("native_structured_wrapper_observation_v1")
+    if not isinstance(observed, dict) or observed.keys() != fields.keys():
+        return None
+    if any(not isinstance(observed[key], str) or observed[key] not in choices
+           for key, choices in fields.items()):
+        return None
+    return {key: observed[key] for key in fields}
+
+
 def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
     """Persist a bounded, redacted Worker error for request diagnostics."""
     result: dict[str, Any] = {}
@@ -689,6 +722,18 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
                     continue
                 if math.isfinite(numeric) and 0 <= numeric <= 900000:
                     result[key] = round(numeric, 1)
+        # A visible post-Send page notice is evidence, not proof that the
+        # upstream rejected the request or that retrying Send is safe.
+        if event.get("type") == "chat.error" and raw_code == "composer_send_unconfirmed":
+            notice = raw_diagnostics.get("submit_visible_notice_v1")
+            if isinstance(notice, str) and notice in {
+                "not-sampled", "no-new-allowlisted-notice", "new-network-error-notice",
+                "new-generic-error-notice", "new-upload-error-notice", "new-retry-notice",
+            }:
+                result["submit_visible_notice_v1"] = notice
+                baseline = raw_diagnostics.get("submit_visible_notice_baseline_seen")
+                if isinstance(baseline, bool):
+                    result["submit_visible_notice_baseline_seen"] = baseline
         # Keep the producer's fixed completion-marker classification in failure
         # logs. This is diagnostic only: it cannot confirm transport EOF or
         # authorize a completed reply after AbortError.
@@ -864,6 +909,9 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
                     and latest_stream == raw_diagnostics.get("network_unverified_stream_id")
                     and latest_stream == raw_diagnostics.get("network_terminal_stream_id")):
                 result["native_structured_abort_gate"] = gate
+                wrapper_observation = _safe_structured_wrapper_observation(raw_diagnostics)
+                if wrapper_observation is not None:
+                    result["native_structured_wrapper_observation_v1"] = wrapper_observation
         checkpoint_gate = raw_diagnostics.get("native_provisional_checkpoint_gate")
         stream_id = raw_diagnostics.get("network_stream_id")
         if (event.get("type") == "chat.error" and raw_code == "network_stream_unverified_terminal"
@@ -1364,6 +1412,12 @@ class RequestBroker:
                     request_id, failed_stage or "unknown",
                     failure_code,
                 )
+                if failure_code == "composer_send_unconfirmed" and "submit_visible_notice_v1" in error_provenance:
+                    logging.getLogger(__name__).info(
+                        "Worker submit notice observation request_id=%s classification=%s baseline_seen=%s",
+                        request_id, error_provenance["submit_visible_notice_v1"],
+                        error_provenance.get("submit_visible_notice_baseline_seen"),
+                    )
             state.diagnostics["worker_terminal_event_type"] = str(event_type)
             state.terminal_event_type = str(event_type)
             state.completed_mono = now
