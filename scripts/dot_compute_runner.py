@@ -1657,6 +1657,32 @@ def desktop_arguments(tool, args, manual=False):
     raise Rejected("Invalid or unauthorized desktop action")
 
 
+def desktop_workspace_refusal(command, result):
+    """Recognize only bounded, read-only save refusals across child versions.
+
+    The diagnostic child adds two fixed-shape fields to the legacy 422
+    response. Neither field is exposed to users or treated as a reason to
+    recycle a live desktop. Malformed frames and other failures remain
+    generic IPC failures and are handled by the existing close policy.
+    """
+    if command!={"action":"save_workspace"} or not isinstance(result,dict):
+        return False
+    required={"ok","status","workspace_rejected"}
+    fields=set(result)
+    if fields not in (required,required|{"error_type","error_stage"}):
+        return False
+    if (result["ok"] is not False or type(result["status"]) is not int
+            or result["status"]!=422 or result["workspace_rejected"] is not True):
+        return False
+    if fields!=required:
+        error_type=result["error_type"]
+        if (not isinstance(error_type,str)
+                or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}",error_type)
+                or result["error_stage"]!="save_workspace"):
+            return False
+    return True
+
+
 def desktop_exchange(process, command, client, cancel_event=None):
     wire=(json.dumps(command,ensure_ascii=True)+"\n").encode()
     if len(wire)>MAX_DESKTOP_IPC:
@@ -1709,7 +1735,7 @@ def desktop_exchange(process, command, client, cancel_event=None):
             if remainder:
                 raise Rejected("Invalid desktop response framing")
             result=json.loads(line)
-            if command.get("action")=="save_workspace" and result=={"ok":False,"status":422,"workspace_rejected":True}:
+            if desktop_workspace_refusal(command,result):
                 raise WorkspaceRejected("Workspace rejected by desktop")
             if (not isinstance(result,dict) or result.get("ok") is not True
                     or not isinstance(result.get("data"),list) or len(result["data"])!=1
