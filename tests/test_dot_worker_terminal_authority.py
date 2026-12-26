@@ -159,6 +159,7 @@ def test_real_mode1_adapter_owned_worker_terminal_completes_dot(tmp_path):
         assert final["request_id"] == row["request_id"] == rid
         assert row["api_key_id"] == key and row["client_id"] == worker_id
         assert row["web_chat_mode"] is True and row["status"] == "completed"
+        assert row["execution_mode"] == "mode1"
         assert row["response_text_available"] is True
         assert not row.get("web_chat_fallback_available")
         assert final["status"] == "completed"
@@ -193,6 +194,7 @@ def _fixture(tmp_path, monkeypatch, *, multi=False):
 
 def _terminal(rid, content, key="owned-key", **changes):
     return {"request_id": rid, "api_key_id": key, "web_chat_mode": True,
+            "execution_mode": "mode1", "client_id": "worker-fixture",
             "status": "completed", "response_text_available": True,
             "response_text": content, **changes}
 
@@ -214,6 +216,11 @@ def _reply(rid, content, *, fallback=False):
     ("wrong-request", "interrupted"),
     ("wrong-owner", "interrupted"),
     ("wrong-mode", "interrupted"),
+    ("mode2", "interrupted"),
+    ("missing-execution-mode", "interrupted"),
+    ("missing-worker", "interrupted"),
+    ("malformed-worker", "interrupted"),
+    ("stale-receipt", "completed"),
     ("unavailable-text", "interrupted"),
     ("missing-row", "interrupted"),
 ])
@@ -242,6 +249,14 @@ def test_dot_runtime_never_copies_unowned_or_unverified_transport(
             row["api_key_id"] = "other-owner-key"
         elif case == "wrong-mode":
             row["web_chat_mode"] = False
+        elif case == "mode2":
+            row["execution_mode"] = "mode2"
+        elif case == "missing-execution-mode":
+            row.pop("execution_mode")
+        elif case == "missing-worker":
+            row.pop("client_id")
+        elif case == "malformed-worker":
+            row["client_id"] = {"id": "worker-fixture"}
         elif case == "unavailable-text":
             row["response_text_available"] = False
         if case != "missing-row":
@@ -250,14 +265,18 @@ def test_dot_runtime_never_copies_unowned_or_unverified_transport(
             store.control(task["owner"], task["id"], "stop")
         # Even a different body of a valid success must not replace the exact
         # archived result. A forged notice is never a successful completion.
-        return _reply(rid, "untrusted transport body", fallback=fallback)
+        return _reply("req_" + uuid.uuid4().hex if case == "stale-receipt" else rid,
+                      "untrusted transport body", fallback=fallback)
 
     runtime.app.state.chat_completions_adapter = adapter
     asyncio.run(runtime.run(task))
     if store.get_task(task["owner"], task["id"])["status"] == "running":
-        assert asyncio.run(runtime.reconcile(task)) is False
-        monkeypatch.setattr(dot.time, "time", lambda: task["lease_until"] + 1)
-        assert asyncio.run(runtime.reconcile(task)) is True
+        if case == "stale-receipt":
+            assert asyncio.run(runtime.reconcile(task)) is True
+        else:
+            assert asyncio.run(runtime.reconcile(task)) is False
+            monkeypatch.setattr(dot.time, "time", lambda: task["lease_until"] + 1)
+            assert asyncio.run(runtime.reconcile(task)) is True
     final = store.get_task(task["owner"], task["id"])
     assert final["status"] == expected
     assert final["result"] == ("owned archive answer" if expected == "completed" else "")
@@ -284,7 +303,8 @@ def test_restart_reconciliation_rejects_wrong_id_and_fallback(tmp_path, monkeypa
     assert final["request_id"] == rid and store.due() == []
 
 
-@pytest.mark.parametrize("sub_fault", ["fallback", "wrong-request", "wrong-owner", "wrong-mode"])
+@pytest.mark.parametrize("sub_fault", ["fallback", "wrong-request", "wrong-owner", "wrong-mode",
+                                      "mode2", "missing-worker"])
 @pytest.mark.parametrize("synthesis_fallback", [False, True])
 def test_multi_agent_unowned_subrequest_not_used_as_finding_or_synthesis(
         tmp_path, monkeypatch, synthesis_fallback, sub_fault):
@@ -308,6 +328,10 @@ def test_multi_agent_unowned_subrequest_not_used_as_finding_or_synthesis(
                 row["request_id"] = subids[1]
             elif sub_fault == "wrong-owner":
                 row["api_key_id"] = "other-owner-key"
+            elif sub_fault == "mode2":
+                row["execution_mode"] = "mode2"
+            elif sub_fault == "missing-worker":
+                row.pop("client_id")
             else:
                 row["web_chat_mode"] = False
             rows[request_id] = row

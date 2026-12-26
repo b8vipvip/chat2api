@@ -3143,13 +3143,16 @@ class DotRuntime:
         expected_key = getattr(principal, "key_id", None)
         if (not key_id or (expected_key is not None and key_id != expected_key)
                 or row.get("web_chat_mode") is not True
+                or row.get("execution_mode") != "mode1"
                 or not accounts.owns_key(task["owner"], key_id)):
             return None
         return row
 
     async def _completed_model_text(self, row):
         """Use the durable Worker terminal and exact delivery projection."""
-        if row.get("status") != "completed" or _dot_model_fallback(row):
+        if (row.get("status") != "completed" or _dot_model_fallback(row)
+                or not isinstance(row.get("client_id"), str)
+                or not row["client_id"].strip()):
             return ""
         journal = getattr(self.app.state, "web_chat_event_journal", None)
         snapshot = (await journal.snapshot(row["request_id"], row["api_key_id"])

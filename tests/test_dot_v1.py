@@ -24,7 +24,7 @@ def _worker_reply(state, request_id, content, principal=None, owner="a"):
     state._test_worker_owners[key] = owner
     state._test_worker_rows[request_id] = {
         "request_id": request_id, "status": "completed", "api_key_id": key,
-        "web_chat_mode": True, "response_text_available": True, "response_text": content,
+        "web_chat_mode": True, "execution_mode": "mode1", "client_id": "worker-fixture", "response_text_available": True, "response_text": content,
     }
     return JSONResponse({
         "choices": [{"message": {"content": content}}],
@@ -217,7 +217,7 @@ def test_global_capacity_and_original_terminal_recovery(tmp_path, monkeypatch):
         def get_many_persisted(self, ids):
             assert ids == {rid}
             return {rid: {"request_id": rid, "status": "completed", "api_key_id": "a-key",
-                          "web_chat_mode": True, "response_text": "persisted response",
+                          "web_chat_mode": True, "execution_mode": "mode1", "client_id": "worker-fixture", "response_text": "persisted response",
                           "response_text_available": True}}
 
     class Journal:
@@ -291,7 +291,7 @@ def test_multi_agent_synthesis_reconciles_exact_worker_delivery_after_restart(tm
     runtime.model_result=capture_result
 
     assert asyncio.run(runtime.reconcile(preserved)) is False
-    telemetry.row={"request_id":request_id,"status":"completed","api_key_id":"a-key","web_chat_mode":True}
+    telemetry.row={"request_id":request_id,"status":"completed","api_key_id":"a-key","web_chat_mode":True,"execution_mode":"mode1","client_id":"worker-fixture"}
     assert asyncio.run(runtime.reconcile(preserved)) is True
     assert delivered==[(request_id,"completed","exact synthesized delivery")]
     final=store.list("a")[0]
@@ -310,7 +310,7 @@ def test_runtime_rejects_other_owner_terminal(tmp_path, monkeypatch):
     store.schedule("a", task["id"])
     running = store.claim("a", task["id"], scheduled=True)
     telemetry = SimpleNamespace(get=lambda rid: {"request_id": rid, "status": "completed", "api_key_id": "b-key",
-                                                "web_chat_mode": True, "response_text": "private",
+                                                "web_chat_mode": True, "execution_mode": "mode1", "client_id": "worker-fixture", "response_text": "private",
                                                 "response_text_available": True})
     app = SimpleNamespace(state=SimpleNamespace(telemetry=telemetry,
                           user_accounts=SimpleNamespace(owns_key=lambda owner, key: False)))
