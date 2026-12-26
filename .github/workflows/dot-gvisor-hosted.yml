@@ -8,6 +8,7 @@ on:
       - '.github/workflows/dot-gvisor-hosted.yml'
       - 'scripts/dot_gvisor_hosted.sh'
       - 'scripts/dot_gvisor_hosted_rootfs.py'
+      - 'scripts/dot_gvisor_hosted_gui.py'
       - 'tests/test_dot_gvisor_hosted.py'
 permissions:
   contents: read
@@ -52,3 +53,7 @@ jobs:
           sudo python3 -c 'import json; r=json.load(open("/etc/docker/daemon.json"))["runtimes"]["runsc-dot-rootfs"]; assert r["path"]=="/usr/libexec/chat2api-hosted-gvisor/runsc" and r["runtimeArgs"]==["--overlay2=none"]; print("PASS: dedicated verified rootfs runtime args")'
           python3 -m scripts.dot_gvisor_hosted_rootfs
           echo 'Hosted dedicated runsc encrypted rootfs lifecycle passed; NOT production acceptance.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Real hosted desktop GUI startup and private tmpfs ownership
+        run: |
+          python3 -m scripts.dot_gvisor_hosted_gui
+          echo 'Hosted real desktop GUI startup, calculator, stale-frame refusal and cleanup passed; NOT production acceptance.' >> "$GITHUB_STEP_SUMMARY"

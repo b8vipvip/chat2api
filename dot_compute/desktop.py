@@ -75,6 +75,70 @@ def run(argv, *, output=False):
                           stderr=subprocess.DEVNULL).stdout
 
 
+def wm_ready_frame():
+    """Read only the EWMH support-window identity and root pixel digest.
+
+    Run in a separately time-bounded process: a stalled X server or native
+    Xlib call cannot hold desktop startup open.
+    """
+    import ctypes as c
+    x=c.CDLL("libX11.so.6")
+    ulong=c.c_ulong
+    display=c.c_void_p
+    def bind(name,restype,args):
+        f=getattr(x,name);f.restype=restype;f.argtypes=args;return f
+    op=bind("XOpenDisplay",display,[c.c_char_p])
+    close=bind("XCloseDisplay",c.c_int,[display])
+    root_window=bind("XDefaultRootWindow",ulong,[display])
+    atom=bind("XInternAtom",ulong,[display,c.c_char_p,c.c_int])
+    prop=bind("XGetWindowProperty",c.c_int,[display,ulong,ulong,c.c_long,c.c_long,
+        c.c_int,ulong,c.POINTER(ulong),c.POINTER(c.c_int),c.POINTER(ulong),
+        c.POINTER(ulong),c.POINTER(c.c_void_p)])
+    query=bind("XQueryTree",c.c_int,[display,ulong,c.POINTER(ulong),c.POINTER(ulong),
+        c.POINTER(c.c_void_p),c.POINTER(c.c_uint)])
+    free=bind("XFree",c.c_int,[c.c_void_p])
+    d=op(b":97")
+    if not d:
+        raise RuntimeError("X server unavailable")
+    try:
+        root=root_window(d)
+        check=atom(d,b"_NET_SUPPORTING_WM_CHECK",1)
+        if not check:
+            raise RuntimeError("Window manager identity unavailable")
+        def support(window):
+            kind=ulong();fmt=c.c_int();count=ulong();after=ulong();data=c.c_void_p()
+            try:
+                rc=prop(d,window,check,0,1,0,33,c.byref(kind),c.byref(fmt),
+                        c.byref(count),c.byref(after),c.byref(data))
+                if rc or kind.value!=33 or fmt.value!=32 or count.value!=1 or after.value or not data.value:
+                    return 0
+                return c.cast(data,c.POINTER(ulong))[0]
+            finally:
+                if data.value:free(data)
+        wm=support(root)
+        if not wm or wm==root or support(wm)!=wm:
+            raise RuntimeError("Window manager identity mismatch")
+        # A live direct child of this root must own the matching self property.
+        actual_root=ulong();parent=ulong();children=c.c_void_p();count=c.c_uint()
+        try:
+            if (not query(d,wm,c.byref(actual_root),c.byref(parent),
+                          c.byref(children),c.byref(count))
+                    or actual_root.value!=root or parent.value!=root):
+                raise RuntimeError("Window manager support window unavailable")
+        finally:
+            if children.value:free(children)
+    finally:
+        close(d)
+    # Do not launch a nested capture subprocess: the bounded probe must own
+    # its complete lifetime. The desktop image includes Pillow XCB support.
+    from PIL import ImageGrab
+    with ImageGrab.grab(xdisplay=":97") as source:
+        if source.size!=(WIDTH,HEIGHT):
+            raise RuntimeError("Unexpected desktop size")
+        with source.convert("RGB") as image:
+            return hashlib.sha256(image.tobytes()).hexdigest()
+
+
 class Desktop:
     def __init__(self):
         self.children=[]
@@ -118,10 +182,49 @@ class Desktop:
                     time.sleep(.1)
             else:
                 raise RuntimeError("X server not ready")
-            self.spawn(["openbox","--sm-disable"])
+            wm=self.spawn(["openbox","--sm-disable"])
+            self.wait_window_manager_ready(wm)
         except BaseException:
             self.close()
             raise
+
+    def wait_window_manager_ready(self,wm):
+        # Xvfb readiness alone does not mean Openbox can accept a first
+        # application's MapRequest. Require its live support window and
+        # unchanged root pixels over multiple observations before exposing IPC.
+        deadline=time.monotonic()+5.0
+        previous=None
+        since=None
+        samples=0
+        while time.monotonic()<deadline:
+            if wm.poll() is not None or self.children[0].poll() is not None:
+                raise RuntimeError("Window manager or X server exited")
+            remaining=deadline-time.monotonic()
+            if remaining<=0:
+                break
+            try:
+                digest=subprocess.check_output(
+                    [sys.executable,"-I","-B",__file__,"--wm-ready-frame"],
+                    stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                    timeout=min(remaining,1.5))
+            except (OSError,subprocess.SubprocessError):
+                digest=b""
+            now=time.monotonic()
+            if now>=deadline:
+                break
+            if wm.poll() is not None or self.children[0].poll() is not None:
+                raise RuntimeError("Window manager or X server exited")
+            if re.fullmatch(rb"[0-9a-f]{64}\n",digest):
+                if digest!=previous:
+                    previous=digest;since=now;samples=1
+                else:
+                    samples+=1
+                    if samples>=3 and now-since>=.5:
+                        return
+            else:
+                previous=None;since=None;samples=0
+            time.sleep(min(.2,max(0,deadline-time.monotonic())))
+        raise RuntimeError("Window manager not ready")
 
     def spawn(self,argv,*,cwd=None):
         child=subprocess.Popen(argv,cwd=cwd,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
@@ -884,4 +987,7 @@ def main():
 
 
 if __name__=="__main__":
-    main()
+    if sys.argv[1:]==["--wm-ready-frame"]:
+        print(wm_ready_frame(),flush=True)
+    else:
+        main()

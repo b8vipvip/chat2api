@@ -2029,11 +2029,12 @@
     if (!active?.requestId || current?.reason !== "fresh-roleless-compact-div-v248"
         || !current.isNew || !current.latest?.isConnected || !scope?.isConnected)
       return reject("checkpoint-scope-unverified");
+    let projectionFailure="";
     const projection = !scope.contains?.(current.latest)
-      && isPureNativeSelectionWrapper(active,current,scope);
+      && isPureNativeSelectionWrapper(active,current,scope,reason=>{projectionFailure=reason;});
     if (!scope.contains?.(current.latest) && !projection)
       return reject(current.latest.contains?.(scope)
-        ? "checkpoint-wrapper-projection-unverified" : "checkpoint-scope-unverified");
+        ? "checkpoint-wrapper-projection-"+(projectionFailure||"unverified") : "checkpoint-scope-unverified");
     if (active.nativeMessageIdentityBound !== true
         || active.nativeMessageIdentityReason !== "verified-native-message-id")
       return reject("identity-unverified");
@@ -2262,50 +2263,85 @@
   // A roleless H4's immediate reply can be a presentation-only DIV around
   // the request-owned selection. Accept only a pure ancestor chain; never
   // capture that wrapper or its siblings as assistant content.
-  function isPureNativeSelectionWrapper(active,current,scope) {
+  function isPureNativeSelectionWrapper(active,current,scope,onReject=()=>{}) {
     const candidate=current?.latest, heading=current?.rolelessHeading, user=current?.rolelessUserHeading;
-    // This new projection lane may not borrow an invisible/transparent
-    // outer wrapper. Existing descendant and ordinary terminal lanes keep
-    // their original authority checks.
+    const fail = reason => { onReject(reason); return false; };
+    // The diagnostic identifies the failing predicate only. It cannot make
+    // a rejected ancestor eligible or expose DOM attributes/text/IDs.
     const projectionVisible = node => {
-      if (!node?.isConnected || !visible(node)) return false;
+      if (!node?.isConnected || !visible(node)) return "not-visible";
       try {
         const style=getComputedStyle(node);
         const opacity=Number(style.opacity);
         return style.visibility==="visible" && style.display!=="none"
           && style.contentVisibility!=="hidden"
-          && Number.isFinite(opacity) && opacity>0;
-      } catch (_) { return false; }
+          && Number.isFinite(opacity) && opacity>0 ? "" :
+          style.visibility!=="visible" ? "visibility" :
+          style.display==="none" ? "display" :
+          style.contentVisibility==="hidden" ? "content-visibility" : "opacity";
+      } catch (_) { return "style-unavailable"; }
     };
-    if (current?.reason!=="fresh-roleless-compact-div-v248" || !current?.isNew
-        || !candidate?.isConnected || !scope?.isConnected || !projectionVisible(scope)
-        || !candidate.contains?.(scope) || candidate===scope
-        || !heading?.isConnected || !user?.isConnected
-        || heading.nextElementSibling!==candidate
-        || !active?.baselineRolelessHeadings?.has
-        || active.baselineRolelessHeadings.has(heading) || active.baselineRolelessHeadings.has(user)
-        || !visible(heading) || !visible(user)
-        || !turnFollows(user,heading) || !turnFollows(heading,candidate)
-        || candidate.closest?.("main,[role='main'],#thread")!==current.rolelessRoot
+    if (current?.reason!=="fresh-roleless-compact-div-v248" || !current?.isNew)
+      return fail("candidate-kind");
+    if (!candidate?.isConnected || !scope?.isConnected) return fail("disconnected");
+    const scopeVisibility=projectionVisible(scope);
+    if (scopeVisibility) return fail("scope-"+scopeVisibility);
+    if (!candidate.contains?.(scope) || candidate===scope) return fail("containment");
+    if (!heading?.isConnected || !user?.isConnected) return fail("heading-disconnected");
+    if (heading.nextElementSibling!==candidate) return fail("heading-sibling");
+    if (!active?.baselineRolelessHeadings?.has
+        || active.baselineRolelessHeadings.has(heading) || active.baselineRolelessHeadings.has(user))
+      return fail("heading-baseline");
+    if (!visible(heading) || !visible(user)) return fail("heading-visibility");
+    if (!turnFollows(user,heading) || !turnFollows(heading,candidate)) return fail("heading-order");
+    if (candidate.closest?.("main,[role='main'],#thread")!==current.rolelessRoot
         || scope.closest?.("main,[role='main'],#thread")!==current.rolelessRoot)
-      return false;
+      return fail("candidate-scope-root");
     const root=current.rolelessRoot;
     if(!root?.isConnected || user.closest?.("main,[role='main'],#thread")!==root
-        || heading.closest?.("main,[role='main'],#thread")!==root) return false;
+        || heading.closest?.("main,[role='main'],#thread")!==root) return fail("heading-root");
     let child=scope;
     for (let depth=0;depth<16;depth++) {
       const wrapper=child.parentElement;
-      if(!wrapper?.isConnected || wrapper.tagName!=="DIV" || !projectionVisible(wrapper)
-          || typeof wrapper.getAttributeNames!=="function"
-          || wrapper.getAttributeNames().some(name=>!["class","style","lang","dir"].includes(name))
-          || ![...wrapper.childNodes].includes(child)
-          || [...wrapper.childNodes].some(node=>node!==child
-              && (node.nodeType!==Node.TEXT_NODE || normalize(node.nodeValue))))
-        return false;
+      if(!wrapper?.isConnected) return fail("wrapper-disconnected");
+      if(wrapper.tagName!=="DIV") return fail("wrapper-tag");
+      const wrapperVisibility=projectionVisible(wrapper);
+      if(wrapperVisibility) return fail("wrapper-"+wrapperVisibility);
+      if(typeof wrapper.getAttributeNames!=="function") return fail("wrapper-attrs-unavailable");
+      const forbidden=wrapper.getAttributeNames().filter(name=>!["class","style","lang","dir"].includes(name));
+      if(forbidden.length) {
+        // Fixed names only: a single testid or role is distinguished from
+        // identity-bearing, hidden/ARIA, or unclassified attributes.
+        const kind = name => name==="data-testid" ? "testid"
+          : name==="role" ? "role"
+          : ["data-chatgpt-selection-message-id","data-dil-message-id","data-chatgpt-search-message-ids","data-message-id","data-message-author-role"].includes(name) ? "identity"
+          : name==="id" ? "id"
+          : name==="hidden" || name.startsWith("aria-") ? "hidden-or-aria" : "other";
+        return fail("wrapper-attrs-"+(forbidden.length===1 ? kind(forbidden[0]) : "multiple"));
+      }
+      if(![...wrapper.childNodes].includes(child)) return fail("wrapper-child-membership");
+      if([...wrapper.childNodes].some(node=>node!==child
+              && (node.nodeType!==Node.TEXT_NODE || normalize(node.nodeValue)))) {
+        const extraElements=[...wrapper.childNodes].filter(node=>node!==child && node.nodeType===Node.ELEMENT_NODE);
+        if(extraElements.length>1) return fail("wrapper-extra-multiple");
+        const extra=extraElements[0];
+        if(extra) {
+          // Classify only fixed DOM shapes, not arbitrary tag/attribute values.
+          if(extra.matches?.("[data-chatgpt-selection-message-id],[data-dil-message-id],[data-chatgpt-search-message-ids],[data-message-id],[data-message-author-role],[data-conversation-role]"))
+            return fail("wrapper-extra-element-identity");
+          if(extra.matches?.("a,button,input,textarea,select,form,[role='button'],[contenteditable]"))
+            return fail("wrapper-extra-element-control");
+          if(extra.matches?.("h1,h2,h3,h4,h5,h6,p,table,pre,code,blockquote,ul,ol,li,img,svg,video,audio,iframe,canvas,math"))
+            return fail("wrapper-extra-element-semantic");
+          return fail("wrapper-extra-element");
+        }
+        return fail([...wrapper.childNodes].some(node=>node!==child && node.nodeType===Node.TEXT_NODE && normalize(node.nodeValue))
+          ? "wrapper-extra-text" : "wrapper-extra-node");
+      }
       if(wrapper===candidate)return true;
       child=wrapper;
     }
-    return false;
+    return fail("wrapper-depth");
   }
 
   function verifiedNativeIdentityAbortedShortCandidate(active,current,generating) {
@@ -2337,11 +2373,12 @@
         || (!structured && current?.reason!=="fresh-roleless-short-answer-v245")
         || !current?.isNew || !current.latest?.isConnected || !visible(current.latest))
       return reject("structured-scope-unverified",3);
+    let projectionFailure="";
     const projection = structured && !scope.contains?.(current.latest)
-      && isPureNativeSelectionWrapper(active,current,scope);
+      && isPureNativeSelectionWrapper(active,current,scope,reason=>{projectionFailure=reason;});
     if (!(scope===current.latest || scope.contains?.(current.latest) || projection))
       return reject(structured && current.latest.contains?.(scope)
-        ? "structured-wrapper-projection-unverified" : "structured-scope-unverified",3);
+        ? "structured-wrapper-projection-"+(projectionFailure||"unverified") : "structured-scope-unverified",3);
     if(!active.networkStreamSeen || !streamId
         || streamId!==String(active.networkStreamResponseId||"")
         || streamId!==String(active.networkUnverifiedStreamId||""))
