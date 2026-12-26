@@ -1918,12 +1918,60 @@
           || toolbar.contains(controls.get("Scroll to bottom"))) return rejectCoverage("structured-coverage-widget-toolbar");
       const controlNodes=new Set(controls.values());
       const badges=new Set();
+      // The observed native code card has a distinct non-copyable header
+      // inside the exact code-block wrapper. Its badge and static code icon
+      // are presentation only; do not exempt generic noneditable/SVG markup.
+      let codeHeader=null;
+      const headerNodes=new Set();
+      const headers=[...widget.querySelectorAll("[data-markdown-copy='exclude']")];
+      if (headers.length) {
+        if (headers.length!==1) return rejectCoverage("structured-coverage-widget-wrapper-structure");
+        const header=headers[0];
+        const headerClass="flex items-center font-sans text-sm select-none gap-2 KWWActt8 min-h-12 py-1.5 ps-4 pe-1.5 font-medium text-default md:ps-5 sticky z-10 RZfVQhuH";
+        if (tag(header)!=="DIV" || header.parentElement!==inner || !widgetVisible(header)
+            || header.getAttribute("contenteditable")!=="false"
+            || header.getAttribute("class")!==headerClass
+            || header.getAttributeNames().length!==3
+            || header.getAttributeNames().some(name=>!["data-markdown-copy","contenteditable","class"].includes(name))
+            || header.children.length!==3 || header.childNodes.length!==3)
+          return rejectCoverage("structured-coverage-widget-wrapper-structure");
+        const [icon,badge,toolbarWrapper]=[...header.children];
+        if (header.childNodes[0]!==icon || header.childNodes[1]!==badge || header.childNodes[2]!==toolbarWrapper
+            || tag(icon)!=="SVG" || icon.children.length!==1 || icon.childNodes.length!==1
+            || icon.getAttributeNames().length!==7
+            || icon.getAttributeNames().some(name=>!["aria-hidden","class","focusable","height","viewBox","width","xmlns"].includes(name))
+            || icon.getAttribute("aria-hidden")!=="true" || icon.getAttribute("class")!=="X4VkKCza"
+            || icon.getAttribute("focusable")!=="false" || icon.getAttribute("height")!=="20"
+            || icon.getAttribute("width")!=="20" || icon.getAttribute("viewBox")!=="0 0 20 20"
+            || icon.getAttribute("xmlns")!=="http://www.w3.org/2000/svg"
+            || tag(badge)!=="DIV" || !widgetVisible(badge)
+            || badge.getAttributeNames().length!==1 || badge.getAttribute("class")!=="min-w-0 truncate flex-1"
+            || badge.childNodes.length!==1 || badge.childNodes[0].nodeType!==Node.TEXT_NODE
+            || String(badge.childNodes[0].nodeValue||"").trim().toLowerCase()!==language.toLowerCase()
+            || tag(toolbarWrapper)!=="DIV" || !widgetVisible(toolbarWrapper)
+            || toolbarWrapper.getAttributeNames().length!==1
+            || toolbarWrapper.getAttribute("class")!=="ms-auto flex items-center min-w-0 max-w-full"
+            || toolbarWrapper.childNodes.length!==1 || toolbarWrapper.children.length!==1
+            || toolbarWrapper.childNodes[0]!==toolbar || toolbar.parentElement!==toolbarWrapper
+            || toolbar.getAttribute("data-code-block-controls")!=="true")
+          return rejectCoverage("structured-coverage-widget-wrapper-structure");
+        const use=icon.children[0];
+        if (tag(use)!=="USE" || icon.childNodes[0]!==use || use.childNodes.length!==0
+            || use.getAttributeNames().length!==3
+            || use.getAttributeNames().some(name=>!["class","fill","href"].includes(name))
+            || use.getAttribute("class")!=="select-none" || use.getAttribute("fill")!=="currentColor"
+            || !/^\/cdn\/assets\/startup-v2\/optimized\/assets\/icons-[a-f0-9]{16,64}\.svg#codex-icon-code-light-20$/.test(use.getAttribute("href")||""))
+          return rejectCoverage("structured-coverage-widget-wrapper-structure");
+        codeHeader=header;
+        for (const node of [header,icon,use,badge,toolbarWrapper]) headerNodes.add(node);
+        badges.add(badge);
+      }
       const specializedNodes=new Set([outer,inner,editor,scrollport,toolbar]);
       const genericWrapperAttrs=new Set(["class","style","data-editor-search-surface","dir","aria-hidden"]);
       const all=[...widget.querySelectorAll("*")];
       if (all.length>700) return rejectCoverage("structured-coverage-bounds");
       for (const node of all) {
-        if (content.contains(node) || node===announced) continue;
+        if (content.contains(node) || node===announced || headerNodes.has(node)) continue;
         const control=node.closest("button");
         if (control) {
           if (!controlNodes.has(control)) return rejectCoverage("structured-coverage-widget-control-owner");
@@ -1963,7 +2011,8 @@
       }
       if (widget.querySelector("a,form,input,textarea,select,img,picture,iframe,canvas,video,audio,object,embed,script,style,math,.katex,.monaco-editor,[role='dialog'],[role='menu']"))
         return rejectCoverage("structured-coverage-widget-unsupported");
-      if ([...widget.querySelectorAll("[contenteditable]")].some(node=>node!==content)) return rejectCoverage("structured-coverage-widget-unsupported");
+      if ([...widget.querySelectorAll("[contenteditable]")].some(node=>node!==content && node!==codeHeader))
+        return rejectCoverage("structured-coverage-widget-unsupported");
       widgets.set(widget,{language,body,markdown});
       editorExceptions.add(editor);
       editorExceptions.add(content);
