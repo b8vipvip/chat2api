@@ -1996,11 +1996,25 @@
           && !/^(?:copy-turn-action-button|good-response-turn-action-button|bad-response-turn-action-button|regenerate-turn-action-button)$/.test(testId)) return false;
       const owner = replyScopeForFinishAction(scope,button);
       if (!owner || !owner.contains(current.latest)) return false;
-      // No other structural body outside this exact native message may be
-      // skipped to reach a later toolbar. The sole role heading is allowed.
-      return [...owner.querySelectorAll("h1,h2,h3,h4,h5,h6,p,table,pre,blockquote")]
+      // The observed native reply toolbar can share a narrow turn owner
+      // with BOTH exact fresh role headings. The preceding user H4 is not
+      // response content. Never permit another user heading or prior body.
+      const userHeading=current.rolelessUserHeading;
+      const exactPriorUserHeading=Boolean(owner.matches?.("div[data-talvt-turn-state]")
+        && userHeading?.isConnected
+        && userHeading.tagName==="H4" && visible(userHeading)
+        && userHeading.getAttribute("data-conversation-role")==="user"
+        && /^(?:You said|你说|你发送)\s*[:：]$/i.test(normalize(userHeading.innerText||userHeading.textContent||""))
+        && !active.baselineRolelessHeadings.has(userHeading)
+        && userHeading.closest?.("main,[role='main'],#thread")===current.rolelessRoot
+        && current.rolelessHeading.closest?.("main,[role='main'],#thread")===current.rolelessRoot
+        && owner.contains(userHeading) && !scope.contains(userHeading)
+        && !current.latest.contains(userHeading)
+        && turnFollows(userHeading,current.rolelessHeading));
+      return [...owner.querySelectorAll("h1,h2,h3,h4,h5,h6,p,table,pre,blockquote,[data-client-defined-widget='code_block']")]
         .filter(visible).every(block => scope.contains(block)
-          || block === current.rolelessHeading || block.contains(scope));
+          || block === current.rolelessHeading || block.contains(scope)
+          || (exactPriorUserHeading && block===userHeading));
     });
     if (!action) {
       rememberNativeStructuredAbortGate(active,String(active.networkTerminalStreamId||""),
@@ -2227,7 +2241,38 @@
           for (const cell of cells) {
             // No hidden text, nested block structure or ambiguous line-break
             // representation in this deliberately narrow simple-table lane.
-            if ([...cell.querySelectorAll("*")].some(node=>!tableVisible(node)
+            const descendants=[...cell.querySelectorAll("*")];
+            const paragraph=cell.children.length===1 && cell.children[0].tagName==="P"
+              ? cell.children[0] : null;
+            const span=paragraph?.children.length===1 && paragraph.children[0].tagName==="SPAN"
+              ? paragraph.children[0] : null;
+            // Exact observed native streaming table cell: one inert P
+            // wrapping one text-only stream span. Never allow generic
+            // paragraphs, nested widgets, additional text or identity attrs.
+            const onlyChild=(parent,child)=>parent.childNodes.length===1 && parent.childNodes[0]===child;
+            const exactAttrs=(node,allowed)=>typeof node?.getAttributeNames==="function"
+              && node.getAttributeNames().length===allowed.length
+              && node.getAttributeNames().every(name=>allowed.includes(name));
+            const inertParagraph=Boolean(paragraph && span && descendants.length===2
+              && descendants[0]===paragraph && descendants[1]===span
+              && onlyChild(cell,paragraph) && onlyChild(paragraph,span)
+              && exactAttrs(paragraph,["class","data-d-component","data-d-text-flow"])
+              && paragraph.getAttribute("data-d-component")==="text"
+              && paragraph.getAttribute("data-d-text-flow")===""
+              && exactAttrs(span,["data-d-stream-run","data-d-text-flow"])
+              && span.getAttribute("data-d-stream-run")===""
+              && span.getAttribute("data-d-text-flow")==="run"
+              && span.childNodes.length===1 && span.childNodes[0].nodeType===Node.TEXT_NODE
+              && normalize(span.childNodes[0].nodeValue)
+              && cell.textContent===paragraph.textContent && paragraph.textContent===span.textContent
+              && [paragraph,span].every(node=>{
+                if(!tableVisible(node)) return false;
+                try {
+                  const opacity=Number(getComputedStyle(node).opacity);
+                  return Number.isFinite(opacity) && opacity>0;
+                } catch (_) { return false; }
+              }));
+            if (!inertParagraph && descendants.some(node=>!tableVisible(node)
                  || !/^(SPAN|STRONG|B|EM|I|CODE|S|DEL|U|SMALL|SUB|SUP)$/.test(node.tagName)))
               return reject("incomplete-coverage");
             const value = readText(cell);

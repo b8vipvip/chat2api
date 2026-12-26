@@ -70,6 +70,31 @@ function fixture({nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={}
   if(tableVariant==="nested")table.children[1].children[0].append(new El("table"));
   if(tableVariant==="multiline")table.children[1].children[0].append(new Text("\nsecond line"));
   if(tableVariant==="escape")table.children[1].children[0].append(new Text("|\\tail"));
+  if(tableVariant?.startsWith("native-stream")) {
+    for(const row of table.children) for(const cell of row.children) {
+      const text=cell.textContent;
+      cell.childNodes=[];
+      cell.append(new El("p",{class:"native-text","data-d-component":"text","data-d-text-flow":""},[
+        new El("span",{"data-d-stream-run":"","data-d-text-flow":"run"},[text])
+      ]));
+    }
+    const cell=table.children[1].children[0], paragraph=cell.children[0], span=paragraph.children[0];
+    if(tableVariant==="native-stream-plain-p") {paragraph.childNodes=[];paragraph.append(new Text("A"));}
+    if(tableVariant==="native-stream-extra-text") cell.append(new Text("extra"));
+    if(tableVariant==="native-stream-extra-whitespace") cell.append(new Text(" "));
+    if(tableVariant==="native-stream-extra-span") paragraph.append(new El("span",{},["extra"]));
+    if(tableVariant==="native-stream-missing-marker") delete span.attrs["data-d-stream-run"];
+    if(tableVariant==="native-stream-wrong-marker") span.attrs["data-d-text-flow"]="other";
+    if(tableVariant==="native-stream-foreign-attr") paragraph.attrs["data-message-id"]="foreign";
+    if(tableVariant==="native-stream-span-attr") span.attrs["role"]="button";
+    if(tableVariant==="native-stream-nested") span.append(new El("span",{},["extra"]));
+    if(tableVariant==="native-stream-hidden") paragraph.attrs.hidden="";
+    if(tableVariant==="native-stream-transparent") span.style.opacity="0";
+    if(tableVariant==="native-stream-collapse") paragraph.style.visibility="collapse";
+    if(tableVariant==="native-stream-multiline") span.childNodes[0].nodeValue="A\nother";
+    if(tableVariant==="native-stream-empty") span.childNodes[0].nodeValue="";
+  }
+
   const tail=new El("p",{},["END-TABLE-17"]);
   const dil=new El("div",{"data-dil-message-id":id},[table,tail]);
   if(codeVariant) {
@@ -316,3 +341,9 @@ mutatedBody.ctx.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__={resolveRequest(...arg
   return identity;
 }};
 assert.equal(mutatedBody.checkpoint(),null,"marker mutation after capture must fail final identity recheck");
+
+const nativeStreamTable=fixture({tableVariant:"native-stream"});
+assert.equal(nativeStreamTable.checkpoint()?.text,result.text,"exact observed streamed P/SPAN cell retains ordered table text");
+for(const variant of ["plain-p","extra-text","extra-whitespace","extra-span","missing-marker","wrong-marker","foreign-attr","span-attr","nested","hidden","transparent","collapse","multiline","empty"]) {
+ assert.equal(fixture({tableVariant:"native-stream-"+variant}).checkpoint(),null,variant);
+}

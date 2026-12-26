@@ -57,7 +57,7 @@ class El {
 }
 
 const markdown="# **Check**\n\n| Name | Value |\n| --- | --- |\n| A | 7 |\n\n```python\nprint(7)\n```\n\n> Verified\n\nEND-TEST-17";
-function fixture({nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={},scopeStyle={},outside=true,early=false,foreign=false,old=false,network=markdown,terminal=markdown,markAt=140,errorAt=150,extra=false,badgeLabel="Python",unrelatedInline=false}={}){
+function fixture({tableOnly=false,sharedOwner=false,nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={},scopeStyle={},outside=true,early=false,foreign=false,old=false,network=markdown,terminal=markdown,markAt=140,errorAt=150,extra=false,badgeLabel="Python",unrelatedInline=false}={}){
   const id="2115ac8a-f0a0-4d81-a392-a8e02bbc9971";
   const user=new El("h4",{"data-conversation-role":"user"},["You said:"]);
   const heading=new El("h4",{"data-conversation-role":"assistant"},["ChatGPT said:"]);
@@ -72,7 +72,14 @@ function fixture({nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={}
   const outerCopy=new El("button",{"aria-label":"Copy","data-testid":"copy-turn-action-button"});
   const quote=new El("blockquote",{},[new El("p",{},["Verified"])]);
   const tail=new El("p",{},["END-TEST-17"]);
-  const dil=new El("div",{"data-dil-message-id":id},[title, table,
+  if(tableOnly) for(const row of table.children) for(const cell of row.children) {
+    const text=cell.textContent;
+    cell.childNodes=[];
+    cell.append(new El("p",{class:"native-text","data-d-component":"text","data-d-text-flow":""},[
+      new El("span",{"data-d-stream-run":"","data-d-text-flow":"run"},[text])
+    ]));
+  }
+  const dil=new El("div",{"data-dil-message-id":id},tableOnly?[table,tail]:[title, table,
     new El("div",{},[new El("div",{},[new El("span",{},[badgeLabel]),innerCopy]),code,innerOther,
       ...(unrelatedInline?[new El("span",{},["unrelated inline text"])]:[])]),quote,tail]);
   const scope=new El("div",{"data-chatgpt-selection-message-id":id},
@@ -82,7 +89,15 @@ function fixture({nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={}
   if(nested)selected.style=wrapperStyle;
   const wrap=new El("article",{"data-chatgpt-search-message-ids":id},
     early?[heading,outerCopy,selected]:outside?[heading,selected,outerCopy]:[heading,selected]);
-  const main=new El("main",{},[new El("article",{},[user]),wrap]);
+  let shared=null;
+  if(sharedOwner) {
+    // The real turn toolbar is outside the exact assistant selection but
+    // shares a narrow turn-state owner with the preceding exact user H4.
+    if(outside && !early) wrap.childNodes.splice(wrap.childNodes.indexOf(outerCopy),1);
+    delete outerCopy.attrs["data-testid"];
+    shared=new El("div",{"data-talvt-turn-state":"complete"},[user,wrap,...(outside&&!early?[outerCopy]:[])]);
+  }
+  const main=new El("main",{},shared?[shared]:[new El("article",{},[user]),wrap]);
   if (extra) wrap.append(new El("p",{},["uncovered late block"]));
   if (foreign) {
     const id2="aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
@@ -102,7 +117,7 @@ function fixture({nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={}
     visible:node=>node?.getAttribute?.("hidden")===null,upstreamStillWorking:()=>false,promptStillPresent:()=>false,
     transientText:()=>false,internalToolPayload:()=>false,
     turnFollows:(a,b)=>flatten().indexOf(a)<flatten().indexOf(b),
-    responseFinishActions:()=>[innerCopy,innerOther,...(outside||early?[outerCopy]:[])],
+    responseFinishActions:()=>[...(tableOnly?[]:[innerCopy,innerOther]),...(outside||early?[outerCopy]:[])],
     shortRolelessSourceOverlap:(a,b)=>a.includes(b),
   };
   vm.runInNewContext(identitySource,ctx);
@@ -121,7 +136,7 @@ function fixture({nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={}
     nativeVerifiedReplyScope:scope,options:{},promptNormalized:"an independent long request prompt"};
   const current={reason:"fresh-roleless-compact-div-v248",latest:selected,isNew:true,text:selected.innerText,
     rolelessHeading:heading,rolelessUserHeading:user,rolelessRoot:main};
-  return {ctx,active,current,outerCopy,scope,tail,verify:()=>ctx.verify(active,current,false)};
+  return {ctx,active,current,outerCopy,scope,tail,shared,verify:()=>ctx.verify(active,current,false)};
 }
 
 const good=fixture();
@@ -366,3 +381,45 @@ assert.equal(nativeBody.ctx.ack(nativeBody.active,nativeBodyProof.structured,{..
 const bodySettlement=nativeBody.ctx.openSettlement(null,nativeBodyProof.streamId,now,now+60000);
 assert.equal(nativeBody.ctx.pendingSettlement(bodySettlement,nativeBodyProof,nativeBodyProof.structured,markdown,now+1000),true);
 assert.equal(nativeBody.ctx.pendingSettlement(bodySettlement,{...nativeBodyProof,structured:{...nativeBodyProof.structured,responseBodyId:"other"}},nativeBodyProof.structured,markdown,now+1000),false);
+
+// Exact observed toolbar geometry: allow only the exact preceding H4;
+// any other structural heading or content in the shared owner is rejected.
+const nativeShared=fixture({sharedOwner:true,nested:true,wrapperAttrs:{"data-response-body":nativeBodyId}});
+const nativeSharedProof=nativeShared.verify();
+assert.ok(nativeSharedProof?.structured,"same turn owner may contain only exact prior user H4 and reply");
+assert.equal(nativeSharedProof.node,nativeShared.scope);
+assert.equal(nativeSharedProof.structured.action,nativeShared.outerCopy);
+for(const extra of [
+ new El("h4",{"data-conversation-role":"user"},["You said:"]),
+ new El("h4",{"data-conversation-role":"assistant"},["ChatGPT said:"]),
+ new El("p",{},["previous unrelated body"]),
+ new El("h2",{},["unverified heading"]),
+ new El("div",{"data-client-defined-widget":"code_block"},["foreign widget"])
+]) {
+ const f=fixture({sharedOwner:true});
+ f.shared.append(extra);
+ assert.equal(f.verify(),null);
+}
+for(const mode of ["stale","foreign-role","foreign-label","wrong-owner","hidden","no-toolbar"]) {
+ const f=fixture({sharedOwner:true,outside:mode!=="no-toolbar"});
+ const user=f.current.rolelessUserHeading;
+ if(mode==="stale") f.active.baselineRolelessHeadings.add(user);
+ if(mode==="foreign-role") user.attrs["data-conversation-role"]="assistant";
+ if(mode==="foreign-label") user.childNodes[0].nodeValue="Not a user role";
+ if(mode==="wrong-owner") delete f.shared.attrs["data-talvt-turn-state"];
+ if(mode==="hidden") {
+   // A hidden heading cannot provide positive ownership; retain an extra
+   // visible structural block to ensure it cannot be borrowed.
+   user.attrs.hidden="";
+   f.shared.append(new El("h4",{"data-conversation-role":"user"},["You said:"]));
+ }
+ assert.equal(f.verify(),null,mode);
+}
+
+const streamedOnlyMarkdown="| Name | Value |\n| --- | --- |\n| A | 7 |\n\nEND-TEST-17";
+const nativeTableOnly=fixture({tableOnly:true,sharedOwner:true,nested:true,
+  wrapperAttrs:{"data-response-body":nativeBodyId},network:streamedOnlyMarkdown,terminal:streamedOnlyMarkdown});
+const nativeTableOnlyProof=nativeTableOnly.verify();
+assert.ok(nativeTableOnlyProof?.structured,"actual table-only stream and exact shared reply toolbar");
+assert.equal(nativeTableOnlyProof.structured.expected.markdown,streamedOnlyMarkdown);
+assert.equal(nativeTableOnlyProof.structured.action,nativeTableOnly.outerCopy);
