@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -319,3 +320,25 @@ def test_load_discards_noisy_stdout_without_deadlocking_archive_input(tmp_path, 
     monkeypatch.setattr(lifecycle.subprocess, "Popen", spawn)
     monkeypatch.setattr(lifecycle, "_verify_image", lambda *args: image_row())
     assert lifecycle.restore_image(directory, key, OWNER, TASK, BASE) == TAG
+
+
+
+def test_checkpoint_module_identity_with_scripts_path_first():
+    root = Path(__file__).resolve().parents[1]
+    # Use a fresh interpreter so prior test collection cannot mask duplicate
+    # imports through already-populated sys.modules entries.
+    code = """
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd() / "scripts"))
+from scripts import dot_rootfs_checkpoint, dot_rootfs_lifecycle
+assert dot_rootfs_lifecycle.checkpoint is dot_rootfs_checkpoint
+import dot_rootfs_checkpoint as direct_checkpoint
+import dot_rootfs_lifecycle as direct_lifecycle
+assert direct_lifecycle.checkpoint is direct_checkpoint
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", code], cwd=root,
+        capture_output=True, text=True, timeout=15, check=False,
+    )
+    assert result.returncode == 0, result.stderr

@@ -9,10 +9,13 @@ import subprocess
 import time
 from pathlib import Path
 
-try:
+# Keep package imports within the package even when a collector or another
+# script has put this directory on sys.path ahead of the repository root.
+# Direct command-line/script imports still use the sibling top-level module.
+if __package__:
+    from . import dot_rootfs_checkpoint as checkpoint
+else:
     import dot_rootfs_checkpoint as checkpoint
-except ModuleNotFoundError:
-    from scripts import dot_rootfs_checkpoint as checkpoint
 
 
 OWNER_RE = re.compile(r"^[0-9a-f]{64}$")
