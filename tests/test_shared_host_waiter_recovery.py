@@ -192,6 +192,21 @@ class SharedHostWaitTests(unittest.TestCase):
         self.assertEqual(meta["worker_upgrade"]["completed_at"], "")
         self.assertEqual(calls, [])
 
+    def test_never_retire_old_wait_with_possible_prior_physical_attempt(self):
+        for attempt in ({"attempts": 1}, {"attempt_started_at": iso(utcnow() - timedelta(seconds=20))},
+                        {"scheduled_commit": PREVIOUS}, {"attempts": True}):
+            with self.subTest(attempt=attempt):
+                leader, child, _ = self.persisted_waiters()
+                child["metadata"]["server_update_sync"].update(
+                    target_commit=PREVIOUS, last_synced_commit="0"*40, **attempt)
+                coordinator, store, calls = self.setup_coordinator([leader, child], forced=False, known=False)
+                asyncio.run(coordinator.run_once())
+                meta = store.data["workers"]["child"]["metadata"]
+                self.assertEqual(meta["server_update_sync"]["state"], "running")
+                self.assertEqual(meta["server_update_sync"]["last_synced_commit"], "0"*40)
+                self.assertEqual(meta["worker_upgrade"]["stage"], "shared-host-waiting")
+                self.assertEqual(calls, [])
+
     def test_new_worker_payload_retargets_child_without_old_leader_credit(self):
         leader, child, _ = self.persisted_waiters()
         leader["metadata"]["server_update_sync"].update(

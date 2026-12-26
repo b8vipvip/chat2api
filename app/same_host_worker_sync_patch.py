@@ -270,7 +270,9 @@ def install_same_host_worker_sync_patch(app: FastAPI) -> FastAPI:
             if (not previous_target or previous_target == current_target
                     or not is_shared_host_waiter(sync, upgrade, previous_target)
                     or key[0] != "v124" or key[2] != sync.get("shared_runtime_leader")
-                    or key[2] == worker_id or sync.get("scheduled_commit") == previous_target):
+                    or key[2] == worker_id or type(sync.get("attempts")) is not int
+                    or sync["attempts"] != 0 or sync.get("attempt_started_at") is not None
+                    or sync.get("scheduled_commit") is not None):
                 return
             coordinator._update_worker_meta(
                 worker_id,
