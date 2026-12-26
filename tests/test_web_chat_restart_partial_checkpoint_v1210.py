@@ -191,3 +191,40 @@ def test_restart_keeps_existing_conflicting_forensic_prefix(tmp_path):
         assert telemetry.get(request_id)["response_text_available"] is False
 
     asyncio.run(scenario())
+
+
+def test_expiry_rechecks_deadline_after_journal_snapshot(tmp_path):
+    async def scenario():
+        request_id = "req_restart_deadline_1210"
+        owner = "owner-restart-deadline"
+        journal = WebChatEventJournal(tmp_path)
+        await journal.open()
+        telemetry = TelemetryStore(tmp_path)
+        telemetry._remember({
+            "request_id": request_id,
+            "api_key_id": owner,
+            "web_chat_mode": True,
+            "status": "recovering",
+            "response_text": "",
+            "diagnostics": {"web_chat_recovery_deadline_at": 100.0},
+        })
+
+        class RenewingJournal:
+            async def snapshot(self, request, key):
+                snap = await journal.snapshot(request, key)
+                await telemetry.merge_diagnostics(
+                    request, {"web_chat_recovery_deadline_at": 300.0},
+                )
+                return snap
+
+            async def append_terminal(self, *args, **kwargs):
+                raise AssertionError("new recovery deadline must not be expired")
+
+        assert await telemetry.expire_recovering_after_restart(
+            RenewingJournal(), now=200.0,
+        ) == 0
+        assert telemetry.get(request_id)["status"] == "recovering"
+        assert telemetry.get(request_id)["diagnostics"]["web_chat_recovery_deadline_at"] == 300.0
+        assert (await journal.snapshot(request_id, owner))["terminal_status"] == ""
+
+    asyncio.run(scenario())

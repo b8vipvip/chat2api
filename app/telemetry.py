@@ -393,11 +393,19 @@ class TelemetryStore:
                 latest=self.get(request_id)
                 if not latest or latest.get("status")!="recovering":
                     continue
-                # Re-read the persisted prefix after the asynchronous journal
-                # snapshot; a newer compatible checkpoint may already exist.
-                partial = _restart_provisional_prefix(latest, snapshot)
+                # Re-read the persisted prefix and deadline after the journal
+                # await. A newer compatible checkpoint or recovery lease may
+                # already exist; never expire that newer recovery prematurely.
                 latest_diagnostics = latest.get("diagnostics")
                 next_diagnostics = dict(latest_diagnostics) if isinstance(latest_diagnostics, dict) else {}
+                latest_deadline = next_diagnostics.get("web_chat_recovery_deadline_at")
+                if (
+                    not isinstance(latest_deadline, (int, float))
+                    or float(latest_deadline) > current
+                    or str(latest.get("api_key_id") or "") != key_id
+                ):
+                    continue
+                partial = _restart_provisional_prefix(latest, snapshot)
                 next_diagnostics.update({
                     "web_chat_request_recovery": "broker-state-lost-after-restart-grace-expired",
                     "web_chat_last_event_id": int(snapshot.get("last_event_id") or 0),
