@@ -1,5 +1,13 @@
 # chat2api 版本契约
 
+## v0.22.418
+
+- #1210 对已证明exact live assistant唯一身份、同次stream与严格局部单PRE/CODE包装所拥有的明确代码UI控件，只忽略可信控件的惰性标签；未知/外部/隐藏/嵌套/额外语义仍拒绝，不点击或执行内容，保留完整正文覆盖、兼容前缀和未验证状态，不改变正式终态证明。
+- #1241 实验性显式opt-in本机默认Docker Unix Engine公开固定摘要拉取，严格已公告层同total的递增字节与完成里程碑才续240s idle，900s硬上限、默认CLI、失败缓存回退和实际镜像身份校验不变；未在生产启用，不宣称冷拉取通过。
+- #1241 正式发布刚创建完整draft有短暂API可见性延迟时，仅本次成功创建、精确生成/本地/创建摘要与tag一致允许有限只读重查；完整已存在草稿仍复验，异常/缺资产/冲突/不确定立即fail closed，不重复构建、覆盖或改变既有正式版本。
+- Server runtime、Chrome Bridge、Worker Bundle / manifest 同步升级至 0.22.418；Python package 0.7.4、Linux Worker Agent 0.3.19、Realtime Voice 协议保持。
+- 按准确版本分别验收生产富内容、正式正文归档、Worker生命周期、云电脑与更新器；未证明项不得视为完成。
+
 ## v0.22.417
 
 - #1210 富结构 AbortError 失败诊断只保存准确同stream/同request的固定无内容枚举；已获严格结构候选只获得一次不续期、最多20s且不越原hard timeout的稳定和最终ACK机会，不放宽来源、唯一身份、外部回复级操作及正式终态证明。
@@ -191,9 +199,9 @@ chat2api 同时包含服务端 Python 包、分层运行时/控制台、Chrome B
 ## 当前版本面
 
 - Python package：`0.7.4`
-- Server runtime / console：`0.22.417`
-- Chrome Bridge：`0.22.417`
-- Chrome Bundle / manifest：`0.22.417`
+- Server runtime / console：`0.22.418`
+- Chrome Bridge：`0.22.418`
+- Chrome Bundle / manifest：`0.22.418`
 - Realtime Voice protocol：`chat2api-live-v1`
 - 生产入口：`app.entry:app`
 
@@ -225,14 +233,14 @@ GET /version
   "contract_version": 1,
   "server": {
     "package_version": "0.7.4",
-    "runtime_version": "0.22.417",
-    "expected_runtime_version": "0.22.417",
+    "runtime_version": "0.22.418",
+    "expected_runtime_version": "0.22.418",
     "entrypoint": "app.entry:app",
     "runtime_aligned": true
   },
   "chrome_bridge": {
-    "version": "0.22.417",
-    "bundle_version": "0.22.417",
+    "version": "0.22.418",
+    "bundle_version": "0.22.418",
     "multimodal_revision": 85
   },
   "protocols": {
