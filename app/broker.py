@@ -702,9 +702,18 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
             gate = raw_diagnostics.get("native_structured_abort_gate")
             if (isinstance(gate, str) and gate in {
                 "base-gates-unverified", "structured-coverage-unverified",
+                "structured-request-active", "structured-identity-unverified",
+                "structured-scope-unverified", "structured-stream-unverified",
+                "structured-terminal-timing-unverified", "structured-transport-unverified",
+                "structured-text-bounds-unverified", "structured-text-integrity-unverified",
+                "structured-live-identity-unverified", "structured-scope-text-unverified",
+                "structured-heading-scope-unverified",
                 "external-reply-action-unverified", "verified-structured-candidate",
                 "same-stream-structure-unverified", "structured-markdown-or-live-proof-mismatch",
                 "structured-final-ack-unverified", "structured-settlement-budget-expired",
+                "structured-boundary-pending", "structured-boundary-text-unverified",
+                "structured-final-capture-timeout", "structured-final-recheck-unverified",
+                "structured-capture-failed",
                 "structured-candidate-not-invoked",
             } and raw_diagnostics.get("native_boundary_candidate_kind") == "fresh-roleless-compact-div-v248"
                     and isinstance(latest_stream, str) and latest_stream
@@ -716,6 +725,10 @@ def _worker_terminal_error_provenance(event: dict[str, Any]) -> dict[str, Any]:
         if (event.get("type") == "chat.error" and raw_code == "network_stream_unverified_terminal"
                 and isinstance(checkpoint_gate, str) and checkpoint_gate in {
                     "identity-unverified", "unsafe-content", "incomplete-coverage",
+                    "checkpoint-scope-unverified", "checkpoint-stream-unverified",
+                    "checkpoint-timing-unverified", "checkpoint-abort-unverified",
+                    "checkpoint-request-active", "checkpoint-live-identity-unverified",
+                    "checkpoint-final-identity-unverified",
                     "bounded-text-rejected", "checkpoint-captured", "capture-failed",
                 } and isinstance(stream_id, str) and stream_id
                 and stream_id == raw_diagnostics.get("network_unverified_stream_id")

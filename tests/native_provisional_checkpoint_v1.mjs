@@ -127,7 +127,7 @@ function fixture({unsafe=null,old=false,wrongStream=false,wrongScope=false,promp
     baselineRolelessHeadings:new Set(),nativeMessageIdentityBound:true,nativeMessageIdentityReason:"verified-native-message-id",
     nativeVerifiedReplyScope:wrongScope?wrap:scope,options:{},promptNormalized:prompt||"unrelated synthetic request prompt"};
   const current={reason:"fresh-roleless-compact-div-v248",latest:scope,isNew:true};
-  return {active,checkpoint:()=>ctx.checkpoint(active,current)};
+  return {active,current,ctx,checkpoint:()=>ctx.checkpoint(active,current)};
 }
 const good=fixture(),result=good.checkpoint();
 assert.ok(result);
@@ -140,6 +140,37 @@ for(const tableVariant of ["ragged","span","hidden-row","hidden-cell","invisible
   assert.equal(fixture({tableVariant}).checkpoint(),null,tableVariant);
 assert.equal(good.active.nativeProvisionalCheckpointGate,"checkpoint-captured");
 assert.deepEqual(Object.keys(result).sort(),["stream_id","text","version"]);
+assert.equal(good.active.nativeProvisionalCheckpointGateRequestId,"own-test");
+assert.equal(good.active.nativeProvisionalCheckpointGateStreamId,"stream");
+for (const [opts,reason] of [
+  [{old:true},"checkpoint-live-identity-unverified"],
+  [{wrongStream:true},"checkpoint-stream-unverified"],
+  [{wrongScope:true},"checkpoint-live-identity-unverified"],
+]) {
+  const f=fixture(opts);
+  assert.equal(f.checkpoint(),null);
+  assert.equal(f.active.nativeProvisionalCheckpointGate,reason);
+}
+const newRequest=fixture();
+assert.ok(newRequest.checkpoint());
+newRequest.active.requestId="new-test";
+newRequest.active.networkStreamResponseId="new-stream";
+assert.equal(newRequest.checkpoint(),null);
+assert.equal(newRequest.active.nativeProvisionalCheckpointGateRequestId,"new-test");
+assert.equal(newRequest.active.nativeProvisionalCheckpointGateStreamId,"new-stream");
+assert.equal(newRequest.active.nativeProvisionalCheckpointGate,"checkpoint-stream-unverified");
+const changedIdentity=fixture();
+const helper=changedIdentity.ctx.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__;
+let calls=0;
+changedIdentity.ctx.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__={
+  resolveRequest(...args) {
+    const resolved=helper.resolveRequest(...args);
+    return ++calls===2?{...resolved,id:"changed"}:resolved;
+  },
+};
+assert.equal(changedIdentity.checkpoint(),null);
+assert.equal(changedIdentity.active.nativeProvisionalCheckpointGate,"checkpoint-final-identity-unverified");
+
 for(const opts of [
   {old:true},{wrongStream:true},{wrongScope:true},{uncovered:true},{prompt:"END-TABLE-17"},
   {unsafe:new El("button",{},["Run code"])},

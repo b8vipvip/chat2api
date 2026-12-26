@@ -32,6 +32,22 @@ def test_structured_abort_gate_diagnostic_is_exact_stream_bounded_and_terminal_o
     event = {"type": "chat.error", "error_code": "network_stream_unverified_terminal",
              "diagnostics": raw}
     assert _worker_terminal_error_provenance(event)["native_structured_abort_gate"] == raw["native_structured_abort_gate"]
+    for reason in ("structured-request-active", "structured-text-bounds-unverified",
+                   "structured-live-identity-unverified", "structured-heading-scope-unverified"):
+        result = _worker_terminal_error_provenance(
+            {**event, "diagnostics": {**raw, "native_structured_abort_gate": reason}})
+        assert result["native_structured_abort_gate"] == reason
+    for reason in ("checkpoint-scope-unverified", "checkpoint-live-identity-unverified",
+                   "checkpoint-final-identity-unverified"):
+        patched = {**raw, "native_provisional_checkpoint_gate": reason}
+        assert _worker_terminal_error_provenance(
+            {**event, "diagnostics": patched})["native_provisional_checkpoint_gate"] == reason
+        assert "native_provisional_checkpoint_gate" not in _worker_terminal_error_provenance(
+            {**event, "diagnostics": {**patched, "network_terminal_stream_id": "old-stream"}})
+        assert "native_provisional_checkpoint_gate" not in _worker_terminal_error_provenance(
+            {**event, "type": "chat.completed", "diagnostics": patched})
+    assert "native_provisional_checkpoint_gate" not in _worker_terminal_error_provenance(
+        {**event, "diagnostics": {**raw, "native_provisional_checkpoint_gate": "private-content"}})
     for patch in (
         {"native_structured_abort_gate": "arbitrary-private-content"},
         {"network_terminal_stream_id": "old-stream"},
