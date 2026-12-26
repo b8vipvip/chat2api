@@ -795,8 +795,10 @@ class RequestBroker:
             self.client_requests[client_id] = request_id
             return state
 
-    async def release(self, request_id: str) -> None:
+    async def release(self, request_id: str, *, expected_state: RequestState | None = None) -> bool:
         async with self.lock:
+            if expected_state is not None and self.requests.get(request_id) is not expected_state:
+                return False
             state = self.requests.pop(request_id, None)
             if state is not None:
                 # Never strand a stream consumer behind an operator pause when
@@ -809,7 +811,7 @@ class RequestBroker:
                 except asyncio.CancelledError:
                     pass
             if not state:
-                return
+                return False
 
             active_by_client = getattr(self, "client_active_requests", None)
             if isinstance(active_by_client, dict):
@@ -829,6 +831,7 @@ class RequestBroker:
                     self.client_requests[state.client_id] = replacement
                 else:
                     self.client_requests.pop(state.client_id, None)
+            return True
 
 
     async def resume_voice_worker_request(

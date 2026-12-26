@@ -3869,20 +3869,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 extra={"request_id": request_id, "client_id": client_id,
                        "admission_stage": "waiting-capacity"},
             )
-            state = await chat_request_service.reserve(request_id, client_id)
+            state = await await_worker_admission_or_cancel(
+                lambda: chat_request_service.reserve(request_id, client_id),
+                web_chat_cancel_signal,
+                discard_result=lambda acquired: broker.release(
+                    request_id, expected_state=acquired,
+                ),
+            )
             state.mode1_web_chat = request.scope.get("chat2api_mode1_web_chat") is True
             state.mode1_owner_key_id = principal.key_id if state.mode1_web_chat else ""
         except WebChatAdmissionCancelled:
-            await record_early_error(
-                request_id=request_id, response_id=response_id, requested_model=body.model,
-                prompt=prompt, principal=principal, stream=body.stream, prompt_mode=body.prompt_mode,
-                started_mono=request_started, error="Web Chat request cancelled before Worker dispatch",
-                request_type=request_type, attachments_count=len(attachments), status_value="cancelled",
-            )
-            release_admission_holds("web_chat_cancelled_before_worker_dispatch")
-            if web_chat_cancel_signal is not None:
-                web_chat_cancel_signal.finalized.set()
-                app.state.web_chat_cancel_events.pop(request_id, None)
+            try:
+                await record_early_error(
+                    request_id=request_id, response_id=response_id, requested_model=body.model,
+                    prompt=prompt, principal=principal, stream=body.stream, prompt_mode=body.prompt_mode,
+                    started_mono=request_started, error="Web Chat request cancelled before Worker dispatch",
+                    request_type=request_type, attachments_count=len(attachments), status_value="cancelled",
+                )
+            finally:
+                release_admission_holds("web_chat_cancelled_before_worker_dispatch")
+                if web_chat_cancel_signal is not None:
+                    web_chat_cancel_signal.finalized.set()
+                    app.state.web_chat_cancel_events.pop(request_id, None)
             raise HTTPException(status_code=409, detail="Request cancelled before Worker dispatch")
         except HTTPException as error:
             cancelled = web_chat_cancel_signal is not None and web_chat_cancel_signal.requested.is_set()
@@ -4172,9 +4180,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             finally:
                 registry.busy_clients.discard(client_id)
                 release_admission_holds("web_chat_cancelled_before_worker_dispatch")
+                await broker.release(request_id, expected_state=state)
                 web_chat_cancel_signal.finalized.set()
                 app.state.web_chat_cancel_events.pop(request_id, None)
-                await broker.release(request_id)
             raise HTTPException(status_code=409, detail="Request cancelled before Worker dispatch")
         except Exception as error:
             if (request.scope.get("chat2api_mode1_web_chat") is True
