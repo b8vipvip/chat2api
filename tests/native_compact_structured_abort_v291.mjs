@@ -102,7 +102,7 @@ function fixture({outside=true,early=false,foreign=false,old=false,network=markd
   };
   vm.runInNewContext(identitySource,ctx);
   vm.runInNewContext(boundary+gateSource+"\nthis.verify=verifiedNativeIdentityAbortedShortCandidate;"+
-    (helperStart>=0?"this.capture=structuredNativeCaptureMatches;this.ack=structuredNativeAckMatches;"+
+    (helperStart>=0?"this.capture=structuredNativeCaptureMatches;this.ack=structuredNativeAckMatches;this.rememberGate=typeof rememberNativeStructuredAbortGate==='function'?rememberNativeStructuredAbortGate:null;"+
       "this.openSettlement=structuredAbortSettlementWindow;this.pendingSettlement=structuredAbortSettlementPending;":""),ctx);
   const active={requestId:"own-test",submitStartedAt:100,baselineCapturedAt:99,networkStreamSeen:true,
     networkObservedAt:130,networkTerminalText:terminal,networkObservedText:network,
@@ -158,6 +158,48 @@ assert.equal(staleAction.verify(),null);
 const noToolbar=fixture({outside:false});
 assert.equal(noToolbar.verify(),null);
 assert.equal(noToolbar.active.nativeStructuredAbortReason,"external-reply-action-unverified");
+// Real candidate execution, not merely a mock diagnostic setter. A later
+// generating tick must not erase the actionable prior same-stream reason.
+const retained=fixture({outside:false});
+assert.equal(retained.verify(),null);
+assert.equal(retained.active.nativeStructuredAbortReason,"external-reply-action-unverified");
+assert.equal(retained.ctx.verify(retained.active,retained.current,true),null);
+assert.equal(retained.active.nativeStructuredAbortReason,"external-reply-action-unverified");
+retained.ctx.rememberGate(retained.active,"stream","structured-final-ack-unverified",18);
+assert.equal(retained.ctx.verify(retained.active,retained.current,true),null);
+assert.equal(retained.active.nativeStructuredAbortReason,"structured-final-ack-unverified");
+retained.active.networkStreamResponseId="new-stream";
+retained.ctx.rememberGate(retained.active,"stream","structured-settlement-budget-expired",20);
+assert.equal(retained.active.nativeStructuredAbortReason,"structured-final-ack-unverified");
+retained.active.networkTerminalStreamId="new-stream";
+retained.active.networkUnverifiedStreamId="new-stream";
+assert.equal(retained.ctx.verify(retained.active,retained.current,true),null);
+assert.equal(retained.active.nativeStructuredAbortReasonStreamId,"new-stream");
+assert.equal(retained.active.nativeStructuredAbortReason,"structured-request-active");
+retained.active.requestId="new-request";
+retained.ctx.rememberGate(retained.active,"new-stream","structured-text-bounds-unverified",7);
+assert.equal(retained.active.nativeStructuredAbortReasonRequestId,"new-request");
+assert.equal(retained.active.nativeStructuredAbortReason,"structured-text-bounds-unverified");
+for (const [changes,reason] of [
+  [{nativeMessageIdentityBound:false},"structured-identity-unverified"],
+  [{networkObservedText:"a"},"structured-text-bounds-unverified"],
+  [{networkTerminalAt:0},"structured-terminal-timing-unverified"],
+  [{networkStreamResponseStatus:403},"structured-transport-unverified"],
+  [{networkUnverifiedStreamId:"other"},"structured-stream-unverified"],
+]) {
+  const f=fixture();
+  Object.assign(f.active,changes);
+  assert.equal(f.verify(),null);
+  assert.equal(f.active.nativeStructuredAbortReason,reason);
+}
+const baseRetained=fixture();
+baseRetained.active.networkObservedText="a";
+assert.equal(baseRetained.verify(),null);
+assert.equal(baseRetained.ctx.verify(baseRetained.active,baseRetained.current,true),null);
+assert.equal(baseRetained.active.nativeStructuredAbortReason,"structured-text-bounds-unverified");
+const unseen=fixture({old:true});
+assert.equal(unseen.verify(),null);
+assert.equal(unseen.active.nativeStructuredAbortReason,"structured-live-identity-unverified");
 // Deterministic reproduction: the old 20s-ended/12s-quiet error gate
 // becomes ready on the very tick a strict candidate first gets a capture.
 // A full, verified candidate needs stability + final ACK, not immediate error.

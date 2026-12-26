@@ -116,3 +116,8 @@ sudo systemctl disable --now chat2api-admin-update.path
 ```bash
 sudo systemctl enable --now chat2api-admin-update.path
 ```
+
+
+## GHCR 大镜像层字节进度（实验性、默认关闭）
+
+默认仍使用原 Docker CLI 不可变摘要拉取及 240 秒无新层完成进度、900 秒单镜像绝对上限。本机 GHCR 单个大层持续缓慢下载时，CLI 非交互模式可能只输出层完成事件。可在验证环境显式传入 `CHAT2API_UPDATE_ENGINE_PROGRESS=1`，改用同一个本机默认 Docker Unix socket 的 Engine API 单次摘要拉取，只有已公告层的严格递增下载字节或新完成事件才能刷新 240 秒空闲预算；900 秒绝对上限不变。此路径仅允许公开 chat2api / video-renderer 固定 GHCR 摘要，不使用 registry 私有凭据，不支持显式 Docker host、context、TLS 或 API 版本覆盖，不改全局网络/代理。错误、响应截断、进度停止或不匹配均进入原有本地构建回退，不重复另一路拉取；RepoDigests、平台、OCI 来源/提交、镜像 ID 仍须完整校验。字节进度不是冷拉取成功证明，需实际验证后再决定是否启用。

@@ -1940,6 +1940,22 @@
       && ack.hash===active.nativeLastHash && ack.hash);
   }
 
+  // Diagnostic-only history: keep the deepest observed rejection for this
+  // exact request and stream. Later polling can fail an earlier prerequisite
+  // after a real structural/final-capture attempt; it must not erase that
+  // evidence or supply completion authority.
+  function rememberNativeStructuredAbortGate(active, streamId, reason, stage) {
+    if (!active?.requestId || !streamId
+        || streamId !== String(active.networkStreamResponseId || "")) return;
+    if (active.nativeStructuredAbortReasonRequestId === active.requestId
+        && active.nativeStructuredAbortReasonStreamId === streamId
+        && Number(active.nativeStructuredAbortReasonStage || 0) > stage) return;
+    active.nativeStructuredAbortReasonRequestId = active.requestId;
+    active.nativeStructuredAbortReasonStreamId = streamId;
+    active.nativeStructuredAbortReasonStage = stage;
+    active.nativeStructuredAbortReason = reason;
+  }
+
   function verifiedNativeCompactStructuredCandidate(active, current, scope) {
     if (current?.reason !== "fresh-roleless-compact-div-v248"
         || !scope?.isConnected || !current.latest?.isConnected
@@ -1949,9 +1965,17 @@
         || active.baselineRolelessHeadings?.has(current.rolelessHeading)
         || active.baselineRolelessHeadings?.has(current.rolelessUserHeading)
         || !turnFollows(current.rolelessUserHeading, current.rolelessHeading)
-        || !turnFollows(current.rolelessHeading, current.latest)) return null;
+        || !turnFollows(current.rolelessHeading, current.latest)) {
+      rememberNativeStructuredAbortGate(active,String(active.networkTerminalStreamId||""),
+        "structured-heading-scope-unverified",11);
+      return null;
+    }
     const expected = nativeCompactStructuredMarkdown(scope,current.latest);
-    if (!expected) { active.nativeStructuredAbortReason = "structured-coverage-unverified"; return null; }
+    if (!expected) {
+      rememberNativeStructuredAbortGate(active,String(active.networkTerminalStreamId||""),
+        "structured-coverage-unverified",12);
+      return null;
+    }
     // compareDocumentPosition(FOLLOWING) alone also matches DESCENDANTS.
     // Code copy/toggle controls inside the exact assistant body never prove
     // reply completion. Require a fresh, external, bounded reply-level
@@ -1976,8 +2000,13 @@
         .filter(visible).every(block => scope.contains(block)
           || block === current.rolelessHeading || block.contains(scope));
     });
-    if (!action) { active.nativeStructuredAbortReason = "external-reply-action-unverified"; return null; }
-    active.nativeStructuredAbortReason = "verified-structured-candidate";
+    if (!action) {
+      rememberNativeStructuredAbortGate(active,String(active.networkTerminalStreamId||""),
+        "external-reply-action-unverified",13);
+      return null;
+    }
+    rememberNativeStructuredAbortGate(active,String(active.networkTerminalStreamId||""),
+      "verified-structured-candidate",14);
     return {expected, action, scope, node:current.latest};
   }
 
@@ -1985,31 +2014,140 @@
   // completion. This is terminal-only provisional text from the live exact
   // assistant Message ID, not a generic native-tree/DOM reconstruction.
   function exactNativeFailureCheckpoint(active,current) {
-    const reject = reason => { active.nativeProvisionalCheckpointGate = reason; return null; };
     const scope = active?.nativeVerifiedReplyScope;
     const streamId = String(active?.networkStreamResponseId || "");
+    const reject = reason => {
+      if (active) {
+        active.nativeProvisionalCheckpointGate = reason;
+        active.nativeProvisionalCheckpointGateRequestId = active.requestId;
+        active.nativeProvisionalCheckpointGateStreamId = streamId;
+      }
+      return null;
+    };
     const helper = globalThis.__CHAT2API_NATIVE_MESSAGE_IDENTITY_V291__;
     const identify = () => helper?.resolveRequest?.(active,current?.latest,document,visible);
     if (!active?.requestId || current?.reason !== "fresh-roleless-compact-div-v248"
         || !current.isNew || !current.latest?.isConnected || !scope?.isConnected
-        || !scope.contains?.(current.latest) || active.nativeMessageIdentityBound !== true
-        || active.nativeMessageIdentityReason !== "verified-native-message-id"
-        || !streamId || streamId !== active.networkTerminalStreamId
-        || streamId !== active.networkUnverifiedStreamId
-        || !active.submitStartedAt || Number(active.networkObservedAt || 0) < active.submitStartedAt
-        || active.networkTerminalTransportErrorReason !== "network-observer-read-AbortError"
-        || promptStillPresent(active) || active.cancelled)
+        || !scope.contains?.(current.latest)) return reject("checkpoint-scope-unverified");
+    if (active.nativeMessageIdentityBound !== true
+        || active.nativeMessageIdentityReason !== "verified-native-message-id")
       return reject("identity-unverified");
+    if (!streamId || streamId !== active.networkTerminalStreamId
+        || streamId !== active.networkUnverifiedStreamId) return reject("checkpoint-stream-unverified");
+    if (!active.submitStartedAt || Number(active.networkObservedAt || 0) < active.submitStartedAt)
+      return reject("checkpoint-timing-unverified");
+    if (active.networkTerminalTransportErrorReason !== "network-observer-read-AbortError")
+      return reject("checkpoint-abort-unverified");
+    if (promptStillPresent(active) || active.cancelled) return reject("checkpoint-request-active");
     const identity = identify();
     if (!identity?.ok || identity.candidate_count !== 1 || identity.node !== scope)
-      return reject("identity-unverified");
+      return reject("checkpoint-live-identity-unverified");
     const unsafe = "a,button,input,textarea,select,form,nav,aside,header,footer,[role='dialog'],[role='button'],[contenteditable],img,picture,svg,canvas,video,audio,iframe,math,.katex,.cm-editor,.monaco-editor,[data-message-author-role='user'],[data-testid='user-message'],[data-conversation-role='user']";
-    if (scope.closest?.(unsafe) || scope.querySelector(unsafe) || hasUntrustedReplyInput(scope))
+    if (scope.closest?.(unsafe) || hasUntrustedReplyInput(scope))
       return reject("unsafe-content");
     const bodies = [...scope.querySelectorAll("[data-markdown-text-style='assistant-message']")];
     if (bodies.length !== 1 || !bodies[0].isConnected || !visible(bodies[0]))
       return reject("incomplete-coverage");
     const body = bodies[0];
+    // Native code chrome can accompany the exact live PRE. Ignore only
+    // positively labelled, local control text; no action is invoked and no
+    // unknown label, link, media, portal or extra semantic block is ignored.
+    const ignoredCodeControls = new Set();
+    const knownCodeControls = new Set(["Enable word wrap","Run code","Scroll to bottom"]);
+    const controlLabels = new Map();
+    const controlOwners = new Map();
+    const codeVisible = node => {
+      if (!node?.isConnected || !visible(node)) return false;
+      try {
+        for (let cursor=node; cursor && scope.contains(cursor); cursor=cursor.parentElement) {
+          const style = getComputedStyle(cursor);
+          if (cursor.matches?.("[hidden],[aria-hidden='true']")
+              || style.visibility !== "visible" || style.display === "none"
+              || style.contentVisibility === "hidden" || Number(style.opacity) === 0) return false;
+          if (cursor === scope) return true;
+        }
+      } catch (_) {}
+      return false;
+    };
+    const unsafeNodes = [...scope.querySelectorAll(unsafe)];
+    if (unsafeNodes.length > 24) return reject("unsafe-content");
+    for (const control of unsafeNodes) {
+      if (control.tagName !== "BUTTON" || !body.contains(control) || !codeVisible(control)
+          || control.closest("pre,code,table,blockquote,p,h1,h2,h3,h4,h5,h6")
+          || control.parentElement?.closest("button,[role='button']")
+          || control.getAttribute("role") && control.getAttribute("role") !== "button")
+        return reject("unsafe-content");
+      const aria = control.getAttribute("aria-label");
+      const title = control.getAttribute("title");
+      const label = aria || title;
+      if (!knownCodeControls.has(label) || (aria !== null && aria !== label)
+          || (title !== null && title !== label)
+          || (control.getAttribute("type") !== null && control.getAttribute("type") !== "button")
+          || control.getAttribute("form") !== null || control.getAttribute("formaction") !== null
+          || control.getAttribute("aria-labelledby") !== null
+          || control.getAttribute("aria-describedby") !== null
+          || control.getAttribute("aria-controls") !== null
+          || control.getAttribute("aria-haspopup") !== null
+          || (control.getAttribute("aria-pressed") !== null
+              && (label !== "Enable word wrap" || !/^(true|false)$/.test(control.getAttribute("aria-pressed")))))
+        return reject("unsafe-content");
+      // Exact known plain label or iconless empty button. Anything else,
+      // including SVG/media, unverified badge text or hidden nested text,
+      // remains rejected rather than guessed from a sanitized snapshot.
+      const nested = [...control.querySelectorAll("*")];
+      if (nested.length > 12 || nested.some(node=>node.tagName !== "SPAN" || !codeVisible(node))
+          || (normalize(control.textContent) && normalize(control.textContent) !== label))
+        return reject("unsafe-content");
+      let wrapper = null;
+      let pre = null;
+      for (let cursor=control.parentElement, depth=0;
+           cursor && cursor !== body && depth<8; cursor=cursor.parentElement, depth++) {
+        if (cursor.tagName !== "DIV" || !codeVisible(cursor)
+            || cursor.matches("[role],[contenteditable],[data-message-author-role],[data-conversation-role],[data-chatgpt-selection-message-id],[data-chatgpt-search-message-ids],[data-dil-message-id]")) break;
+        const pres = [...cursor.querySelectorAll("pre")];
+        if (pres.length > 1) break;
+        if (pres.length === 1) { wrapper=cursor; pre=pres[0]; break; }
+      }
+      if (!wrapper || !pre || !body.contains(wrapper) || pre.contains(control)
+          || !codeVisible(pre) || pre.parentElement?.closest("table,blockquote,p,h1,h2,h3,h4,h5,h6"))
+        return reject("unsafe-content");
+      const codes = [...wrapper.querySelectorAll("code")];
+      if (codes.length !== 1 || pre.children.length !== 1 || pre.children[0] !== codes[0]
+          || !codeVisible(codes[0])
+          || [...pre.childNodes].some(node=>node.nodeType === Node.TEXT_NODE && normalize(node.nodeValue)))
+        return reject("unsafe-content");
+      const code = codes[0];
+      if ([...code.querySelectorAll("*")].some(node=>!codeVisible(node)
+          || !/^(SPAN|B|I|EM|STRONG|U|S)$/.test(node.tagName)))
+        return reject("unsafe-content");
+      const used = controlOwners.get(pre) || new Set();
+      if (used.has(label)) return reject("unsafe-content");
+      used.add(label);
+      controlOwners.set(pre,used);
+      ignoredCodeControls.add(control);
+      controlLabels.set(control,{wrapper,pre});
+    }
+    for (const {wrapper,pre} of controlLabels.values()) {
+      // The nearest single-PRE wrapper owns only that PRE and known controls.
+      // Even if another exact label occurs elsewhere, it cannot be borrowed
+      // into this wrapper or hide an uncovered response text/structure.
+      const descendants = [...wrapper.querySelectorAll("*")];
+      if (descendants.length > 1200) return reject("bounded-text-rejected");
+      for (const node of descendants) {
+        if (pre.contains(node)) continue;
+        const localControl = node.closest("button");
+        if (localControl) {
+          const owner = controlLabels.get(localControl);
+          if (!owner || owner.pre !== pre || !wrapper.contains(localControl))
+            return reject("unsafe-content");
+          continue;
+        }
+        if (!/^(DIV|SPAN)$/.test(node.tagName)
+            || node.matches("[role],[contenteditable],[data-message-author-role],[data-conversation-role],[data-chatgpt-selection-message-id],[data-chatgpt-search-message-ids],[data-dil-message-id]")
+            || !codeVisible(node)) return reject("unsafe-content");
+      }
+    }
+
     const selector = "h1,h2,h3,h4,h5,h6,p,table,pre,blockquote";
     const blocks = [...body.querySelectorAll(selector)].filter(visible)
       .filter(node=>!node.parentElement?.closest("pre,table,blockquote"));
@@ -2023,6 +2161,7 @@
       if (++scanned > 2400) return reject("bounded-text-rejected");
       if (node.nodeType === Node.TEXT_NODE) {
         if (normalize(node.nodeValue) && node.parentElement && visible(node.parentElement)) {
+          if (ignoredCodeControls.has(node.parentElement.closest("button"))) continue;
           if (!blocks.some(block=>block.contains(node))) return reject("incomplete-coverage");
           const table = node.parentElement.closest("table");
           if (table && !node.parentElement.closest("td,th")) return reject("incomplete-coverage");
@@ -2105,8 +2244,10 @@
     if (!recheck?.ok || recheck.candidate_count !== 1 || recheck.node !== scope
         || recheck.id !== identity.id || !scope.isConnected
         || streamId !== String(active.networkStreamResponseId || ""))
-      return reject("identity-unverified");
+      return reject("checkpoint-final-identity-unverified");
     active.nativeProvisionalCheckpointGate = "checkpoint-captured";
+    active.nativeProvisionalCheckpointGateRequestId = active.requestId;
+    active.nativeProvisionalCheckpointGateStreamId = streamId;
     return {version:1,stream_id:streamId,text};
   }
 
@@ -2116,10 +2257,10 @@
     const terminalText=normalize(String(active?.networkTerminalText||""));
     const observed=normalize(String(active?.networkObservedText||""));
     const streamId=String(active?.networkTerminalStreamId||"");
-    if (structured) {
-      active.nativeStructuredAbortReason = "base-gates-unverified";
-      active.nativeStructuredAbortReasonStreamId = streamId;
-    }
+    const reject = (reason,stage) => {
+      if (structured) rememberNativeStructuredAbortGate(active,streamId,reason,stage);
+      return null;
+    };
     const scope=active?.nativeVerifiedReplyScope;
     const terminalAt=Number(active?.networkTerminalAt||0);
     const errorAt=Number(active?.networkTerminalTransportErrorAt||0);
@@ -2130,39 +2271,50 @@
       "sse-protocol-complete","sse-done-marker",
       "assistant-end-turn-patch","sse-eof-confirmed-explicit-marker",
     ]);
-    if(generating || upstreamStillWorking() || promptStillPresent(active)
-        || !active?.nativeMessageIdentityBound
-        || active.nativeMessageIdentityReason!=="verified-native-message-id"
-        || !scope?.isConnected
+    if(generating || upstreamStillWorking() || promptStillPresent(active))
+      return reject("structured-request-active",1);
+    if(!active?.nativeMessageIdentityBound
+        || active.nativeMessageIdentityReason!=="verified-native-message-id")
+      return reject("structured-identity-unverified",2);
+    if(!scope?.isConnected
         || (!structured && current?.reason!=="fresh-roleless-short-answer-v245")
         || !current?.isNew || !current.latest?.isConnected || !visible(current.latest)
-        || !(scope===current.latest || scope.contains?.(current.latest))
-        || !active.networkStreamSeen || !streamId
+        || !(scope===current.latest || scope.contains?.(current.latest)))
+      return reject("structured-scope-unverified",3);
+    if(!active.networkStreamSeen || !streamId
         || streamId!==String(active.networkStreamResponseId||"")
-        || streamId!==String(active.networkUnverifiedStreamId||"")
-        || !terminalAt || !errorAt || errorAt<terminalAt
-        || Number(active.networkTerminalTransportDoneAt||0)>0
-        || !allowedTerminalSources.has(terminalSource)
+        || streamId!==String(active.networkUnverifiedStreamId||""))
+      return reject("structured-stream-unverified",4);
+    if(!terminalAt || !errorAt || errorAt<terminalAt
+        || Number(active.networkTerminalTransportDoneAt||0)>0)
+      return reject("structured-terminal-timing-unverified",5);
+    if(!allowedTerminalSources.has(terminalSource)
         || error!=="network-observer-read-AbortError"
-        || Number(active.networkStreamResponseStatus||0)!==200
-        || text.length<3 || text.length>220
+        || Number(active.networkStreamResponseStatus||0)!==200)
+      return reject("structured-transport-unverified",6);
+    if(text.length<3 || text.length>220
         || terminalText.length<3 || terminalText.length>180
-        || observed.length<3 || observed.length>180
-        || (!structured && !shortRolelessSourceOverlap(text,terminalText))
+        || observed.length<3 || observed.length>180)
+      return reject("structured-text-bounds-unverified",7);
+    if((!structured && !shortRolelessSourceOverlap(text,terminalText))
         || (!structured && !shortRolelessSourceOverlap(text,observed))
         || transientText(text) || internalToolPayload(text)
         || (active.promptNormalized && text.length>20
-          && text.includes(active.promptNormalized.slice(0,100)))) return null;
+          && text.includes(active.promptNormalized.slice(0,100))))
+      return reject("structured-text-integrity-unverified",8);
     const identity=identityHelper?.resolveRequest?.(active,current.latest,document,visible);
-    if(!identity?.ok || identity.node!==scope || identity.candidate_count!==1) return null;
+    if(!identity?.ok || identity.node!==scope || identity.candidate_count!==1)
+      return reject("structured-live-identity-unverified",9);
     const scopeText=normalize(scope.innerText||scope.textContent||"");
-    if(!scopeText || !scopeText.includes(text)) return null;
+    if(!scopeText || !scopeText.includes(text))
+      return reject("structured-scope-text-unverified",10);
     const proof = structured ? verifiedNativeCompactStructuredCandidate(active,current,scope) : null;
     if (structured && (!proof || errorAt <= terminalAt || terminalAt < active.submitStartedAt
         || Number(active.networkObservedAt || 0) < active.submitStartedAt
         || !structuredNativeSourceCovers(proof.expected,active.networkTerminalText)
         || !structuredNativeSourceCovers(proof.expected,active.networkObservedText))) {
-      if (proof) active.nativeStructuredAbortReason = "same-stream-structure-unverified";
+      if (proof) rememberNativeStructuredAbortGate(active,streamId,
+        "same-stream-structure-unverified",15);
       return null;
     }
     return {node:current.latest,scope,text,terminalText,observed,streamId,
@@ -4239,7 +4391,8 @@
             && identity?.ok && identity.node===scope && identity.candidate_count===1
             && !generating && !upstreamStillWorking() && !promptStillPresent(active);
           if(!validCapture) {
-            if (structure) active.nativeStructuredAbortReason = "structured-markdown-or-live-proof-mismatch";
+            if (structure) rememberNativeStructuredAbortGate(active,nativeIdentityAbort.streamId,
+                "structured-markdown-or-live-proof-mismatch",16);
             nativeIdentityAbortStructuredAck=null;
             nativeIdentityAbortCandidate="";
             nativeIdentityAbortCandidateSince=null;
@@ -4258,6 +4411,8 @@
               {shortTextVerified:!structure})) {
             const bounded=assistantOnlyReplyText(active,capturedText);
             if(bounded.pending) {
+              if (structure) rememberNativeStructuredAbortGate(active,nativeIdentityAbort.streamId,
+                "structured-boundary-pending",17);
               await diagnostic(active,"native-id-aborted-terminal-await-boundary",{
                 response_recovery_revision:291,
                 response_recovery_native_identity_bound:true,
@@ -4271,6 +4426,8 @@
                   || !shortRolelessSourceOverlap(finalText,nativeIdentityAbort.terminalText)
                   || !shortRolelessSourceOverlap(finalText,nativeIdentityAbort.observed))
                 || internalToolPayload(finalText) || transientText(finalText)) {
+              if (structure) rememberNativeStructuredAbortGate(active,nativeIdentityAbort.streamId,
+                "structured-boundary-text-unverified",17);
               nativeIdentityAbortCandidate="";
               nativeIdentityAbortCandidateSince=null;
               continue;
@@ -4299,6 +4456,8 @@
                   streamId:nativeIdentityAbort.streamId,revision:active.nativeRevision,hash:active.nativeLastHash};
               }
               if(!finalCaptureSettled) {
+                if (structure) rememberNativeStructuredAbortGate(active,nativeIdentityAbort.streamId,
+                  "structured-final-capture-timeout",18);
                 await diagnostic(active,"native-id-aborted-terminal-final-capture-timeout",{
                   response_recovery_revision:291,
                   response_recovery_native_identity_bound:true,
@@ -4311,7 +4470,8 @@
                 || active.nativeChunkComplete!==true
                 || String(active.nativeTransportAckError||"")
                 || (structure && !structuredNativeAckMatches(active,structure,nativeIdentityAbortStructuredAck))) {
-              if (structure) active.nativeStructuredAbortReason = "structured-final-ack-unverified";
+              if (structure) rememberNativeStructuredAbortGate(active,nativeIdentityAbort.streamId,
+                "structured-final-ack-unverified",18);
               await diagnostic(active,"native-id-aborted-terminal-await-final-ack",{
                 response_recovery_revision:291,
                 response_recovery_native_identity_bound:true,
@@ -4339,6 +4499,8 @@
                 || String(active.networkStreamResponseId||"")!==nativeIdentityAbort.streamId
                 || String(active.networkTerminalStreamId||"")!==nativeIdentityAbort.streamId
                 || String(active.networkUnverifiedStreamId||"")!==nativeIdentityAbort.streamId) {
+              if (structure) rememberNativeStructuredAbortGate(active,nativeIdentityAbort.streamId,
+                "structured-final-recheck-unverified",19);
               await diagnostic(active,"native-id-aborted-terminal-final-recheck-failed",{
                 response_recovery_revision:291,
                 response_recovery_native_identity_bound:true,
@@ -4349,7 +4511,8 @@
             }
             if (structure && nativeIdentityAbortSettlement?.streamId === nativeIdentityAbort.streamId
                 && Date.now() >= nativeIdentityAbortSettlement.deadlineAt) {
-              active.nativeStructuredAbortReason = "structured-settlement-budget-expired";
+              rememberNativeStructuredAbortGate(active,nativeIdentityAbort.streamId,
+                "structured-settlement-budget-expired",20);
               continue;
             }
             responseStarted=await ensureResponseStarted(active,responseStarted,
@@ -4380,6 +4543,9 @@
             return;
           }
         } catch(_) {
+          if (nativeIdentityAbort.structured)
+            rememberNativeStructuredAbortGate(active,nativeIdentityAbort.streamId,
+              "structured-capture-failed",16);
           await diagnostic(active,"native-id-aborted-terminal-capture-failed",{
             response_recovery_revision:291,
             response_recovery_native_identity_bound:true,
@@ -4388,7 +4554,8 @@
         }
       } else if(!nativeIdentityAbort || structuredSettlementExpired) {
         if (structuredSettlementExpired)
-          active.nativeStructuredAbortReason = "structured-settlement-budget-expired";
+          rememberNativeStructuredAbortGate(active,nativeIdentityAbort.streamId,
+                "structured-settlement-budget-expired",20);
         nativeIdentityAbortStructuredProof=null;
         nativeIdentityAbortStructuredAck=null;
         nativeIdentityAbortCandidate="";
@@ -4677,6 +4844,8 @@
             provisionalCheckpoint = exactNativeFailureCheckpoint(active,current);
         } catch (_) {
           active.nativeProvisionalCheckpointGate = "capture-failed";
+          active.nativeProvisionalCheckpointGateRequestId = active.requestId;
+          active.nativeProvisionalCheckpointGateStreamId = String(active.networkStreamResponseId || "");
         }
         await emit({
           type: "chat.error", request_id: active.requestId,
@@ -4718,11 +4887,14 @@
               && active.nativeVerifiedReplyScope?.isConnected),
             native_identity_abort_candidate_seen: Boolean(nativeIdentityAbortCandidate),
             native_structured_abort_gate: current?.reason === "fresh-roleless-compact-div-v248"
-              ? (active.nativeStructuredAbortReasonStreamId === String(active.networkStreamResponseId || "")
+              ? (active.nativeStructuredAbortReasonRequestId === active.requestId
+                && active.nativeStructuredAbortReasonStreamId === String(active.networkStreamResponseId || "")
                 ? String(active.nativeStructuredAbortReason || "structured-candidate-not-invoked").slice(0,60)
                 : "structured-candidate-not-invoked")
               : "",
-            native_provisional_checkpoint_gate: String(active.nativeProvisionalCheckpointGate || "").slice(0,60),
+            native_provisional_checkpoint_gate: active.nativeProvisionalCheckpointGateRequestId === active.requestId
+              && active.nativeProvisionalCheckpointGateStreamId === String(active.networkStreamResponseId || "")
+              ? String(active.nativeProvisionalCheckpointGate || "").slice(0,60) : "",
             native_identity_abort_candidate_stable_ms: nativeIdentityAbortCandidateSince === null
               ? 0 : Math.max(0, abortedReplyMonotonicNow() - nativeIdentityAbortCandidateSince),
             native_identity_abort_final_capture_attempted: Number(lastNativeIdentityFinalCaptureAttemptAt || 0) > 0,
