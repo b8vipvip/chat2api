@@ -128,7 +128,27 @@ assert.equal(identityContext.verify({...active,networkTerminalEvidenceSource:"st
 
 assert.ok(monitor.includes("verifiedNativeIdentityAbortedShortCandidate(active,current,generating)"));
 assert.ok(monitor.includes("native.capture(active,true).then(()=>{finalCaptureSettled=true;})"));
-assert.ok(monitor.includes("delay(nativeIdentityAbortFinalCaptureTimeoutMs)"));
+// Evaluate the actual final-capture race expression instead of assuming the
+// old single literal delay. Short replies keep the 8s bound; a proven same-
+// stream structured candidate can only shorten that delay to its own deadline.
+const captureTimeout=monitor.match(/const nativeIdentityAbortFinalCaptureTimeoutMs = (\d+);/);
+assert.ok(captureTimeout);
+assert.equal(Number(captureTimeout[1]),8000);
+const captureDelay=monitor.match(/native\.capture\(active,true\)\.then\(\(\)=>\{finalCaptureSettled=true;\}\),\s*(delay\([\s\S]*?\)),\s*\]\);/);
+assert.ok(captureDelay,"the real native capture must still race a bounded delay");
+function finalCaptureDelay(structure,settlement,now=1000){
+  return vm.runInNewContext(captureDelay[1],{
+    delay:value=>value,structure,nativeIdentityAbortSettlement:settlement,
+    nativeIdentityAbort:{streamId:"stream-1"},nativeIdentityAbortFinalCaptureTimeoutMs:Number(captureTimeout[1]),
+    Date:{now:()=>now},Math,
+  });
+}
+assert.equal(finalCaptureDelay(null,null),8000);
+assert.equal(finalCaptureDelay(null,{streamId:"stream-1",deadlineAt:1200}),8000);
+assert.equal(finalCaptureDelay({}, {streamId:"stream-1",deadlineAt:3500}),2500);
+assert.equal(finalCaptureDelay({}, {streamId:"stream-1",deadlineAt:21000}),8000);
+assert.equal(finalCaptureDelay({}, {streamId:"stream-1",deadlineAt:900}),1);
+assert.equal(finalCaptureDelay({}, {streamId:"other",deadlineAt:1200}),8000);
 assert.ok(monitor.includes("Promise.race(["));
 assert.ok(monitor.includes("active.nativeFinalCaptureCommitted!==true"));
 assert.ok(monitor.includes("abortedReplyStableSince(nativeIdentityAbortCandidateSince"));
