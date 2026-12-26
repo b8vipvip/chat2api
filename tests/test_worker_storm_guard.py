@@ -144,6 +144,7 @@ def _exercise_worker_connection_generation(app):
                 old.incoming.put_nowait({"type": "heartbeat"})
                 assert (await asyncio.wait_for(old.outgoing.get(), 2))["type"] == "heartbeat.ack"
             assert guard.generation == 1
+            assert old._chat2api_worker_socket_generation == 1
             prior_heartbeat = (guard.last_heartbeat, guard.heartbeat_gap_ms)
 
             # Durable credential acknowledgement fails before socket install.
@@ -157,6 +158,7 @@ def _exercise_worker_connection_generation(app):
                 await asyncio.wait_for(endpoint(failed, cid, token), 2)
             assert registry.sockets[cid] is old
             assert failed.outgoing.empty()
+            assert not hasattr(failed, "_chat2api_worker_socket_generation")
             assert guard.generation == 1
             assert guard.replacements == 0
             assert (guard.last_heartbeat, guard.heartbeat_gap_ms) == prior_heartbeat
@@ -171,6 +173,8 @@ def _exercise_worker_connection_generation(app):
                 await asyncio.wait_for(old_task, 2)
                 assert registry.sockets[cid] is replacement
                 assert guard.generation == 2
+                assert old._chat2api_worker_socket_generation == 1
+                assert replacement._chat2api_worker_socket_generation == 2
                 assert guard.replacements == 1
                 assert guard.last_heartbeat is None and guard.heartbeat_gap_ms is None
                 replacement.incoming.put_nowait({"type": "heartbeat"})
@@ -205,7 +209,12 @@ def test_production_entry_generation_survives_attach_wrappers(tmp_path):
         "['_exercise_worker_connection_generation'](app)\n"
     )
     env = os.environ.copy()
-    env.update(CHAT2API_DATA_DIR=str(tmp_path / "entry-data"), CHAT2API_API_KEY="synthetic-entry-key")
+    env.update(
+        CHAT2API_DATA_DIR=str(tmp_path / "entry-data"),
+        CHAT2API_API_KEY="synthetic-entry-key",
+        CHAT2API_ADMIN_USERNAME="fixture-root",
+        CHAT2API_ADMIN_PASSWORD="synthetic-fixture-password",
+    )
     for name in ("WEB_CONCURRENCY", "UVICORN_WORKERS", "GUNICORN_WORKERS"):
         env.pop(name, None)
     result = subprocess.run(
