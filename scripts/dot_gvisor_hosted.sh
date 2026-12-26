@@ -152,6 +152,24 @@ DOT_BROWSER_SESSION_IMAGE=$(build_candidate session dot_compute/Dockerfile.sessi
 export DOT_BROWSER_SESSION_IMAGE
 DOT_DESKTOP_SESSION_IMAGE=$(build_candidate desktop dot_compute/Dockerfile.desktop)
 export DOT_DESKTOP_SESSION_IMAGE
+
+
+# Preserve exact provenance in job logs. A failing probe cannot print PASS
+# or write a successful job summary; never substitute runc for this probe.
+git rev-parse HEAD
+printf 'runsc release=%s sha256=%s\ncode=%s\nbrowser=%s\nsession=%s\ndesktop=%s\n' \
+  "$runtime_release" "$runtime_sha" "$DOT_CODE_IMAGE" "$DOT_BROWSER_IMAGE" \
+  "$DOT_BROWSER_SESSION_IMAGE" "$DOT_DESKTOP_SESSION_IMAGE"
+# Report hosted resource context without changing the real gate's limits.
+echo "Hosted resource context before four isolation probes:"
+grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo
+if [[ -r /sys/fs/cgroup/memory.current ]]; then
+  printf 'hosted cgroup memory.current='; cat /sys/fs/cgroup/memory.current
+fi
+df -P -B1 "$scratch"
+bash scripts/dot_gvisor_acceptance.sh
+# The extra control image is deliberately materialized only AFTER the same
+# four-image isolation gate and its unchanged resource ceilings.
 # Controlled old-font differential: reconstruct the exact earlier Dockerfile
 # by removing ONLY the added bitmap-font package. Require its known Git blob
 # digest before building either GUI comparison against this baseline.
@@ -162,14 +180,12 @@ sed 's/ xfonts-base / /' dot_compute/Dockerfile.desktop > "$old_font_dockerfile"
 DOT_HOSTED_OLD_FONT_DESKTOP_IMAGE=$(build_candidate desktop-old-font "$old_font_dockerfile")
 export DOT_HOSTED_OLD_FONT_DESKTOP_IMAGE
 printf 'Verified old-font Dockerfile blob=%s candidate=%s\n' "$(git hash-object "$old_font_dockerfile")" "$DOT_HOSTED_OLD_FONT_DESKTOP_IMAGE"
-
-# Preserve exact provenance in job logs. A failing probe cannot print PASS
-# or write a successful job summary; never substitute runc for this probe.
-git rev-parse HEAD
-printf 'runsc release=%s sha256=%s\ncode=%s\nbrowser=%s\nsession=%s\ndesktop=%s\n' \
-  "$runtime_release" "$runtime_sha" "$DOT_CODE_IMAGE" "$DOT_BROWSER_IMAGE" \
-  "$DOT_BROWSER_SESSION_IMAGE" "$DOT_DESKTOP_SESSION_IMAGE"
-bash scripts/dot_gvisor_acceptance.sh
+echo "Hosted resource context after old-font control image:"
+grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo
+if [[ -r /sys/fs/cgroup/memory.current ]]; then
+  printf 'hosted cgroup memory.current='; cat /sys/fs/cgroup/memory.current
+fi
+df -P -B1 "$scratch"
 # The pinned candidate is already pulled locally. Pass only that immutable
 # identity to the separate hosted rootfs gate; the loopback registry is then
 # removed and no network registry is required during rootfs restoration.

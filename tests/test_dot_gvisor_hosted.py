@@ -115,6 +115,8 @@ class DotGvisorHostedTests(unittest.TestCase):
         self.assertIn("a578ecb9269741ff681ff4eb9b2f5143027109a1", src)
         self.assertIn('git hash-object "$old_font_dockerfile"', src)
         self.assertIn("DOT_HOSTED_OLD_FONT_DESKTOP_IMAGE", src)
+        self.assertLess(src.index("bash scripts/dot_gvisor_acceptance.sh"),
+                        src.index("DOT_HOSTED_OLD_FONT_DESKTOP_IMAGE=$(build_candidate"))
         dockerfile = (ROOT / "dot_compute" / "Dockerfile.desktop").read_text(encoding="utf-8")
         self.assertEqual(dockerfile.count(" xfonts-base "), 1)
         harness = (ROOT / "scripts" / "dot_gvisor_hosted_gui.py").read_text(encoding="utf-8")

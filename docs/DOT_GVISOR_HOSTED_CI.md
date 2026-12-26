@@ -159,3 +159,11 @@ X11 map_state=2, stale input refusal and real teardown. Any unexpected
 old-font success, different baseline error, or still-unmapped corrected
 window remains a failed gate rather than a font-fix claim. Both image
 identities are logged and no production changes or host mounts occur.
+
+The first combined build of old/new desktop images failed before the GUI
+at the unchanged 64 MiB Python runsc probe (tini exec: Cannot allocate
+memory), so it yielded no font result. The old-font control is now built
+only after the ordinary four isolation probes, restoring their earlier
+build order, with bounded hosted memory/disk metadata for diagnosis. The
+resource ceilings, no-fallback policy and one required execution of each
+probe remain unchanged.
