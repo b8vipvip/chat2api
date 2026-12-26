@@ -287,3 +287,12 @@ for(const [opts,reason] of [
  assert.equal(f.verify(),null);
  assert.equal(f.active.nativeStructuredAbortReason,"structured-wrapper-projection-"+reason);
 }
+
+// Two real sibling elements are still rejected and their content-free
+// classification fits the same 60-character wire bound as the broker.
+const multiExtra=fixture({nested:true});
+multiExtra.current.latest.append(new El("div",{}));
+multiExtra.current.latest.append(new El("span",{}));
+assert.equal(multiExtra.verify(),null);
+assert.equal(multiExtra.active.nativeStructuredAbortReason,"structured-wrapper-projection-wrapper-extra-multiple");
+assert.equal(multiExtra.active.nativeStructuredAbortReason.slice(0,60),multiExtra.active.nativeStructuredAbortReason);

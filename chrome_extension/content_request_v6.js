@@ -2323,7 +2323,7 @@
       if([...wrapper.childNodes].some(node=>node!==child
               && (node.nodeType!==Node.TEXT_NODE || normalize(node.nodeValue)))) {
         const extraElements=[...wrapper.childNodes].filter(node=>node!==child && node.nodeType===Node.ELEMENT_NODE);
-        if(extraElements.length>1) return fail("wrapper-extra-elements-multiple");
+        if(extraElements.length>1) return fail("wrapper-extra-multiple");
         const extra=extraElements[0];
         if(extra) {
           // Classify only fixed DOM shapes, not arbitrary tag/attribute values.

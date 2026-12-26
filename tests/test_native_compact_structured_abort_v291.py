@@ -90,7 +90,7 @@ def test_projection_failure_categories_are_allowlisted_without_dom_payload():
         "wrapper-attrs-multiple",
         "wrapper-child-membership",
         "wrapper-extra-element",
-        "wrapper-extra-elements-multiple",
+        "wrapper-extra-multiple",
         "wrapper-extra-element-identity",
         "wrapper-extra-element-control",
         "wrapper-extra-element-semantic",
@@ -119,7 +119,11 @@ def test_projection_failure_categories_are_allowlisted_without_dom_payload():
                         ("checkpoint", "native_provisional_checkpoint_gate")):
         for category in categories:
             reason = f"{prefix}-wrapper-projection-{category}"
-            patched = {**raw, key: reason}
+            # Request-v6 keeps a 60-character fixed diagnostic wire budget.
+            # Every allowed reason must survive that exact bound unchanged;
+            # otherwise the broker would reject a truncated real failure.
+            assert reason[:60] == reason
+            patched = {**raw, key: reason[:60]}
             assert _worker_terminal_error_provenance({**event, "diagnostics": patched})[key] == reason
             for stream_key in ("network_terminal_stream_id", "network_unverified_stream_id"):
                 assert key not in _worker_terminal_error_provenance(
