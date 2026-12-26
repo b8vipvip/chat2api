@@ -428,7 +428,19 @@ def install_v21_1_patch(app: FastAPI) -> FastAPI:
                 if key.lower() not in {"content-length", "content-type"}
             }
             headers["Cache-Control"] = "no-store"
-            return JSONResponse(payload, status_code=response.status_code, headers=headers)
+            canonical = JSONResponse(payload, status_code=response.status_code, headers=headers)
+            # The immediately following v21.2 and v21.3 compatibility layers
+            # would otherwise parse/serialize this already canonical overview
+            # twice more just to repeat Cache-Control: no-store. This marker
+            # belongs to the request scope, never the client or global state.
+            if (
+                request.method == "GET"
+                and path == "/api/admin/overview"
+                and canonical.status_code == 200
+                and isinstance(payload, dict)
+            ):
+                request.state._v211_canonical_overview = True
+            return canonical
 
         if path in {"/admin", "/developers"} and "text/html" in content_type:
             raw = await _response_bytes(response)

@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from .request_history_v94_patch import compile_legacy_admin_asset
+from .v21_2_patch import _pass_canonical_overview
 
 
 PATCH_VERSION = "0.21.3"
@@ -136,6 +137,9 @@ def install_v21_3_patch(app: FastAPI) -> FastAPI:
             }
             headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
             return Response(text, status_code=response.status_code, media_type="text/html", headers=headers)
+
+        if _pass_canonical_overview(request, response):
+            return response
 
         if "application/json" in content_type and (
             path in {"/", "/healthz", "/api/admin/overview", "/api/admin/concurrency"}
