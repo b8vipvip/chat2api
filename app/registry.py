@@ -60,6 +60,10 @@ class ClientRegistry:
         # Server-owned durable intent, separate from client-writable metadata.
         # Older registry readers ignore this optional top-level JSON field.
         self.pending_worker_registrations: dict[str, dict[str, Any]] = {}
+        # Completion of the server-side binding is not proof that Chrome
+        # received the credentials. Retain exact committed intent until an
+        # actual credential-bearing claim or authenticated socket attach.
+        self.unacknowledged_worker_registrations: dict[str, dict[str, Any]] = {}
         self.sockets: dict[str, WebSocket] = {}
         self.socket_locks: dict[str, asyncio.Lock] = {}
         self.busy_clients: set[str] = set()
@@ -124,6 +128,10 @@ class ClientRegistry:
             if isinstance(pending, dict):
                 self.pending_worker_registrations = {key: value for key, value in pending.items()
                     if key in self.clients and isinstance(value, dict)}
+            unacknowledged = payload.get("unacknowledged_worker_registrations")
+            if isinstance(unacknowledged, dict):
+                self.unacknowledged_worker_registrations = {key: value for key, value in unacknowledged.items()
+                    if key in self.clients and isinstance(value, dict)}
             routes = payload.get("api_key_routes")
             if isinstance(routes, dict):
                 self.api_key_routes = {
@@ -134,6 +142,7 @@ class ClientRegistry:
         except (OSError, ValueError, TypeError):
             self.clients = {}
             self.pending_worker_registrations = {}
+            self.unacknowledged_worker_registrations = {}
             self.api_key_routes = {}
 
     async def save(self) -> None:
@@ -142,6 +151,7 @@ class ClientRegistry:
             "clients": [vars(item) for item in self.clients.values()],
             "api_key_routes": dict(self.api_key_routes),
             "pending_worker_registrations": dict(self.pending_worker_registrations),
+            "unacknowledged_worker_registrations": dict(self.unacknowledged_worker_registrations),
         }
         serialized = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
         write_private_bytes_atomic(self.path, serialized)
@@ -206,6 +216,7 @@ class ClientRegistry:
         async with self.lock:
             item = self.clients.get(client_id)
             if (not item or self.pending_worker_registrations.get(client_id) != intent
+                    or client_id in self.unacknowledged_worker_registrations
                     or item.pairing_id != intent.get("pairing_id") or item.device_id != intent.get("extension_device_id")
                     or item.metadata.get("linux_worker_id") != intent.get("worker_id")
                     or not item.connection_enabled or item.last_seen_at is not None
@@ -225,15 +236,59 @@ class ClientRegistry:
             return token
 
     async def complete_pending_worker_registration(self, client_id: str, intent: dict[str, Any], validate) -> None:
-        """Retire intent only after all durable ownership stores agree."""
+        """Record committed intent only after all durable ownership stores agree."""
         async with self.lock:
-            if self.pending_worker_registrations.get(client_id) != intent or not validate():
+            if (self.pending_worker_registrations.get(client_id) != intent
+                    or client_id in self.unacknowledged_worker_registrations or not validate()):
                 raise PermissionError("Worker registration commitment is not verified")
             saved = self.pending_worker_registrations.pop(client_id)
+            self.unacknowledged_worker_registrations[client_id] = saved
             try:
                 await self.save()
             except Exception:
+                self.unacknowledged_worker_registrations.pop(client_id, None)
                 self.pending_worker_registrations[client_id] = saved
+                raise
+
+    async def recover_unacknowledged_worker_registration(self, client_id: str, intent: dict[str, Any], validate) -> str:
+        """Reissue credentials only before any external receipt or socket attachment."""
+        async with self.lock:
+            item = self.clients.get(client_id)
+            if (not item or self.unacknowledged_worker_registrations.get(client_id) != intent
+                    or client_id in self.pending_worker_registrations
+                    or item.pairing_id != intent.get("pairing_id") or item.device_id != intent.get("extension_device_id")
+                    or item.metadata.get("linux_worker_id") != intent.get("worker_id")
+                    or not item.connection_enabled or client_id in self.sockets
+                    or client_id in self.socket_guards or client_id in self.busy_clients
+                    or client_id in self.worker_pool_capacity_received_at or client_id in self.removing_worker_clients
+                    or client_id in self.api_key_routes.values() or not validate()):
+                raise PermissionError("Unacknowledged Worker registration ownership is not verified")
+            # last_seen_at is also written by server-internal pairing sync;
+            # the durable marker, cleared before external socket attachment,
+            # is the independent proof that this identity was never attached.
+            token = secrets.token_urlsafe(32)
+            previous = item.token_hash
+            item.token_hash = token_hash(token)
+            try:
+                await self.save()
+            except Exception:
+                item.token_hash = previous
+                raise
+            return token
+
+    async def acknowledge_worker_registration(self, client_id: str, intent: dict[str, Any], validate) -> None:
+        """A credential-bearing external claim proves delivery, not internal sync."""
+        async with self.lock:
+            saved = self.unacknowledged_worker_registrations.get(client_id)
+            if saved is None:
+                return
+            if saved != intent or not validate():
+                raise PermissionError("Worker credential acknowledgement ownership is not verified")
+            self.unacknowledged_worker_registrations.pop(client_id)
+            try:
+                await self.save()
+            except Exception:
+                self.unacknowledged_worker_registrations[client_id] = saved
                 raise
 
     async def rotate_token(
@@ -291,6 +346,19 @@ class ClientRegistry:
             client = self.clients[client_id]
             if not self.worker_admin_enabled(client_id):
                 raise PermissionError("Worker is disabled by administrator")
+            # The WebSocket ingress authenticates the token (again after
+            # accept) and opens its socket guard before calling attach.
+            # This is external credential proof, unlike internal touch().
+            # An authenticated socket means Chrome received a credential.
+            # Persist this fact before installing the socket, so a crash
+            # cannot make a previously connected profile look unacknowledged.
+            marker = self.unacknowledged_worker_registrations.pop(client_id, None)
+            if marker is not None:
+                try:
+                    await self.save()
+                except Exception:
+                    self.unacknowledged_worker_registrations[client_id] = marker
+                    raise
             old = self.sockets.get(client_id)
             self.sockets[client_id] = websocket
             # New Chrome connection means any former physical window IDs may
@@ -383,6 +451,7 @@ class ClientRegistry:
             if not item:
                 raise KeyError("Unknown client_id")
             self.pending_worker_registrations.pop(client_id, None)
+            self.unacknowledged_worker_registrations.pop(client_id, None)
             socket = self.sockets.pop(client_id, None)
             self.socket_locks.pop(client_id, None)
             self.socket_guards.pop(client_id, None)
