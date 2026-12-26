@@ -1,5 +1,6 @@
 """W-04 recovery contract: owner-scoped snapshots and no duplicate dispatch."""
 import asyncio
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -1187,3 +1188,101 @@ def test_broker_state_lost_recovery_does_not_emit_terminal_before_telemetry_pers
         replay = client.get(f"/api/user/chat/requests/{request_id}/events")
         assert replay.status_code == 200, replay.text
         assert "event: delivery.stalled" in replay.text
+
+
+def test_recovery_preserves_long_owner_bound_journal_without_false_completion(tmp_path):
+    app = make_app(tmp_path)
+    request_id = "req_long_checkpoint_1210"
+    partial = "未完成正文🙂" * 15_000
+    with TestClient(app) as client, TestClient(app) as other:
+        user_id = register(client, "long-checkpoint@example.org")
+        app.state.user_accounts.attach_key(user_id, "key_long_checkpoint")
+        remember(
+            app, request_id, "key_long_checkpoint",
+            status="recovering", web_chat_mode=True,
+            response_text_provisional=partial[:1200],
+        )
+        for offset in range(0, len(partial), 12_000):
+            asyncio.run(app.state.web_chat_event_journal.append_worker_event(
+                request_id, "key_long_checkpoint",
+                {"type": "chat.delta", "delta": partial[offset:offset + 12_000]},
+            ))
+        path = f"/api/user/chat/requests/{request_id}"
+        response = client.get(path + "/recovery")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["status"] == "recovering" and data["terminal"] is False
+        assert data["partial_text"] == partial
+        assert data["partial_text_unverified"] is True
+        assert data["response_text_available"] is False
+
+        asyncio.run(app.state.web_chat_event_journal.append_terminal(
+            request_id, "key_long_checkpoint", "stalled", "worker lease expired",
+        ))
+        replay = client.get(path + "/events")
+        assert replay.status_code == 200
+        snapshots = [
+            json.loads(line.removeprefix("data: "))
+            for line in replay.text.splitlines() if line.startswith("data: {")
+        ]
+        assert any(frame.get("partial_text") == partial for frame in snapshots)
+        assert "event: delivery.stalled" in replay.text
+        assert "event: delivery.completed" not in replay.text
+
+        register(other, "other-long-checkpoint@example.org")
+        assert other.get(path + "/recovery").status_code == 404
+        assert other.get(path + "/events").status_code == 404
+
+
+def test_lost_broker_replay_archives_long_prefix_bound_provisional_text(tmp_path):
+    app = make_app(tmp_path)
+    request_id = "req_lost_broker_long_1210"
+    partial = "恢复中断请求🙂" * 13_000
+    with TestClient(app) as client:
+        user_id = register(client, "lost-broker-long@example.org")
+        app.state.user_accounts.attach_key(user_id, "key_lost_broker_long")
+        remember(
+            app, request_id, "key_lost_broker_long",
+            status="running", web_chat_mode=True,
+            response_text="", response_text_available=False,
+            response_text_provisional=partial[:1000],
+        )
+        for offset in range(0, len(partial), 12_000):
+            asyncio.run(app.state.web_chat_event_journal.append_worker_event(
+                request_id, "key_lost_broker_long",
+                {"type": "chat.delta", "delta": partial[offset:offset + 12_000]},
+            ))
+        path = f"/api/user/chat/requests/{request_id}"
+        replay = client.get(path + "/events")
+        assert replay.status_code == 200
+        assert "event: recovery.stalled" in replay.text
+        stored = app.state.telemetry.get(request_id)
+        assert stored["status"] == "stalled"
+        assert stored["response_text"] == ""
+        assert stored["response_text_available"] is False
+        assert stored["response_text_provisional"] == partial
+        assert stored["response_text_provisional_chars"] == len(partial)
+        result = client.get(path + "/recovery").json()
+        assert result["status"] == "stalled" and result["terminal"] is True
+        assert result["partial_text"] == partial
+        assert result["response_text_available"] is False
+
+        # A later conflicting forensic candidate must not overwrite it.
+        asyncio.run(app.state.telemetry.upsert({
+            "request_id": request_id, "status": "stalled",
+            "response_text": "其他内容" * 30_000,
+            "diagnostics": {"web_chat_request_recovery": "broker-state-lost-during-replay"},
+        }))
+        assert app.state.telemetry.get(request_id)["response_text_provisional"] == partial
+
+
+def test_recovery_partial_bound_keeps_longest_candidate_without_merging():
+    from app.web_chat_recovery_api import _best_partial_text, _best_terminal_text
+
+    first = "a" * 256_001
+    longer = "b" * 270_000
+    assert _best_partial_text(first, longer) == longer[:256_000]
+    assert _best_terminal_text(
+        {"web_chat_fallback_available": True, "web_chat_fallback_text": "明确失败提示"},
+        longer,
+    ) == "明确失败提示"

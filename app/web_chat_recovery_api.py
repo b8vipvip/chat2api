@@ -32,13 +32,19 @@ def _http_error(status_code: int, detail: str) -> None:
     raise HTTPException(status_code=status_code, detail=detail, headers=_PRIVATE_HEADERS)
 
 
+# Match the durable Web Chat provisional/archive and assistant message budget.
+# The former 50k forensic projection silently discarded recoverable text at
+# the HTTP/SSE boundary even when the journal still held the entire answer.
+_RECOVERY_PARTIAL_TEXT_CHARS = 256_000
+
+
 def _best_partial_text(*values: Any) -> str:
     """Choose the longest bounded unverified candidate without concatenating streams."""
-    candidates = [
-        value[:50_000] for value in values
-        if isinstance(value, str) and value
-    ]
-    return max(candidates, key=len, default="")
+    longest = max(
+        (value for value in values if isinstance(value, str) and value),
+        key=len, default="",
+    )
+    return longest[:_RECOVERY_PARTIAL_TEXT_CHARS]
 
 
 def _best_terminal_text(row: dict, *values: Any) -> str:

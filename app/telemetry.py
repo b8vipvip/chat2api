@@ -561,23 +561,37 @@ class TelemetryStore:
                     existing.get("response_text_provisional")
                     if isinstance(existing, dict) else None
                 )
+                recovery_kind = str(
+                    incoming_diagnostics.get("web_chat_request_recovery") or ""
+                ) if isinstance(incoming_diagnostics, dict) else ""
+                # A replay of the owner-bound journal may extend an existing
+                # provisional prefix after a lost Broker lease. Do not replace
+                # a conflicting forensic candidate, including a late retry.
+                recovered_prefix_extension = (
+                    recovery_kind == "broker-state-lost-during-replay"
+                    and record.get("status") == "stalled"
+                    and request_execution_mode_value(record) == "mode1"
+                    and isinstance(previous_candidate, str)
+                    and isinstance(candidate, str)
+                    and len(candidate) > len(previous_candidate)
+                    and candidate.startswith(previous_candidate)
+                )
                 if isinstance(candidate, str) and candidate and (
                     not isinstance(previous_candidate, str)
                     or not previous_candidate
                     or replayed_terminal
+                    or recovered_prefix_extension
                 ):
                     # Preserve the first forensic candidate against late,
-                    # conflicting partial snapshots. The one explicit
-                    # exception is an owner-bound durable Worker terminal
-                    # replay, which may replace an older preview.
-                    recovery_kind = str(
-                        incoming_diagnostics.get("web_chat_request_recovery") or ""
-                    ) if isinstance(incoming_diagnostics, dict) else ""
+                    # conflicting partial snapshots. An owner-bound durable
+                    # Worker terminal replay may replace an older preview;
+                    # ordinary recovery may only extend its known prefix.
                     forensic_limit = (
                         256_000
                         if recovery_kind in {
                             "worker-terminal-replayed-after-broker-restart",
                             "broker-state-lost-after-restart-grace-expired",
+                            "broker-state-lost-during-replay",
                         }
                         else 50_000
                     )
