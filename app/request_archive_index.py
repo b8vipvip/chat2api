@@ -231,6 +231,25 @@ class RequestArchiveIndex:
                 "ORDER BY r.pos LIMIT ?", (status, after, limit),
             )]
 
+    def startup_control_page(self, status, after=-1, *, limit=64):
+        """Walk latest control rows once at startup, independent of the display cache.
+
+        The append-only latest-position index bounds each page and excludes
+        superseded versions. Only matching bodies are decoded; no separate
+        schema migration or background full-history scan is needed.
+        """
+        if status not in {"queued", "paused"}:
+            raise ValueError("Unsupported startup control status")
+        with self._snapshot() as (conn, log, _, __):
+            if conn is None:
+                return []
+            return [(pos, self._read(log, pos, length)) for pos, length in conn.execute(
+                "SELECT l.pos,v.length FROM archive_latest l "
+                "JOIN archive_versions v ON v.pos=l.pos WHERE l.pos>? "
+                "AND lower(json_extract(v.summary,'$.status'))=? "
+                "ORDER BY l.pos LIMIT ?", (after, status, limit),
+            )]
+
     def due_recovery_page(self, now, after=None, *, limit=64):
         # Deadlines are ordered first, so even a large backlog of future
         # recoveries costs no row visits until it becomes eligible.

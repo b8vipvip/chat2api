@@ -225,6 +225,19 @@ class TelemetryStore:
         except (OSError, ValueError, TypeError):
             self.items.clear()
 
+    async def _durable_control_recovery_rows(self, status: str):
+        after = -1
+        while True:
+            try:
+                rows = await asyncio.to_thread(self.archive_index.startup_control_page, status, after)
+            except Exception as error:
+                self._warn_restart_recovery_failure("archive-control-index", error)
+                return
+            if not rows:
+                return
+            for after, row in rows:
+                yield _normalize_record_time(row)
+
     async def recover_queued_after_restart(
         self, active_request_ids: set[str] | None = None,
     ) -> int:
@@ -238,7 +251,7 @@ class TelemetryStore:
         """
         active = {str(value) for value in (active_request_ids or set()) if value}
         recovered = 0
-        for row in self.recent(self.items.maxlen or 500):
+        async for row in self._durable_control_recovery_rows("queued"):
             request_id = str(row.get("request_id") or "")
             if (
                 not request_id
@@ -251,13 +264,14 @@ class TelemetryStore:
             diagnostics["request_admission_recovery"] = "server-restart-before-worker-dispatch"
             diagnostics["request_admission_failure_kind"] = "server_restart"
             try:
-                await self.upsert({
+                saved = await self.upsert({
                     **row,
                     "status": "stalled",
                     "error": "Server restarted before Worker dispatch",
                     "diagnostics": diagnostics,
-                })
-                recovered += 1
+                }, expected_restart_row=row)
+                if saved.get("status") == "stalled":
+                    recovered += 1
             except Exception:
                 # Keep the row visible for explicit reconciliation; do not
                 # fail startup because one telemetry callback could not run.
@@ -276,7 +290,7 @@ class TelemetryStore:
         """
         active = {str(value) for value in (active_request_ids or set()) if value}
         recovered = 0
-        for row in self.recent(self.items.maxlen or 500):
+        async for row in self._durable_control_recovery_rows("paused"):
             request_id = str(row.get("request_id") or "")
             if (
                 not request_id
@@ -291,13 +305,14 @@ class TelemetryStore:
                 "admin_pause_recovery": "server-restart-lost-in-memory-delivery-queue",
             })
             try:
-                await self.upsert({
+                saved = await self.upsert({
                     **row,
                     "status": "stalled",
                     "error": "Server restarted while request output was paused; the in-memory delivery queue cannot be resumed",
                     "diagnostics": diagnostics,
-                })
-                recovered += 1
+                }, expected_restart_row=row)
+                if saved.get("status") == "stalled":
+                    recovered += 1
             except Exception:
                 continue
         return recovered
