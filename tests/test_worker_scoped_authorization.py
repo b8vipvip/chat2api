@@ -184,19 +184,37 @@ def scenario():
                 path = "admin/linux-devices/" + linux["device_id"] + "/cleanup"
                 call(path, {}, status=409)
                 call(path + "-preview", {"path": "/tmp"}, status=400)
+                # Legacy controller previews must not authorize destructive
+                # cleanup when apt/journal scope and partial estimates are absent.
+                legacy_estimate = pool.submit(call, path + "-preview", {}, status=502)
+                legacy_cmd = ws.receive_json()
+                assert legacy_cmd["command"] == "preview_device_cleanup" and legacy_cmd["arguments"] == {}
+                ws.send_json({"type": "command.result", "request_id": legacy_cmd["request_id"],
+                              "result": {"ok": True, "preview": True, "estimated_bytes": 42, "temp_files": 1}})
+                assert "confirmation" not in legacy_estimate.result(timeout=15)
+                call(path, {"confirmation": "legacy"}, status=409)
+
                 estimate = pool.submit(call, path + "-preview", {})
                 preview_cmd = ws.receive_json()
                 assert preview_cmd["command"] == "preview_device_cleanup" and preview_cmd["arguments"] == {}
+                scope = {"ok": True, "preview": True, "scope_version": 1,
+                         "estimated_bytes": 42, "apt_cache_estimated_bytes": 30,
+                         "temp_estimated_bytes": 12, "apt_cache_estimate_complete": False,
+                         "journal_estimated_bytes": None, "journal_retention_days": 14,
+                         "temp_files": 1, "limited": 0}
                 ws.send_json({"type": "command.result", "request_id": preview_cmd["request_id"],
-                              "result": {"ok": True, "preview": True, "estimated_bytes": 42, "temp_files": 1}})
-                ticket = {"confirmation": estimate.result(timeout=15)["confirmation"]}
+                              "result": scope})
+                accepted = estimate.result(timeout=15)
+                assert accepted["preview"] == scope
+                ticket = {"confirmation": accepted["confirmation"]}
                 call(path, {"confirmation": "bad"}, status=409)
                 cleanup = pool.submit(call, path, ticket)
                 cleanup_cmd = ws.receive_json()
                 assert cleanup_cmd["command"] == "cleanup_device" and cleanup_cmd["arguments"] == {}
                 assert cleanup_cmd["target_worker_id"] == controller["worker_id"]
                 ws.send_json({"type": "command.result", "request_id": cleanup_cmd["request_id"],
-                              "result": {"ok": True, "freed_bytes": 42, "cleaned": ["apt_download_cache"], "skipped": []}})
+                              "result": {"ok": True, "scope_version": 1, "freed_bytes": 42,
+                                         "cleaned": ["apt_download_cache"], "skipped": []}})
                 assert cleanup.result(timeout=15)["cleanup"]["freed_bytes"] == 42
                 call(path, ticket, status=409)
                 failed_delete = pool.submit(call, "admin/linux-workers/" + child["worker_id"],
