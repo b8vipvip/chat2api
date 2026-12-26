@@ -52,6 +52,24 @@ def request_execution_mode_value(row: dict[str, Any] | None) -> str:
     return "unknown"
 
 
+def _restart_provisional_prefix(row: dict[str, Any], snapshot: dict[str, Any]) -> str:
+    """Extend only a compatible owner-bound partial; never splice evidence.
+
+    Prefer an already persisted forensic prefix, then delivered text over a
+    raw Worker observation. The journal can extend a proven prefix even if an
+    earlier delivery checkpoint is much shorter.
+    """
+    result = row.get("response_text_provisional")
+    result = result[:256_000] if isinstance(result, str) else ""
+    for value in (snapshot.get("delivered_text"), snapshot.get("worker_partial_text")):
+        if not isinstance(value, str):
+            continue
+        candidate = value[:256_000]
+        if not result or (len(candidate) > len(result) and candidate.startswith(result)):
+            result = candidate
+    return result
+
+
 def _normalize_record_time(row: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(row)
     for key in ("recorded_at", "updated_at", "finished_at"):
@@ -307,12 +325,7 @@ class TelemetryStore:
                     snapshot = await event_journal.snapshot(request_id, key_id)
                 except Exception:
                     snapshot = {}
-            partial = str(
-                snapshot.get("delivered_text")
-                or snapshot.get("worker_partial_text")
-                or row.get("response_text_provisional")
-                or ""
-            )[:256_000]
+            partial = _restart_provisional_prefix(row, snapshot)
             diagnostics = row.get("diagnostics")
             diagnostics = dict(diagnostics) if isinstance(diagnostics, dict) else {}
             diagnostics.update({
@@ -330,6 +343,7 @@ class TelemetryStore:
                     "response_text_available": False,
                     "response_text_provisional": partial,
                     "response_text_provisional_chars": len(partial),
+                    "response_text_provisional_unverified": bool(partial),
                     "error": "Server restarted; waiting briefly for the Worker's durable terminal outbox",
                     "diagnostics": diagnostics,
                 })
@@ -371,18 +385,6 @@ class TelemetryStore:
                     snapshot = await event_journal.snapshot(request_id, key_id)
                 except Exception:
                     snapshot = {}
-            partial = str(
-                snapshot.get("delivered_text")
-                or snapshot.get("worker_partial_text")
-                or row.get("response_text_provisional")
-                or ""
-            )[:256_000]
-            next_diagnostics = dict(diagnostics)
-            next_diagnostics.update({
-                "web_chat_request_recovery": "broker-state-lost-after-restart-grace-expired",
-                "web_chat_last_event_id": int(snapshot.get("last_event_id") or 0),
-                "web_chat_partial_text_unverified": bool(partial),
-            })
             try:
                 # snapshot() awaited disk I/O; a replay may have begun or
                 # committed in the meantime. Never publish a stale terminal.
@@ -391,6 +393,16 @@ class TelemetryStore:
                 latest=self.get(request_id)
                 if not latest or latest.get("status")!="recovering":
                     continue
+                # Re-read the persisted prefix after the asynchronous journal
+                # snapshot; a newer compatible checkpoint may already exist.
+                partial = _restart_provisional_prefix(latest, snapshot)
+                latest_diagnostics = latest.get("diagnostics")
+                next_diagnostics = dict(latest_diagnostics) if isinstance(latest_diagnostics, dict) else {}
+                next_diagnostics.update({
+                    "web_chat_request_recovery": "broker-state-lost-after-restart-grace-expired",
+                    "web_chat_last_event_id": int(snapshot.get("last_event_id") or 0),
+                    "web_chat_partial_text_unverified": bool(partial),
+                })
                 saved = await self.upsert({
                     **latest,
                     "status": "stalled",
@@ -568,7 +580,10 @@ class TelemetryStore:
                 # provisional prefix after a lost Broker lease. Do not replace
                 # a conflicting forensic candidate, including a late retry.
                 recovered_prefix_extension = (
-                    recovery_kind == "broker-state-lost-during-replay"
+                    recovery_kind in {
+                        "broker-state-lost-during-replay",
+                        "broker-state-lost-after-restart-grace-expired",
+                    }
                     and record.get("status") == "stalled"
                     and request_execution_mode_value(record) == "mode1"
                     and isinstance(previous_candidate, str)

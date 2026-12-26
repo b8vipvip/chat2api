@@ -107,3 +107,87 @@ def test_stalled_terminal_keeps_more_than_50k_provisional_text(tmp_path):
         assert saved["response_text_provisional_chars"] == len(partial)
 
     asyncio.run(scenario())
+
+
+def test_restart_grace_extends_delivered_prefix_and_persists_new_worker_deltas(tmp_path):
+    async def scenario():
+        request_id = "req_restart_prefix_1210"
+        owner = "owner-restart-prefix"
+        initial = "正文内容🙂" * 14_000
+        suffix = "后续正文🌟" * 8_000
+        journal = WebChatEventJournal(tmp_path)
+        await journal.open()
+        for i in range(0, len(initial), 12_000):
+            await journal.append_worker_event(
+                request_id, owner, {"type": "chat.delta", "delta": initial[i:i + 12_000]},
+            )
+        await journal.append_delivery(request_id, owner, initial[:4000])
+        telemetry = TelemetryStore(tmp_path)
+        telemetry._remember({
+            "request_id": request_id,
+            "api_key_id": owner,
+            "web_chat_mode": True,
+            "status": "running",
+            "response_text": "",
+            "response_text_provisional": initial[:1000],
+            "diagnostics": {},
+        })
+
+        assert await telemetry.recover_running_after_restart(set(), journal) == 1
+        recovering = telemetry.get(request_id)
+        assert recovering["status"] == "recovering"
+        assert recovering["response_text_provisional"] == initial
+        assert recovering["response_text_provisional_unverified"] is True
+        assert recovering["response_text_available"] is False
+
+        for i in range(0, len(suffix), 12_000):
+            await journal.append_worker_event(
+                request_id, owner, {"type": "chat.delta", "delta": suffix[i:i + 12_000]},
+            )
+        deadline = recovering["diagnostics"]["web_chat_recovery_deadline_at"]
+        assert await telemetry.expire_recovering_after_restart(journal, now=deadline + 1) == 1
+
+        restarted = TelemetryStore(tmp_path)
+        await restarted.load()
+        saved = restarted.get_archived(request_id)
+        assert saved["status"] == "stalled"
+        assert saved["response_text_provisional"] == initial + suffix
+        assert saved["response_text_provisional_chars"] == len(initial + suffix)
+        assert saved["response_text_provisional_unverified"] is True
+        assert saved["response_text_available"] is False
+        assert saved["response_text"] == ""
+        assert (await journal.snapshot(request_id, owner))["terminal_status"] == "stalled"
+
+    asyncio.run(scenario())
+
+
+def test_restart_keeps_existing_conflicting_forensic_prefix(tmp_path):
+    async def scenario():
+        request_id = "req_conflicting_restart_1210"
+        owner = "owner-restart-conflict"
+        original = "原正文🙂" * 13_000
+        journal = WebChatEventJournal(tmp_path)
+        await journal.open()
+        await journal.append_worker_event(
+            request_id, owner, {"type": "chat.delta", "delta": "另一段不相容内容" * 8_000},
+        )
+        await journal.append_delivery(request_id, owner, "不相容的交付文本")
+        telemetry = TelemetryStore(tmp_path)
+        telemetry._remember({
+            "request_id": request_id,
+            "api_key_id": owner,
+            "web_chat_mode": True,
+            "status": "running",
+            "response_text": "",
+            "response_text_provisional": original,
+            "diagnostics": {},
+        })
+        assert await telemetry.recover_running_after_restart(set(), journal) == 1
+        row = telemetry.get(request_id)
+        assert row["response_text_provisional"] == original
+        deadline = row["diagnostics"]["web_chat_recovery_deadline_at"]
+        assert await telemetry.expire_recovering_after_restart(journal, now=deadline + 1) == 1
+        assert telemetry.get(request_id)["response_text_provisional"] == original
+        assert telemetry.get(request_id)["response_text_available"] is False
+
+    asyncio.run(scenario())
