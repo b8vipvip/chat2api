@@ -33,12 +33,13 @@ def test_structured_abort_gate_diagnostic_is_exact_stream_bounded_and_terminal_o
              "diagnostics": raw}
     assert _worker_terminal_error_provenance(event)["native_structured_abort_gate"] == raw["native_structured_abort_gate"]
     for reason in ("structured-request-active", "structured-text-bounds-unverified",
-                   "structured-live-identity-unverified", "structured-heading-scope-unverified"):
+                   "structured-live-identity-unverified", "structured-heading-scope-unverified",
+                   "structured-wrapper-projection-unverified"):
         result = _worker_terminal_error_provenance(
             {**event, "diagnostics": {**raw, "native_structured_abort_gate": reason}})
         assert result["native_structured_abort_gate"] == reason
     for reason in ("checkpoint-scope-unverified", "checkpoint-live-identity-unverified",
-                   "checkpoint-final-identity-unverified"):
+                   "checkpoint-final-identity-unverified", "checkpoint-wrapper-projection-unverified"):
         patched = {**raw, "native_provisional_checkpoint_gate": reason}
         assert _worker_terminal_error_provenance(
             {**event, "diagnostics": patched})["native_provisional_checkpoint_gate"] == reason
