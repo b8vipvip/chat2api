@@ -212,6 +212,17 @@ def _verify_image(image_ref: str, owner: str, task: str, base_image: str):
     return row
 
 
+def verify_restored_image_id(image_id: str, owner: str, task: str, base_image: str) -> str:
+    """Reverify the exact immutable restored image ID before container launch."""
+    _identity(owner, task, base_image)
+    if not isinstance(image_id, str) or not IMAGE_ID_RE.fullmatch(image_id):
+        raise RootfsLifecycleError("Restored rootfs image must have an immutable image ID")
+    row = _verify_image(image_id, owner, task, base_image)
+    if row["Id"] != image_id:
+        raise RootfsLifecycleError("Restored rootfs image ID changed during verification")
+    return image_id
+
+
 def snapshot_exists(directory: str | os.PathLike, owner: str, task: str) -> bool:
     target, backup = checkpoint.snapshot_paths(Path(directory), owner, task)
     return os.path.lexists(target) or os.path.lexists(backup)
@@ -332,8 +343,9 @@ def restore_image(
             raise RootfsLifecycleError("Docker load rejected the authenticated archive")
         if header.get("image_tag") != tag:
             raise RootfsLifecycleError("Restored rootfs image tag changed")
-        _verify_image(tag, owner, task, base_image)
-        return tag
+        # Resolve the authenticated archive's task tag only once. Launch the
+        # verified immutable image ID, never a mutable Docker tag.
+        return _verify_image(tag, owner, task, base_image)["Id"]
     except BaseException:
         if process is not None and process.poll() is None:
             process.kill()
