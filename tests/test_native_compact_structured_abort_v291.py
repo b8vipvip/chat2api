@@ -17,3 +17,31 @@ def test_native_compact_structured_abort_proof() -> None:
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Native compact structured abort proof:" in result.stdout
+
+
+def test_structured_abort_gate_diagnostic_is_exact_stream_bounded_and_terminal_only():
+    from app.broker import _merge_request_v6_dispatch_diagnostics, _worker_terminal_error_provenance
+
+    raw = {
+        "native_structured_abort_gate": "structured-settlement-budget-expired",
+        "native_boundary_candidate_kind": "fresh-roleless-compact-div-v248",
+        "network_stream_id": "stream-1",
+        "network_unverified_stream_id": "stream-1",
+        "network_terminal_stream_id": "stream-1",
+    }
+    event = {"type": "chat.error", "error_code": "network_stream_unverified_terminal",
+             "diagnostics": raw}
+    assert _worker_terminal_error_provenance(event)["native_structured_abort_gate"] == raw["native_structured_abort_gate"]
+    for patch in (
+        {"native_structured_abort_gate": "arbitrary-private-content"},
+        {"network_terminal_stream_id": "old-stream"},
+        {"network_unverified_stream_id": "old-stream"},
+        {"native_boundary_candidate_kind": "fresh-roleless-short-answer-v245"},
+    ):
+        result = _worker_terminal_error_provenance({**event, "diagnostics": {**raw, **patch}})
+        assert "native_structured_abort_gate" not in result
+    assert "native_structured_abort_gate" not in _worker_terminal_error_provenance(
+        {**event, "type": "chat.completed"})
+    state = {}
+    _merge_request_v6_dispatch_diagnostics(state, raw)
+    assert "native_structured_abort_gate" not in state

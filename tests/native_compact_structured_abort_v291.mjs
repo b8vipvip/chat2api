@@ -102,7 +102,8 @@ function fixture({outside=true,early=false,foreign=false,old=false,network=markd
   };
   vm.runInNewContext(identitySource,ctx);
   vm.runInNewContext(boundary+gateSource+"\nthis.verify=verifiedNativeIdentityAbortedShortCandidate;"+
-    (helperStart>=0?"this.capture=structuredNativeCaptureMatches;this.ack=structuredNativeAckMatches;":""),ctx);
+    (helperStart>=0?"this.capture=structuredNativeCaptureMatches;this.ack=structuredNativeAckMatches;"+
+      "this.openSettlement=structuredAbortSettlementWindow;this.pendingSettlement=structuredAbortSettlementPending;":""),ctx);
   const active={requestId:"own-test",submitStartedAt:100,baselineCapturedAt:99,networkStreamSeen:true,
     networkObservedAt:130,networkTerminalText:terminal,networkObservedText:network,
     networkTerminalAt:markAt,networkTerminalTransportErrorAt:errorAt,
@@ -157,4 +158,32 @@ assert.equal(staleAction.verify(),null);
 const noToolbar=fixture({outside:false});
 assert.equal(noToolbar.verify(),null);
 assert.equal(noToolbar.active.nativeStructuredAbortReason,"external-reply-action-unverified");
-console.log("Native compact structured abort proof: ordered full scope, actual identity, external actions and stale ACK guards passed");
+// Deterministic reproduction: the old 20s-ended/12s-quiet error gate
+// becomes ready on the very tick a strict candidate first gets a capture.
+// A full, verified candidate needs stability + final ACK, not immediate error.
+const failureStart=source.indexOf("  function unverifiedNetworkFailureReady(");
+const failureEnd=source.indexOf("  function abortedReplyStableThreshold(",failureStart);
+const failContext={confirmedTransportTerminal:()=>false};
+vm.runInNewContext(source.slice(failureStart,failureEnd)+"\nthis.ready=unverifiedNetworkFailureReady;",failContext);
+const now=100000;
+const idle={...good.active,networkStreamEndedWithoutTerminalAt:now-20000,
+  networkObservedAt:now-12000,lastCaptureAt:now-12000};
+assert.equal(failContext.ready(idle,now,false,false),true,"ordinary fail-closed threshold is already reached");
+assert.equal(good.ctx.pendingSettlement(null,proof,proof.structured,markdown,now),false);
+const settlement=good.ctx.openSettlement(null,proof.streamId,now,now+60000);
+assert.equal(settlement.deadlineAt,now+20000);
+for(const offset of [0,7999,8000,19999]) {
+  assert.equal(good.ctx.pendingSettlement(settlement,proof,proof.structured,markdown,now+offset),true);
+}
+assert.equal(good.ctx.pendingSettlement(settlement,proof,proof.structured,markdown,now+20000),false);
+assert.equal(good.ctx.openSettlement(settlement,proof.streamId,now+19000,now+60000),settlement);
+assert.equal(good.ctx.openSettlement(settlement,"different-stream",now+19000,now+60000),settlement);
+assert.equal(good.ctx.pendingSettlement(settlement,{...proof,streamId:"different-stream"},proof.structured,markdown,now+1000),false);
+assert.equal(good.ctx.pendingSettlement(settlement,null,proof.structured,markdown,now),false);
+assert.equal(good.ctx.pendingSettlement(settlement,proof,proof.structured,markdown.replace("print(7)","print(8)"),now),false);
+assert.equal(good.ctx.pendingSettlement(settlement,proof,{...proof.structured,action:{}},markdown,now),false);
+const nearHardDeadline=good.ctx.openSettlement(null,proof.streamId,now,now+1000);
+assert.equal(nearHardDeadline.deadlineAt,now+1000);
+assert.equal(good.ctx.pendingSettlement(nearHardDeadline,proof,proof.structured,markdown,now+1000),false);
+assert.ok(source.includes("!structuredSettlementPending && unverifiedNetworkFailureReady"));
+console.log("Native compact structured abort proof: ordered full scope, actual identity, external actions, stale ACK and bounded stability guards passed");
