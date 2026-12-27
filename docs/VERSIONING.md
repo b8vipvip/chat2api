@@ -1,5 +1,10 @@
 # chat2api 版本契约
 
+## v0.22.463
+
+- #1210：保留标准惰性删除/划线标记 del/s 的原生行内语义。旧捕获将两标签降级为 div、服务端/原生客户端拒绝；新增两标签至现有白名单及行内文本流规则，正文、嵌套强调与顺序保留、响应宽度不固定回放。不新增属性（cite/datetime未采集）、交互、URL、脚本、媒体、权限或终态能力。实际源码旧 capture/renderer/Python validator 三红，候选全 native DOM/renderer harness 与真实 Python validator 正/负通过；尚待实际新版 Worker 富内容验收。
+- Server runtime、Chrome Bridge、Worker Bundle/manifest 统一 0.22.463；Agent 0.3.20、Python package 0.7.4、认证、协议、回滚、正式门禁不变。
+
 ## v0.22.462
 
 - #1220：真实 .461 空闲生产登录53ms、首次版本概览9.097s、随后的同接口41ms；固定 GitHub 检查冷缓存路径存在并发重复读取且 TTL 从请求开始计算。每应用单飞锁在原60秒缓存过期时仅执行一个既有远端查验（成功和明确失败均复用、取消释放且不缓存未完成证据），TTL 从完成开始；保留既有 Smart HTTP/REST fallback、8秒超时、认证和更新门禁、无新增网络目标。后台打开“版本更新”同时读取本地任务状态，不再等远端概览完成才显示，既有 epoch 失效保护保留。准确旧 Python 4场景红、候选全绿（直接实际函数并发夹具），旧 UI 一项红、候选6组 Node 源码回归绿；实机冷并发压测不在生产执行。

@@ -2600,3 +2600,23 @@ console.log("native-renderer-bounded-dialog-text-input-passed");
   invalid.root.children[0].children=[{tag:"script",text:"unsupported"}];
   assert.equal(renderer.validateSnapshot(invalid),false);
 }
+
+{
+  const host=new FakeElement("div");
+  const root={tag:"div",children:[{tag:"p",children:[
+    {tag:"span",text:"Before "},{tag:"del",text:"old",style:{width:"800px",minWidth:"800px",textDecorationLine:"line-through"}},
+    {tag:"span",text:" and "},{tag:"s",children:[{tag:"strong",text:"obsolete"}]},
+    {tag:"span",text:" after."},
+  ]}]};
+  const payload={version:1,revision:99,finality:"verified-final",assets:[],files:[],root};
+  assert(renderer.validateSnapshot(payload));
+  assert(renderer.renderNativeSnapshot(host,payload));
+  let p=findTag(host,"p"),del=findTag(p,"del"),strike=findTag(p,"s");
+  assert.equal(exactText(p),"Before old and obsolete after.");
+  assert.equal(exactText(del),"old");assert.equal(exactText(strike),"obsolete");
+  assert.equal(del.style.width,undefined);assert.equal(del.style.minWidth,undefined);
+  assert.equal(findTag(strike,"strong").textContent,"obsolete");
+  const invalid=structuredClone(payload);
+  invalid.root.children[0].children[1].children=[{tag:"script",text:"unsupported"}];
+  assert.equal(renderer.validateSnapshot(invalid),false);
+}

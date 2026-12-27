@@ -208,7 +208,7 @@ a{color:inherit}
 .native-rich-root .native-table-scroll th{background:transparent;color:var(--text);font-weight:600}
 .native-rich-root .native-table-scroll tr:last-child td{border-bottom:0}
 .native-rich-root .native-table-scroll :is(th,td) p{margin:0;min-width:0;max-width:100%;height:auto}
-.native-rich-root .native-table-scroll :is(th,td) :is(span,strong,em,a){max-width:100%}
+.native-rich-root .native-table-scroll :is(th,td) :is(span,strong,em,del,s,a){max-width:100%}
 .native-rich-root button{color:var(--text)}
 .native-rich-root .native-tab-control,.native-rich-root .native-toggle-control,.native-rich-root .native-action-control{max-width:100%;padding:5px 9px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--text);cursor:pointer}
 .native-rich-root .native-listbox{display:flex;flex-direction:column;gap:4px;max-width:100%;margin:8px 0;padding:5px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
