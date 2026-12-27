@@ -170,6 +170,9 @@ def pull_with_progress(args, *, idle_timeout=PULL_IDLE_SECONDS, max_timeout=PULL
     hard_deadline = start + max_timeout
     idle_deadline = start + idle_timeout
     stages = {}
+    progress_events = 0
+    last_progress_at = None
+    last_progress_log = None
     engine = EnginePullProgress(engine_digest) if engine_digest is not None else None
     pending = b""
     discard_line = False
@@ -180,11 +183,34 @@ def pull_with_progress(args, *, idle_timeout=PULL_IDLE_SECONDS, max_timeout=PULL
             deadline = min(hard_deadline, idle_deadline)
             if now >= deadline:
                 kind = "absolute" if hard_deadline <= idle_deadline else "idle"
-                print(f"Docker pull {kind} deadline reached after {now - start:.1f}s",
+                last = ("none" if last_progress_at is None
+                        else f"{last_progress_at - start:.1f}s")
+                print(f"Docker pull {kind} deadline reached after {now - start:.1f}s; "
+                      f"accepted_progress_events={progress_events}; last_progress_elapsed={last}",
                       file=sys.stderr, flush=True)
                 raise subprocess.TimeoutExpired(
                     args, max_timeout if kind == "absolute" else idle_timeout)
             return deadline - now
+
+        def accepted_progress(kind, milestone=""):
+            nonlocal idle_deadline, progress_events, last_progress_at, last_progress_log
+            remaining()
+            now = time.monotonic()
+            idle_deadline = now + idle_timeout
+            progress_events += 1
+            last_progress_at = now
+            # CLI layer milestones are already named in the Docker output.
+            # Limit extra diagnostic records even on unusually large images;
+            # byte-level Engine progress can be much more frequent.
+            if (kind == "cli" and progress_events <= 16) or (
+                    last_progress_log is None or now - last_progress_log >= 30):
+                detail = f" milestone={milestone}" if milestone else ""
+                print(f"Docker pull accepted progress: path={kind} event={progress_events}"
+                      f"{detail} elapsed={now - start:.1f}s"
+                      f" idle_budget={idle_timeout:.1f}s"
+                      f" hard_remaining={max(0.0, hard_deadline - now):.1f}s",
+                      file=sys.stderr, flush=True)
+                last_progress_log = now
 
         try:
             with selectors.DefaultSelector() as selector:
@@ -214,17 +240,15 @@ def pull_with_progress(args, *, idle_timeout=PULL_IDLE_SECONDS, max_timeout=PULL
                         if complete:
                             if not discard_line and engine is not None:
                                 if engine.consume(pending):
-                                    remaining()
-                                    idle_deadline = time.monotonic() + idle_timeout
+                                    accepted_progress("engine")
                             elif not discard_line:
                                 match = LAYER_PROGRESS.fullmatch(pending.rstrip(b"\r"))
                                 if match:
                                     layer, milestone = match.groups()
                                     stage = LAYER_STAGE[milestone]
                                     if stage > stages.get(layer, 0):
-                                        remaining()
+                                        accepted_progress("cli", f"{layer.decode('ascii')}:{milestone.decode('ascii')}")
                                         stages[layer] = stage
-                                        idle_deadline = time.monotonic() + idle_timeout
                             pending = b""
                             discard_line = False
             if engine is not None and pending:
