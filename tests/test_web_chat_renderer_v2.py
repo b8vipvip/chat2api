@@ -581,3 +581,79 @@ if(which==="all"){
 """
     result = subprocess.run(["node","-e",harness,str(RENDERER)], capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is needed for the renderer DOM harness")
+def test_tilde_code_fences_preserve_literal_mixed_markers_and_truncation():
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+const src = fs.readFileSync(process.argv[1], "utf8");
+class Element {
+  constructor(tag, value="") {
+    this.tag = tag;
+    this._value = String(value);
+    this.children = [];
+    this.style = {};
+  }
+  set textContent(value) { this._value = String(value); this.children = []; }
+  get textContent() { return this._value + this.children.map(x => x.textContent).join(""); }
+  appendChild(child) { this.children.push(child); return child; }
+  append(...children) { children.forEach(x => this.appendChild(x)); }
+  setAttribute(name, value) { this[name] = String(value); }
+  addEventListener(name, handler) { (this.handlers ||= {})[name] = handler; }
+}
+const document = {
+  baseURI: "https://chat.example/",
+  createElement: tag => new Element(tag),
+  createTextNode: text => new Element("#text", text)
+};
+const katexCalls = [];
+const window = {katex: {render(tex, target, options) {
+  katexCalls.push({tex, options});
+  target.appendChild(new Element("span", "rendered:" + tex));
+}}};
+const copiedTexts = [];
+const navigator = {clipboard: {writeText: async value => {copiedTexts.push(value);}}};
+vm.runInNewContext(src, {window, document, navigator, URL});
+const renderer = window.Chat2APISafeRenderer;
+assert(renderer);
+
+const all=n=>[n,...n.children.flatMap(all)];
+const tick=String.fromCharCode(96).repeat(3),tilde="~~~";
+const which=process.argv[2]||"all";
+if(which==="all"||which==="literal"){
+ const host=new Element("root");
+ renderer.renderMarkdown(host,tilde+"js\nhttps://example.org/ <svg>literal</svg>\n"+tilde+"\n\nnext");
+ const block=host.children[0];
+ assert.equal(block.className,"code-block");
+ assert.equal(block.children[0].children[0].textContent,"JavaScript");
+ assert.equal(block.children[1].textContent,"https://example.org/ <svg>literal</svg>");
+ assert.equal(host.children[1].textContent,"next");
+ assert(!all(host).some(x=>x.tag==="a"||x.tag==="svg"));
+}
+if(which==="all"||which==="matching"){
+ const host=new Element("root");
+ renderer.renderMarkdown(host,"Python\n\n"+tilde+"~\n"+tick+"\n"+tilde+"\nvalue\n"+tilde+"~~\n\nnext");
+ assert.equal(host.children.length,2);
+ const block=host.children[0];
+ assert.equal(block.children[0].children[0].textContent,"Python");
+ assert.equal(block.children[1].textContent,tick+"\n"+tilde+"\nvalue");
+ assert.equal(host.children[1].textContent,"next");
+}
+if(which==="all"||which==="backtick-mixed"){
+ const host=new Element("root");
+ renderer.renderMarkdown(host,tick+"text\n"+tilde+"\nvalue\n"+tick+"\n\nnext");
+ assert.equal(host.children[0].children[1].textContent,tilde+"\nvalue");
+ assert.equal(host.children[1].textContent,"next");
+}
+if(which==="all"||which==="truncated"){
+ const host=new Element("root");
+ renderer.renderMarkdown(host,tilde+"text\n"+"x".repeat(120000)+"\n"+tilde);
+ assert(all(host).some(x=>x.className==="code-copy"&&x.textContent==="复制已显示代码"));
+ assert(all(host).some(x=>x.className==="render-truncated"));
+}
+"""
+    result = subprocess.run(["node","-e",harness,str(RENDERER)], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
