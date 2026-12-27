@@ -195,6 +195,7 @@ a{color:inherit}
 .native-rich-root h1{font-size:1.5em}
 .native-rich-root h2{font-size:1.25em}
 .native-rich-root h3,.native-rich-root h4{font-size:1.125em}
+.native-rich-root h5,.native-rich-root h6{font-size:1em}
 .native-rich-root img{max-width:100%;height:auto;object-fit:contain}
 .native-rich-root svg{max-width:100%;height:auto;overflow:visible}
 .native-prose-flow{min-width:0;max-width:100%}

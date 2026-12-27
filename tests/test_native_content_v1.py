@@ -1796,3 +1796,15 @@ def test_native_table_caption_stays_under_its_table_with_safe_placement():
     payload["root"]["children"].append(caption)
     with pytest.raises(ValueError, match="directly to a table"):
         validate_native_snapshot(payload)
+
+def test_native_heading_levels_five_and_six_are_inert_semantic_nodes():
+    payload={"version":1,"revision":98,"root":{"tag":"div","children":[
+        {"tag":"h5","text":"Level five","style":{"width":"800px"}},
+        {"tag":"h6","children":[{"tag":"strong","text":"Level six"}]},
+    ]}}
+    assert validate_native_snapshot(payload) == payload
+    payload["root"]["children"][0]["children"]=[{"tag":"script","text":"unsupported"}]
+    with pytest.raises(ValueError):
+        validate_native_snapshot(payload)
+
+
