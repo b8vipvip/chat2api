@@ -445,8 +445,12 @@
       "|\\$(?!\\$)[^$\\n]+\\$(?!\\$)" +
       "|!\\[[^\\]\\n]{0,200}\\]\\([^\\s)]+\\)" +
       "|\\[[^\\]\\n]{1,160}\\]\\([^\\s)]+\\)" +
+      "|(?<!\\*)\\*{3}(?=\\S)[^*\\n]+?(?<=\\S)\\*{3}(?!\\*)" +
+      "|(?<![\\p{L}\\p{N}_\\\\])_{3}(?=\\S)[^_\\n]+?(?<=\\S)_{3}(?![\\p{L}\\p{N}_])" +
+      "|(?<![\\p{L}\\p{N}_\\\\])_{2}(?=\\S)[^_\\n]+?(?<=\\S)_{2}(?![\\p{L}\\p{N}_])" +
+      "|(?<![\\p{L}\\p{N}_\\\\])_(?=\\S)[^_\\n]+?(?<=\\S)_(?![\\p{L}\\p{N}_])" +
       "|~~[^~\\n]+~~|\\*\\*[^*\\n]+\\*\\*|\\*[^*\\n]+\\*" +
-      "|https?:\\/\\/[^\\s<>]+)", "g"
+      "|https?:\\/\\/[^\\s<>]+)", "gu"
     );
     let last = 0;
     for (const match of text.matchAll(pattern)) {
@@ -481,9 +485,15 @@
         renderMath(parent, token.slice(1, -1), false);
       } else if (token.startsWith("~~")) {
         formatted("del", token.slice(2, -2));
-      } else if (token.startsWith("**")) {
+      } else if (token.startsWith("***") || token.startsWith("___")) {
+        const strong = node("strong");
+        const em = node("em");
+        inline(em, token.slice(3, -3), references, depth + 2);
+        strong.appendChild(em);
+        parent.appendChild(strong);
+      } else if (token.startsWith("**") || token.startsWith("__")) {
         formatted("strong", token.slice(2, -2));
-      } else if (token.startsWith("*")) {
+      } else if (token.startsWith("*") || token.startsWith("_")) {
         formatted("em", token.slice(1, -1));
       } else if (token.startsWith("[")) {
         const split = token.indexOf("](");

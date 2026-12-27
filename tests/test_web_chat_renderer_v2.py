@@ -657,3 +657,55 @@ if(which==="all"||which==="truncated"){
 """
     result = subprocess.run(["node","-e",harness,str(RENDERER)], capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is needed for the renderer DOM harness")
+def test_combined_and_underscore_emphasis_preserves_literal_text():
+    harness = r"""
+
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+const src = fs.readFileSync(process.argv[1], "utf8");
+class Element {
+  constructor(tag, value="") {
+    this.tag = tag;
+    this._value = String(value);
+    this.children = [];
+    this.style = {};
+  }
+  set textContent(value) { this._value = String(value); this.children = []; }
+  get textContent() { return this._value + this.children.map(x => x.textContent).join(""); }
+  appendChild(child) { this.children.push(child); return child; }
+  append(...children) { children.forEach(x => this.appendChild(x)); }
+  setAttribute(name, value) { this[name] = String(value); }
+  addEventListener(name, handler) { (this.handlers ||= {})[name] = handler; }
+}
+const document = {
+  baseURI: "https://chat.example/",
+  createElement: tag => new Element(tag),
+  createTextNode: text => new Element("#text", text)
+};
+const katexCalls = [];
+const window = {katex: {render(tex, target, options) {
+  katexCalls.push({tex, options});
+  target.appendChild(new Element("span", "rendered:" + tex));
+}}};
+const copiedTexts = [];
+const navigator = {clipboard: {writeText: async value => {copiedTexts.push(value);}}};
+vm.runInNewContext(src, {window, document, navigator, URL});
+const renderer = window.Chat2APISafeRenderer;
+assert(renderer);
+
+const all = node => [node, ...node.children.flatMap(all)];
+const input=process.argv[2] || "all";
+function run(text){const h=new Element("root");renderer.renderMarkdown(h,text);return h;}
+function combined(text,value){const h=run(text);const strong=all(h).find(x=>x.tag==="strong");assert(strong);assert.equal(strong.children[0].tag,"em");assert.equal(strong.textContent,value);}
+if(input==="all"||input==="stars"){combined("***combined***","combined");combined("outside***combined***tail","combined");}
+if(input==="all"||input==="underscore"){const h=run("__strong__ and _emphasis_");assert.equal(all(h).find(x=>x.tag==="strong").textContent,"strong");assert.equal(all(h).find(x=>x.tag==="em").textContent,"emphasis");combined("___combined___","combined");}
+if(input==="all"||input==="literal"){for(const text of ["snake_case a__b__c","中文_内部_文本","\\_escaped_","_ leading_","_trailing _"]){const h=run(text);assert.equal(h.textContent,text);assert(!all(h).some(n=>n.tag==="em"||n.tag==="strong"))}const h=run(String.fromCharCode(96)+"__literal__"+String.fromCharCode(96));assert.equal(all(h).find(n=>n.tag==="code").textContent,"__literal__");}
+if(input==="all"||input==="html"){const h=run("***<svg>literal</svg>***");assert(!all(h).some(n=>n.tag==="svg"));assert.equal(all(h).find(n=>n.tag==="em").textContent,"<svg>literal</svg>");}
+
+"""
+    result = subprocess.run(["node", "-e", harness, str(RENDERER)], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
