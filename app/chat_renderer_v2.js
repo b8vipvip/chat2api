@@ -793,7 +793,11 @@
         table.appendChild(thead);
         const tbody = node("tbody");
         while (i < lines.length && lines[i].trim() && lines[i].includes("|") &&
-            !/^#{1,6}\s+/.test(lines[i])) {
+            !/^#{1,6}\s+/.test(lines[i]) &&
+            !/^>\s?/.test(lines[i]) &&
+            !listMarker(lines[i]) && !codeFence(lines[i]) &&
+            !/^\$\$[\s\S]+\$\$/.test(lines[i].trim()) &&
+            !/^\\\[[\s\S]+\\\]$/.test(lines[i].trim())) {
           const values = tableCells(lines[i++]);
           const tr = node("tr");
           headers.forEach((_, index) => {
