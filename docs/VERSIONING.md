@@ -2,6 +2,7 @@
 
 ## v0.22.458
 
+- #1241：主线 .457 下载诊断新增后候选 CI 捕获 CLI 输出块尾部半行与诊断拼接（实际15/16）；按每个原始 fragment 先输出并保持换行边界，再写真正接受里程碑的独立诊断行，超时前半行补换行但不算进度。两项确定旧红候选绿、直接真实子进程含全部51项回归通过；原有240s idle/900s硬期限、限频、验证与回滚不变。
 - #1210：真实生产原生 renderer 的 C 语言标签误归为 C++ 独立修复。明确 C 与 C++ 的语言规范及 C lexer；仅当 #include 导致模糊 C++ 推断且无明确 C++ 语法时保留实际捕获 C 标签，冲突的独立 C 标记仍留在正文，不吞掉；保持源文本、代码卡、控制与终态门禁。真实 .456 `/chat` 加载 native renderer 精确旧 blob，四项确切旧版红、候选完整 native DOM/UI 交互、SVG、Dialog 等 harness 实际通过。新 Worker 生成验收仍未完成。
 - Server runtime、Chrome Bridge、Worker Bundle/manifest 统一 0.22.458；Agent 0.3.20、Python package 0.7.4、认证、协议、回滚、正式门禁不变。
 
