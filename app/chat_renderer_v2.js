@@ -732,7 +732,7 @@
         renderMath(host, math.join("\n"), true);
         continue;
       }
-      const heading = line.match(/^(#{1,4})\s+(.+)$/);
+      const heading = line.match(/^(#{1,6})\s+(.+)$/);
       if (heading) {
         const h = node("h" + heading[1].length);
         inline(h, heading[2], references);
@@ -770,7 +770,8 @@
         thead.appendChild(headerRow);
         table.appendChild(thead);
         const tbody = node("tbody");
-        while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+        while (i < lines.length && lines[i].trim() && lines[i].includes("|") &&
+            !/^#{1,6}\s+/.test(lines[i])) {
           const values = tableCells(lines[i++]);
           const tr = node("tr");
           headers.forEach((_, index) => {
@@ -791,7 +792,7 @@
             lines[i].trim() === "$$" || lines[i].trim() === "\\[" ||
             /^\$\$[\s\S]+\$\$/.test(lines[i].trim()) ||
             /^\\\[[\s\S]+\\\]$/.test(lines[i].trim()) ||
-            /^#{1,4}\s+/.test(lines[i]) ||
+            /^#{1,6}\s+/.test(lines[i]) ||
             /^>\s?/.test(lines[i]) || /^\s*(?:[-*+] |\d+\. )/.test(lines[i]) ||
             (lines[i].includes("|") && i + 1 < lines.length &&
              /^\s*\|?\s*:?-{3,}/.test(lines[i + 1])) ||
