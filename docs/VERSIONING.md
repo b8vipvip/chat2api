@@ -1,5 +1,10 @@
 # chat2api 版本契约
 
+## v0.22.467
+
+- #1210：本地只读 Markdown 回退视图修复列表项首行标记后的代码围栏。实际旧渲染器把此常规 Markdown 当行内文本，错失代码框与字面缩进；复用原列表围栏边界、语言显示、字面内容、截断及复制提示规则，保留同级/外部块及嵌套有序列表，不改任何 URL、媒体、交互、授权、原生捕获和请求终态规则。直接原源码 3 组失败，候选 3 组及完整 8 个 Node DOM harness 全通过；此为本地 Markdown 回退代码验证，非真实新 Worker 原生富内容验收。
+- Server runtime、Chrome Bridge、Worker Bundle/manifest 统一 0.22.467；Agent、Python package、认证、协议、回滚、正式门禁不变。
+
 ## v0.22.466
 
 - #1220/#1241：已有 GitHub REST fallback 若缺少可选提交摘要会失败，而无效 SHA 可能被当成功，远端 html_url 直接用于结果。仅接受已有40位小写十六进制主线 commit，依据准确 SHA 构造同仓库固定链接；可选摘要缺失按默认提示、第一行限制240字符，无准确 SHA 必须如实 unavailable。保留 Smart HTTP/REST URL、超时、缓存/取消、权限和正式更新 gate，不改凭据和网络。直接实际函数 REST 4项旧红候选绿，原单飞/TTL/取消4项回归仍绿，无生产异常注入。

@@ -744,13 +744,23 @@
         }
         if (marker.ordered !== first.ordered) break;
         const item = node("li");
-        appendListItem(item,marker.text,references);
         list.appendChild(item);
         lastItem = item;
         lastContentIndent = marker.contentIndent;
-        currentParagraph = item;
         blankBeforeContinuation = false;
-        index++;
+        const openingFence = codeFence(marker.text);
+        if (openingFence) {
+          // A fence may be the first block of a list item, on the marker line.
+          const {code, next, closed} = readListFencedCode(lines,index + 1,openingFence,
+            lastContentIndent,lastContentIndent,lastLineComplete);
+          codeBlock(item,openingFence.language,code,truncated && next === lines.length && !closed);
+          index = next;
+          currentParagraph = null;
+        } else {
+          appendListItem(item,marker.text,references);
+          currentParagraph = item;
+          index++;
+        }
         continue;
       }
 

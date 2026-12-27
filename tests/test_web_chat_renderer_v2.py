@@ -851,6 +851,32 @@ if(which==="all"||which==="boundary"){
  const h2=run("- first\n "+tick+"\n plain continuation\n- next");
  assert(!all(h2).some(x=>x.className==="code-block"));assert.equal(h2.children[0].children.length,2);
 }
+if(which==="all"||which==="marker-fence"){
+ const h=run("- "+tick+"js\n  let x = 1;\n    let y = 2;\n  - literal bullet\n  "+tick+"\n- next\n\noutside");
+ const list=h.children[0],block=all(list.children[0]).find(x=>x.className==="code-block");
+ assert(block,"the marker-line opener must produce a code card");
+ assert.equal(block.children[0].children[0].textContent,"JavaScript");
+ assert.equal(block.children[1].textContent,"let x = 1;\n  let y = 2;\n- literal bullet");
+ assert.equal(list.children.length,2);assert.equal(list.children[1].textContent,"next");
+ assert.equal(h.children[1].textContent,"outside");
+}
+if(which==="all"||which==="marker-fence-nested"){
+ const h=run("- parent\n  12. "+tilde+"text\n      "+tick+"\n      text\n      "+tilde+"~\n  13. next\n- outer");
+ const list=h.children[0],nested=all(list.children[0]).find(x=>x.tag==="ol");
+ assert(nested);assert.equal(nested.start,12);
+ const block=all(nested.children[0]).find(x=>x.className==="code-block");assert(block);
+ assert.equal(block.children[1].textContent,tick+"\ntext");
+ assert.equal(nested.children[1].textContent,"next");assert.equal(list.children[1].textContent,"outer");
+}
+if(which==="all"||which==="marker-fence-boundary"){
+ const h=run("- "+tick+"txt\n  content\n- next");
+ const list=h.children[0],block=all(list.children[0]).find(x=>x.className==="code-block");assert(block);
+ assert.equal(block.children[1].textContent,"content");assert.equal(list.children[1].textContent,"next");
+ const normal=run("- prefix "+tick+"txt\n- next");
+ assert(!all(normal).some(x=>x.className==="code-block"));
+ const partial=run("- "+tick+"txt\n  "+"x".repeat(120000));
+ assert(all(partial).some(x=>x.className==="code-copy"&&x.textContent==="复制已显示代码"));
+}
 if(which==="all"||which==="cut"){
  const open="- first\n  "+tick+"txt\n  ",close="\n  "+tick;
  const h=run(open+"x".repeat(120000-open.length-close.length)+close+"not closing");
