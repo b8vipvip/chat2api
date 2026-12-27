@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -184,14 +185,37 @@ def _git_smart_main_sha(body: bytes) -> str:
     return ""
 
 
-async def _remote_main(app: FastAPI, *, refresh: bool = False) -> dict[str, Any]:
-    now = time.monotonic()
+def _cached_remote_main(app: FastAPI) -> dict[str, Any] | None:
     cache = getattr(app.state, "server_update_remote_cache", None)
-    if isinstance(cache, dict) and now - float(cache.get("at") or 0) < REMOTE_CACHE_SECONDS:
+    if isinstance(cache, dict) and time.monotonic() - float(cache.get("at") or 0) < REMOTE_CACHE_SECONDS:
         value = cache.get("value")
         if isinstance(value, dict):
             return value
+    return None
 
+
+async def _remote_main(app: FastAPI, *, refresh: bool = False) -> dict[str, Any]:
+    # Explicit refresh also respects the existing short anti-stampede window.
+    cached = _cached_remote_main(app)
+    if cached is not None:
+        return cached
+    lock = getattr(app.state, "server_update_remote_lock", None)
+    if lock is None:
+        lock = asyncio.Lock()
+        app.state.server_update_remote_lock = lock
+    async with lock:
+        # Concurrent cold/expired overview calls share the completed lookup,
+        # including an honest failure. Cancellation releases the lock and
+        # never caches incomplete evidence.
+        cached = _cached_remote_main(app)
+        if cached is not None:
+            return cached
+        result = await _fetch_remote_main()
+        app.state.server_update_remote_cache = {"at": time.monotonic(), "value": result}
+        return result
+
+
+async def _fetch_remote_main() -> dict[str, Any]:
     smart_error = ""
     result: dict[str, Any] | None = None
     try:
@@ -257,7 +281,6 @@ async def _remote_main(app: FastAPI, *, refresh: bool = False) -> dict[str, Any]
                 "error": f"Git Smart HTTP: {smart_error}; GitHub API fallback: {rest_error}"[:480],
             }
 
-    app.state.server_update_remote_cache = {"at": now, "value": result}
     return result
 
 
