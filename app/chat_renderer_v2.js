@@ -904,9 +904,13 @@
           part.id || part.citation_id || part.reference_id || part.ref_id || "",
         ).trim();
         const candidateUrl = safeCitationUrl(part.url);
+        const hasUrl = part.url !== undefined && part.url !== null && part.url !== "";
+        // A supplied ID and URL must identify the same verified reference.
+        // Do not silently select one of two conflicting sources.
         const verified = references.find(item =>
-          (referenceId && item.id === referenceId) ||
-          (candidateUrl && item.url === candidateUrl)
+          (referenceId || candidateUrl) &&
+          (!referenceId || item.id === referenceId) &&
+          (!hasUrl || (candidateUrl && item.url === candidateUrl))
         );
         if (verified) {
           appendCitationMarker(

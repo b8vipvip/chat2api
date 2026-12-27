@@ -443,6 +443,36 @@ for (const [source, link, literal] of [
   assert.equal(h.textContent,literal);
 }
 
+
+const strictRef = [
+  {id:"first",url:"https://example.org/first",title:"First source"},
+  {id:"second",url:"https://example.org/second",title:"Second source"},
+];
+for (const part of [
+  {type:"citation",citation_id:"first",url:"https://example.org/second"},
+  {type:"citation",citation_id:"second",url:"https://example.org/first"},
+  {type:"citation",citation_id:"unknown",url:"https://example.org/first"},
+  {type:"citation",citation_id:"first",url:"https://example.org/not-verified"},
+  {type:"citation",citation_id:"first",url:"not a verified URL"},
+]) {
+  const h = new Element("root");
+  renderer.renderRichBlocks(h,[part],strictRef);
+  assert(!all(h).some(x=>x.className==="inline-citation"));
+  assert(h.textContent.includes("引用链接（未验证）"));
+}
+for (const part of [
+  {type:"citation",citation_id:"first"},
+  {type:"citation",url:"https://example.org/first"},
+  {type:"citation",citation_id:"first",url:"https://example.org/first"},
+]) {
+  const h = new Element("root");
+  renderer.renderRichBlocks(h,[part],strictRef);
+  const links = all(h).filter(x=>x.className==="inline-citation");
+  assert.equal(links.length,1);
+  assert.equal(links[0].href,"https://example.org/first");
+  assert(!h.textContent.includes("引用链接（未验证）"));
+}
+
 const invalidTable = new Element("root");
 renderer.renderMarkdown(invalidTable, "Title | Label\n--- | words\n1 | 2");
 assert(!invalidTable.children.some(child => child.tag === "table"));
