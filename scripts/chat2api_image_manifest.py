@@ -176,6 +176,7 @@ def pull_with_progress(args, *, idle_timeout=PULL_IDLE_SECONDS, max_timeout=PULL
     engine = EnginePullProgress(engine_digest) if engine_digest is not None else None
     pending = b""
     discard_line = False
+    cli_line_open = False
     with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           bufsize=0, start_new_session=True) as process:
         def remaining():
@@ -183,6 +184,11 @@ def pull_with_progress(args, *, idle_timeout=PULL_IDLE_SECONDS, max_timeout=PULL
             deadline = min(hard_deadline, idle_deadline)
             if now >= deadline:
                 kind = "absolute" if hard_deadline <= idle_deadline else "idle"
+                if engine is None and cli_line_open:
+                    # Do not attach a deadline diagnostic to an incomplete
+                    # Docker CLI line. It is still not progress evidence.
+                    sys.stderr.write("\n")
+                    sys.stderr.flush()
                 last = ("none" if last_progress_at is None
                         else f"{last_progress_at - start:.1f}s")
                 print(f"Docker pull {kind} deadline reached after {now - start:.1f}s; "
@@ -222,14 +228,22 @@ def pull_with_progress(args, *, idle_timeout=PULL_IDLE_SECONDS, max_timeout=PULL
                     remaining()
                     if not chunk:
                         break
-                    if engine is None:
-                        sys.stderr.write(chunk.decode("utf-8", errors="replace"))
-                        sys.stderr.flush()
                     # Only complete newline-delimited status records count.
                     # Cap pending record memory and skip oversized records.
                     lines = chunk.split(b"\n")
                     for index, part in enumerate(lines):
                         complete = index < len(lines) - 1
+                        if engine is None:
+                            # Echo each fragment before its parsed diagnostic.
+                            # Writing the whole chunk first could append a
+                            # diagnostic to the next, incomplete CLI record.
+                            sys.stderr.write(part.decode("utf-8", errors="replace") +
+                                             ("\n" if complete else ""))
+                            sys.stderr.flush()
+                            if complete:
+                                cli_line_open = False
+                            elif part:
+                                cli_line_open = True
                         if not discard_line:
                             pending += part
                             if len(pending) > 4096:

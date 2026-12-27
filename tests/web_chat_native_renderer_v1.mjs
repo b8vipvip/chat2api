@@ -2528,3 +2528,54 @@ console.log("native-renderer-bounded-dialog-text-input-passed");
   assert.equal(document.activeElement===actions[1],true,"Shift+Tab from DOM-first must wrap to DOM-last");
   host.remove();
 }
+
+{
+  const part=process.env.CT2_NATIVE_C_CASE || "all";
+  const snapshot=children=>({version:1,revision:97,finality:"verified-final",assets:[],files:[],root:{tag:"div",children}});
+  const cSource="#include <stdio.h>\nint main(void) { return 0; }";
+  const cppSource="#include <iostream>\nint main() { std::cout << 1; }";
+  const pre=text=>({tag:"pre",children:[{tag:"code",text}]});
+  const labels=host=>findAll(host,n=>n.className==="native-code-language").map(exactText);
+  if(part==="all"||part==="normalize"){
+    assert.equal(renderer.normalizeCodeLanguage("C"),"c");
+    assert.equal(renderer.normalizeCodeLanguage("language-c"),"c");
+    assert.equal(renderer.normalizeCodeLanguage("C++"),"cpp");
+    assert.equal(renderer.detectCodeLanguage(cSource,"C"),"c");
+    assert.equal(renderer.detectCodeLanguage(cppSource,"C++"),"cpp");
+  }
+  if(part==="all"||part==="adjacent"){
+    const host=new FakeElement("div");
+    assert(renderer.renderNativeSnapshot(host,snapshot([
+      {tag:"p",text:"C"},
+      {tag:"div",style:{display:"flex",flexDirection:"column"},children:[pre(cSource)]},
+      {tag:"p",text:"After code"}
+    ])));
+    assert.deepEqual(labels(host),["C"]);
+    assert.deepEqual(findAll(host,n=>n.tagName==="p").map(exactText),["After code"]);
+    const code=findTag(host,"code");
+    assert.equal(code.attributes["data-code-language"],"c");
+    assert.equal(exactText(code),cSource);
+    assert(findAll(code,n=>n.className==="native-code-keyword").some(n=>exactText(n)==="int"));
+  }
+  if(part==="all"||part==="card"){
+    const host=new FakeElement("div");
+    const shell=(...children)=>({tag:"div",style:{display:"flex",backgroundColor:"#eeeeee",padding:"12px"},children});
+    const editor=shell(shell({tag:"span",text:"C"}),shell(pre(cSource)));
+    assert(renderer.renderNativeSnapshot(host,snapshot([{tag:"p",text:"Before"},editor,{tag:"p",text:"After"}])));
+    assert.deepEqual(labels(host),["C"]);
+    assert.equal(exactText(findTag(host,"pre")),cSource);
+    assert.equal(findTag(host,"code").attributes["data-code-language"],"c");
+  }
+  if(part==="all"||part==="conflict"){
+    const host=new FakeElement("div");
+    assert(renderer.renderNativeSnapshot(host,snapshot([
+      {tag:"p",text:"C"},
+      {tag:"div",style:{display:"flex",flexDirection:"column"},children:[pre(cppSource)]},
+      {tag:"p",text:"After code"}
+    ])));
+    assert.deepEqual(labels(host),["C++"]);
+    assert.deepEqual(findAll(host,n=>n.tagName==="p").map(exactText),["C","After code"],
+      "a conflicting C label is not silently swallowed into strong C++ source");
+    assert.equal(exactText(findTag(host,"pre")),cppSource);
+  }
+}

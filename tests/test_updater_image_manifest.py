@@ -522,3 +522,35 @@ print(json.dumps({'status':'Digest: '+sys.argv[1]}))
     assert len(lines) == 1
     assert "path=engine event=1" in lines[0]
     assert "idle_budget=1.0s" in lines[0] and "hard_remaining=" in lines[0]
+
+def test_pull_diagnostic_does_not_join_next_partial_cli_record(capfd):
+    from chat2api_image_manifest import pull_with_progress
+    command = [sys.executable, "-u", "-c", """
+import os, time
+os.write(1,b'123456abcdef: Download complete\\n123456abcdea: Down')
+time.sleep(0.10)
+os.write(1,b'load complete\\n')
+"""]
+    pull_with_progress(command, idle_timeout=1, max_timeout=3)
+    lines = capfd.readouterr().err.splitlines()
+    assert "123456abcdef: Download complete" in lines
+    assert "123456abcdea: Download complete" in lines
+    reports = [line for line in lines if line.startswith("Docker pull accepted progress:")]
+    assert len(reports) == 2
+    assert "event=1" in reports[0] and "event=2" in reports[1]
+
+
+def test_pull_timeout_diagnostic_is_separate_from_partial_cli_record(capfd):
+    import subprocess
+    from chat2api_image_manifest import pull_with_progress
+    command = [sys.executable, "-u", "-c", """
+import os, time
+os.write(1,b'123456abcdef: Pull complete')
+time.sleep(5)
+"""]
+    with pytest.raises(subprocess.TimeoutExpired):
+        pull_with_progress(command, idle_timeout=0.3, max_timeout=2)
+    lines = capfd.readouterr().err.splitlines()
+    assert "123456abcdef: Pull complete" in lines
+    deadlines = [line for line in lines if line.startswith("Docker pull idle deadline")]
+    assert len(deadlines) == 1 and "accepted_progress_events=0" in deadlines[0]
