@@ -438,13 +438,16 @@
       inline(element, content, references, depth + 1);
       parent.appendChild(element);
     }
+    // Permit a bounded nesting depth for literal URL parentheses; the
+    // unchanged URL/media validators still decide whether a link can render.
+    const destination = "(?:[^\\s()]|\\((?:[^\\s()]|\\([^\\s()]*\\))*\\))+";
     const pattern = new RegExp(
       "(" + "(?<!" + TICK + ")(" + TICK + "{1,32})(?!" + TICK + ")[^\\n]+?(?<!" + TICK + ")\\2(?!" + TICK + ")" +
       "|" + CITE_OPEN + "[^" + CITE_CLOSE + "]{1,512}" + CITE_CLOSE +
       "|\\\\\\([^\\n]+?\\\\\\)" +
       "|\\$(?!\\$)[^$\\n]+\\$(?!\\$)" +
-      "|!\\[[^\\]\\n]{0,200}\\]\\([^\\s)]+\\)" +
-      "|\\[[^\\]\\n]{1,160}\\]\\([^\\s)]+\\)" +
+      "|!\\[[^\\]\\n]{0,200}\\]\\(" + destination + "\\)" +
+      "|\\[[^\\]\\n]{1,160}\\]\\(" + destination + "\\)" +
       "|(?<!\\*)\\*{3}(?=\\S)[^*\\n]+?(?<=\\S)\\*{3}(?!\\*)" +
       "|(?<![\\p{L}\\p{N}_\\\\])_{3}(?=\\S)[^_\\n]+?(?<=\\S)_{3}(?![\\p{L}\\p{N}_])" +
       "|(?<![\\p{L}\\p{N}_\\\\])_{2}(?=\\S)[^_\\n]+?(?<=\\S)_{2}(?![\\p{L}\\p{N}_])" +
