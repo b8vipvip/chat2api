@@ -1,5 +1,10 @@
 # chat2api 版本契约
 
+## v0.22.434
+
+- #1210 / PR #1374：Web Chat Markdown 本地视图补齐 H5/H6 标题、段落/紧邻表格边界及样式。固定输入的既有安全 DOM harness 基线失败、候选通过；不改变原生快照最终性、认证、传输或 Worker 功能。真实混合富内容仍需验收。
+- Server runtime、Chrome Bridge、Worker Bundle/manifest 统一 0.22.434；Agent 0.3.20、Python package 0.7.4 和功能协议不变。生产升级前检查正式发布、回滚与旧 Worker 未知终态保护。
+
 ## v0.22.433
 
 - #1210：HTTP 408 恢复查询超时纳入现有同 request_id GET 有界重试，只重试查询、不重发消息，保持截止时间、认证失败和取消 POST 行为。PR #1372 合并，标准 Response 控制样本新 3 项回归通过。
