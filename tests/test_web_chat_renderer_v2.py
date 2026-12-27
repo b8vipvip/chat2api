@@ -405,6 +405,27 @@ renderer.renderMarkdown(tableControl,tablePrefix+"| - literal | > literal |\nB |
 assert.deepEqual(tableControl.children.map(x=>x.tag),["table"]);
 assert.equal(tableControl.children[0].children[1].children.length,3);
 
+
+const nestedInline = new Element("root");
+renderer.renderMarkdown(nestedInline,
+  "**Use "+ticks.slice(0,1)+"foo"+ticks.slice(0,1)+"**\n"+
+  "*Read [guide](https://example.org/guide)*\n"+
+  "~~**old text**~~\n"+
+  "**$x^2$ and text**");
+const ni = all(nestedInline);
+assert(ni.some(x=>x.tag==="strong" && x.children.some(y=>y.tag==="code" && y.textContent==="foo")));
+assert(ni.some(x=>x.tag==="em" && x.children.some(y=>y.tag==="a" && y.href==="https://example.org/guide")));
+assert(ni.some(x=>x.tag==="del" && x.children.some(y=>y.tag==="strong" && y.textContent==="old text")));
+assert(ni.some(x=>x.tag==="strong" && x.children.some(y=>y.className==="math-inline")));
+const nestedUnsafe = new Element("root");
+renderer.renderMarkdown(nestedUnsafe,"**[unsafe](javascript:alert(1)) <svg>literal</svg>**");
+assert(!all(nestedUnsafe).some(x=>x.tag==="a" || x.tag==="svg"));
+assert(nestedUnsafe.textContent.includes("<svg>literal</svg>"));
+const literalCode = new Element("root");
+renderer.renderMarkdown(literalCode,ticks.slice(0,1)+"**literal**"+ticks.slice(0,1));
+assert.equal(all(literalCode).find(x=>x.tag==="code").textContent,"**literal**");
+assert(!all(literalCode).some(x=>x.tag==="strong"));
+
 const invalidTable = new Element("root");
 renderer.renderMarkdown(invalidTable, "Title | Label\n--- | words\n1 | 2");
 assert(!invalidTable.children.some(child => child.tag === "table"));
