@@ -751,32 +751,20 @@
     return index;
   }
 
-  function renderBlockquote(host, lines, start, references, depth = 1) {
+  function renderBlockquote(host, lines, start, references, truncated, lastLineComplete, quoteDepth) {
     const quote = node("blockquote");
     let index = start;
-    let paragraphLines = [];
-    const flushParagraph = () => {
-      if (!paragraphLines.length) return;
-      paragraph(quote,paragraphLines,references);
-      paragraphLines = [];
-    };
+    const inner = [];
     while (index < lines.length) {
-      const match = String(lines[index]).match(/^((?:>\s?)+)(.*)$/);
+      const match = String(lines[index]).match(/^>[ \t]?(.*)$/);
       if (!match) break;
-      const level = (match[1].match(/>/g) || []).length;
-      if (level < depth) break;
-      if (level > depth && depth < 8) {
-        flushParagraph();
-        const next = renderBlockquote(quote,lines,index,references,depth + 1);
-        if (next <= index) break;
-        index = next;
-        continue;
-      }
-      const extraDepth = Math.max(0,level - depth);
-      paragraphLines.push((extraDepth ? ">".repeat(extraDepth) + " " : "") + match[2]);
+      inner.push(match[1]);
       index++;
     }
-    flushParagraph();
+    // A quote has its own block structure. Strip one marker only, keeping
+    // nested markers, fenced literal text and blank quoted lines intact.
+    const endsAtCut = truncated && index === lines.length;
+    renderMarkdownLines(quote, inner, references, endsAtCut, !endsAtCut || lastLineComplete, quoteDepth + 1);
     host.appendChild(quote);
     return index;
   }
@@ -789,6 +777,13 @@
     // A cut in the middle of a line cannot prove a closing fence.
     const lastLineComplete = !truncated || /[\r\n]$/.test(shown) ||
       /^[\r\n]/.test(input.slice(shown.length, shown.length + 1));
+    renderMarkdownLines(host, lines, references, truncated, lastLineComplete, 0);
+    if (truncated) {
+      host.appendChild(node("p", "render-truncated", "[内容过长，已截断]"));
+    }
+  }
+
+  function renderMarkdownLines(host, lines, references, truncated, lastLineComplete, quoteDepth) {
     let i = 0;
     while (i < lines.length) {
       const line = lines[i];
@@ -841,8 +836,8 @@
         i++;
         continue;
       }
-      if (/^>\s?/.test(line)) {
-        i = renderBlockquote(host,lines,i,references);
+      if (quoteDepth < 8 && /^>\s?/.test(line)) {
+        i = renderBlockquote(host,lines,i,references,truncated,lastLineComplete,quoteDepth);
         continue;
       }
       if (/^\s*(?:[-*+] |\d+\. )/.test(line)) {
@@ -893,7 +888,7 @@
             /^\$\$[\s\S]+\$\$$/.test(lines[i].trim()) ||
             /^\\\[[\s\S]+\\\]$/.test(lines[i].trim()) ||
             /^#{1,6}\s+/.test(lines[i]) ||
-            /^>\s?/.test(lines[i]) || /^\s*(?:[-*+] |\d+\. )/.test(lines[i]) ||
+            (quoteDepth < 8 && /^>\s?/.test(lines[i])) || /^\s*(?:[-*+] |\d+\. )/.test(lines[i]) ||
             (lines[i].includes("|") && i + 1 < lines.length &&
              /^\s*\|?\s*:?-{3,}/.test(lines[i + 1])) ||
             /^\s*([-*_])\1\1+\s*$/.test(lines[i]))) break;
@@ -901,9 +896,6 @@
       }
       if (body.length) paragraph(host, body, references);
       else i++;
-    }
-    if (truncated) {
-      host.appendChild(node("p", "render-truncated", "[内容过长，已截断]"));
     }
   }
 

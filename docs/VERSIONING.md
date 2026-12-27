@@ -1,5 +1,10 @@
 # chat2api 版本契约
 
+## v0.22.453
+
+- #1210：Web Chat 安全 Markdown renderer 保留引用块内的标题、多个段落、表格、代码块及嵌套结构；每层只剥离一个引用标记，沿用同一安全 DOM 渲染规则及字面代码，引用深度仍上限8、预览总预算与代码截断/复制提示不变。准确 .452 源码三项 Node 旧版失败、候选四组通过，全部既有 DOM/XSS、行内代码、围栏及强调回归通过；不扩大来源、授权、终态或执行范围。
+- Server runtime、Chrome Bridge、Worker Bundle/manifest 统一 0.22.453；Agent 0.3.20、Python package 0.7.4、认证、协议、回滚、正式门禁不变。
+
 ## v0.22.452
 
 - #1210：Web Chat 安全 Markdown renderer 增加精确组合强调（三重星号）和具有 Unicode 词边界的单/双/三重下划线强调；用 DOM strong/em 表达，保留中英文词内下划线、反斜杠文字、代码和字面 HTML，不放宽 URL、媒体、请求终态或执行门禁。准确生产 .450 renderer 三项独立 Node 旧版失败、候选通过，四组候选测试及完整既有富块/XSS、行内代码、代码标签、混合围栏回归通过。
