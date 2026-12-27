@@ -1,5 +1,10 @@
 # chat2api 版本契约
 
+## v0.22.432
+
+- #1210：Web Chat 请求恢复读取 HTTP 200 响应正文时遇到传输 TypeError，在既有恢复总时限内继续有界 GET 重试，不重复发送用户消息；保留 AbortError、非法 JSON、身份不匹配及认证失败原有终止语义。PR #1370 已合并且主线 CI、生产镜像 Smoke 通过；真实生产中断与混合富内容尚需验收。
+- Server runtime、Chrome Bridge 与 Worker Bundle/manifest 对齐 0.22.432；Python package 0.7.4、Linux Worker Agent 0.3.20 与各功能协议版本不变。生产 Worker 旧升级终态未核实，不自动重新派发或部署。
+
 ## v0.22.431
 
 - #1210 Worker updater 日志初始化/临时安装器创建失败的已知本地失败路径，在尚未下载或安装前沿用既有report机制报告真实 failed/starting并非零退出；保持原锁、正常进度、授权、网络/超时/回退及未知结果保护。实际 Bash function 合成红绿回归通过，未证明 .429 真实设备升级终态丢失的根因。
