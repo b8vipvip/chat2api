@@ -3259,3 +3259,23 @@ assert.equal(duplicatePortalSnapshot,null,
   assert.equal(visibleText(six),"Level six");
   assert.equal(six.children[0].tag,"strong");
 }
+
+{
+  const root=new Element("DIV",[new Element("P",[
+    {nodeType:3,nodeValue:"Before "},
+    new Element("DEL",[{nodeType:3,nodeValue:"old"}],{"cite":"https://example.invalid/ignored","datetime":"2020-01-01"}),
+    {nodeType:3,nodeValue:" and "},
+    new Element("S",[new Element("STRONG",[{nodeType:3,nodeValue:"obsolete"}])]),
+    {nodeType:3,nodeValue:" after."}
+  ])]);
+  const snapshot=capture.snapshot({requestId:"req_inline_deleted_text",submitStartedAt:Date.now(),lastCandidateNode:root});
+  assert.ok(snapshot);
+  function all(value,tag){return (value.tag===tag?[value]:[]).concat((value.children||[]).flatMap(x=>all(x,tag)));}
+  function visible(value){return (value.text||"")+(value.children||[]).map(visible).join("");}
+  const p=all(snapshot.root,"p")[0],del=all(p,"del")[0],strike=all(p,"s")[0];
+  assert.ok(del && strike,"inline inert deletion tags must not become block divs");
+  assert.equal(visible(p),"Before old and obsolete after.");
+  assert.equal(visible(del),"old");assert.equal(visible(strike),"obsolete");
+  assert.equal(all(strike,"strong").length,1);
+  assert.equal(del.cite,undefined);assert.equal(del.datetime,undefined);assert.equal(del.attrs,undefined);
+}

@@ -153,7 +153,7 @@
       sourceChipPortalObserver=null;
     }
   }
-  const HTML_TAGS = new Set(["div","p","span","strong","em","h1","h2","h3","h4","h5","h6","ul","ol","li","blockquote","pre","code","table","caption","thead","tbody","tr","td","th","figure","figcaption","img","hr","br","a","details","summary","input","select","option","button","label","fieldset","legend"]);
+  const HTML_TAGS = new Set(["div","p","span","strong","em","del","s","h1","h2","h3","h4","h5","h6","ul","ol","li","blockquote","pre","code","table","caption","thead","tbody","tr","td","th","figure","figcaption","img","hr","br","a","details","summary","input","select","option","button","label","fieldset","legend"]);
   const MATH_TAGS = new Set(["math","semantics","mrow","mi","mo","mn","msub","mfrac","mtext","annotation","mover","munder","munderover","msup","msubsup","msqrt","mroot","mspace","mstyle","mtable","mtr","mtd","mmultiscripts","mphantom","menclose","mpadded","merror","ms","mfenced","mprescripts","none","mstack","mlongdiv","msgroup","msrow","mscarries","mscarry","msline"]);
   const MATH_GLOBAL_ATTRS = new Set(["mathvariant","mathsize","mathcolor","mathbackground","displaystyle","scriptlevel","dir"]);
   const MATH_ATTRS_BY_TAG = {
@@ -1905,7 +1905,7 @@
       const normalWrapper=plainWrapper && node.tag==="div" &&
         (!["flex","grid","inline-flex","inline-grid"].includes(node.style?.display) || column);
       const prose=tableOnly || (normalWrapper && children.every(item=>item.prose)) ||
-        (["span","strong","em","a","br","hr","code",...TEXT_FLOW_TAGS].includes(node.tag) &&
+        (["span","strong","em","del","s","a","br","hr","code",...TEXT_FLOW_TAGS].includes(node.tag) &&
           !node.control && children.every(item=>item.prose));
       const images=node.tag==='img'?1:children.reduce((sum,item)=>sum+item.images,0);
       const imageOnly=node.tag==='img'||(plainWrapper&&!text&&images===1&&children.every(item=>item.empty||item.imageOnly));
@@ -2000,7 +2000,7 @@
     const flow=TEXT_FLOW_TAGS.has(tag) || (tag==="div" && (depth===0 || layout?.prose));
     // Inline-block citation/text fragments also inherit measured Worker
     // widths. Treat plain text spans as flow, regardless of their display.
-    const inlineText=["span","strong","em","a"].includes(tag) && layout?.prose;
+    const inlineText=["span","strong","em","del","s","a"].includes(tag) && layout?.prose;
     if (envelope) element.className="native-reply-flow";
     else if (shell) element.className="native-table-shell";
     else if (layoutContainer) element.className=layout?.prose ? "native-prose-flow native-layout-container" : "native-layout-container";

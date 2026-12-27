@@ -1808,3 +1808,17 @@ def test_native_heading_levels_five_and_six_are_inert_semantic_nodes():
         validate_native_snapshot(payload)
 
 
+
+def test_native_inert_deletion_markup_preserves_inline_structure():
+    payload={"version":1,"revision":99,"root":{"tag":"div","children":[
+        {"tag":"p","children":[{"tag":"span","text":"Before "},
+            {"tag":"del","text":"old","style":{"textDecorationLine":"line-through"}},
+            {"tag":"span","text":" and "},
+            {"tag":"s","children":[{"tag":"strong","text":"obsolete"}]},
+            {"tag":"span","text":" after."},
+        ]},
+    ]}}
+    assert validate_native_snapshot(payload) == payload
+    payload["root"]["children"][0]["children"][1]["children"]=[{"tag":"script","text":"unsupported"}]
+    with pytest.raises(ValueError):
+        validate_native_snapshot(payload)
