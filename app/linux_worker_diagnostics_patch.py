@@ -445,6 +445,7 @@ def install_linux_worker_diagnostics_patch(app: FastAPI) -> FastAPI:
 
             categories = {
                 "worker-runtime.log": ("chat2api-worker-agent",),
+                "worker-upgrade-evidence.log": ("upgrade_evidence_",),
                 "chrome.log": ("chat2api-chrome",),
                 "xvfb.log": ("chat2api-xvfb",),
                 "extension-sync.log": ("extension", "bridge"),
