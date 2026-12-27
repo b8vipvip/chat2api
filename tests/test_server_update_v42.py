@@ -591,3 +591,68 @@ def test_restore_rejects_engine_progress_flag_before_enqueue(tmp_path):
         })
         assert result.status_code == 400
         assert not (tmp_path / update_patch.UPDATE_REQUEST_NAME).exists()
+
+
+
+def test_overview_samples_local_deployment_after_remote_await(tmp_path, monkeypatch):
+    old_sha, new_sha = "a" * 40, "b" * 40
+    deployment = tmp_path / update_patch.DEPLOYMENT_NAME
+    status = tmp_path / update_patch.UPDATE_STATUS_NAME
+    update_patch._write_json_atomic(deployment, {"commit": old_sha})
+    update_patch._write_json_atomic(status, {"status": "running", "target_commit": new_sha})
+
+    async def fake_remote(_app, *, refresh=False):
+        # Match host publication ordering: record first, then terminal status.
+        update_patch._write_json_atomic(deployment, {"commit": new_sha})
+        update_patch._write_json_atomic(status, {"status": "succeeded", "target_commit": new_sha, "deployed_commit": new_sha})
+        return {"ok": True, "sha": new_sha}
+
+    monkeypatch.setattr(update_patch, "_remote_main", fake_remote)
+    monkeypatch.setattr(update_patch, "active_runtime_code_sha", lambda: new_sha)
+    with TestClient(app_for(tmp_path)) as client:
+        client.cookies.set("chat2api_admin_session", "admin-ok")
+        result = client.get("/api/admin/server-update?refresh=1")
+    assert result.status_code == 200
+    payload = result.json()
+    assert payload["status"]["status"] == "succeeded"
+    assert payload["deployment"]["commit"] == payload["deployed_commit"] == new_sha
+    assert payload["runtime_code_sha"] == new_sha
+    assert payload["runtime_drift"] is False and payload["update_available"] is False
+
+
+def test_overview_terminal_status_snapshot_does_not_pair_with_old_deployment(tmp_path, monkeypatch):
+    old_sha, new_sha = "a" * 40, "b" * 40
+    deployment = tmp_path / update_patch.DEPLOYMENT_NAME
+    update_patch._write_json_atomic(deployment, {"commit": old_sha})
+
+    async def fake_remote(_app, *, refresh=False):
+        return {"ok": True, "sha": new_sha}
+
+    def fake_status(_app):
+        update_patch._write_json_atomic(deployment, {"commit": new_sha})
+        return {"status": "succeeded", "target_commit": new_sha, "deployed_commit": new_sha}
+
+    monkeypatch.setattr(update_patch, "_remote_main", fake_remote)
+    monkeypatch.setattr(update_patch, "_status_payload", fake_status)
+    monkeypatch.setattr(update_patch, "active_runtime_code_sha", lambda: new_sha)
+    with TestClient(app_for(tmp_path)) as client:
+        client.cookies.set("chat2api_admin_session", "admin-ok")
+        payload = client.get("/api/admin/server-update?refresh=1").json()
+    assert payload["status"]["status"] == "succeeded"
+    assert payload["deployed_commit"] == new_sha and not payload["runtime_drift"]
+
+
+def test_overview_keeps_actual_persistent_runtime_drift_visible(tmp_path, monkeypatch):
+    old_sha, new_sha = "a" * 40, "b" * 40
+    update_patch._write_json_atomic(tmp_path / update_patch.DEPLOYMENT_NAME, {"commit": old_sha})
+    update_patch._write_json_atomic(tmp_path / update_patch.UPDATE_STATUS_NAME, {"status": "succeeded", "target_commit": new_sha})
+    async def fake_remote(_app, *, refresh=False):
+        return {"ok": True, "sha": new_sha}
+    monkeypatch.setattr(update_patch, "_remote_main", fake_remote)
+    monkeypatch.setattr(update_patch, "active_runtime_code_sha", lambda: new_sha)
+    with TestClient(app_for(tmp_path)) as client:
+        client.cookies.set("chat2api_admin_session", "admin-ok")
+        payload = client.get("/api/admin/server-update?refresh=1").json()
+    assert payload["deployed_commit"] == old_sha
+    assert payload["runtime_code_sha"] == new_sha
+    assert payload["runtime_drift"] is True and payload["update_available"] is True
