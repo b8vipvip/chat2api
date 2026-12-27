@@ -116,7 +116,9 @@
             emit(safeRecord, result);
             return result;
           }
-          if (response.status === 429 || response.status >= 500) {
+          // HTTP 408 is a request timeout, not evidence that the original turn
+          // failed. Retry the same read-only recovery GET within its deadline.
+          if (response.status === 408 || response.status === 429 || response.status >= 500) {
             emit(safeRecord, {status:"reconnecting", active:true, terminal:false});
             await pause(delay, controller.signal);
             delay = Math.min(15000, delay * 2);
