@@ -862,3 +862,73 @@ if(which==="all"||which==="cut"){
 """
     result = subprocess.run(["node", "-e", harness, str(RENDERER)], capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is needed for the renderer DOM harness")
+def test_explicit_markdown_link_balanced_parentheses_preserves_destination():
+    harness = r"""
+
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+const src = fs.readFileSync(process.argv[1], "utf8");
+class Element {
+  constructor(tag, value="") {
+    this.tag = tag;
+    this._value = String(value);
+    this.children = [];
+    this.style = {};
+  }
+  set textContent(value) { this._value = String(value); this.children = []; }
+  get textContent() { return this._value + this.children.map(x => x.textContent).join(""); }
+  appendChild(child) { this.children.push(child); return child; }
+  append(...children) { children.forEach(x => this.appendChild(x)); }
+  setAttribute(name, value) { this[name] = String(value); }
+  addEventListener(name, handler) { (this.handlers ||= {})[name] = handler; }
+}
+const document = {
+  baseURI: "https://chat.example/",
+  createElement: tag => new Element(tag),
+  createTextNode: text => new Element("#text", text)
+};
+const katexCalls = [];
+const window = {katex: {render(tex, target, options) {
+  katexCalls.push({tex, options});
+  target.appendChild(new Element("span", "rendered:" + tex));
+}}};
+const copiedTexts = [];
+const navigator = {clipboard: {writeText: async value => {copiedTexts.push(value);}}};
+vm.runInNewContext(src, {window, document, navigator, URL});
+const renderer = window.Chat2APISafeRenderer;
+assert(renderer);
+
+const all=n=>[n,...n.children.flatMap(all)],which=process.argv[2]||"all";
+function run(value){const h=new Element("root");renderer.renderMarkdown(h,value);return h;}
+function link(text,expected,label,allText){const h=run(text);const links=all(h).filter(x=>x.tag==="a");assert.equal(links.length,1);assert.equal(links[0].href,expected);assert.equal(links[0].textContent,label);assert.equal(h.textContent,allText);assert.equal(links[0].rel,"noopener noreferrer");}
+if(which==="all"||which==="balanced"){
+ link("[article](https://example.org/topic_(science)) after","https://example.org/topic_(science)","article","article after");
+ link("[A](https://example.org/a(b(c)d)e?q=(x))!","https://example.org/a(b(c)d)e?q=(x)","A","A!");
+}
+if(which==="all"||which==="multiple"){
+ const h=run("[one](https://example.org/a(b)) and [two](https://example.org/b(c))");
+ assert.deepEqual(all(h).filter(x=>x.tag==="a").map(x=>x.href),["https://example.org/a(b)","https://example.org/b(c)"]);
+ assert.equal(h.textContent,"one and two");
+}
+if(which==="all"||which==="unchanged"){
+ link("[normal](https://example.org/path)","https://example.org/path","normal","normal");
+ link("https://example.org/a(b).","https://example.org/a(b)","https://example.org/a(b)","https://example.org/a(b).");
+ const h=run("[not web](mailto:person@example.test) [private](https://user@example.test/a(b))");
+ assert(!all(h).some(x=>x.tag==="a"));assert.equal(h.textContent,"not web private");
+ const image=run("![outside](https://example.org/a(b).png)");
+ assert(!all(image).some(x=>x.tag==="img"));
+}
+
+if(which==="all"||which==="long"){
+ const h=run("[long](https://example.org/"+"x".repeat(120000));
+ assert(!all(h).some(x=>x.tag==="a"));
+ assert(all(h).some(x=>x.className==="render-truncated"));
+}
+
+"""
+    result = subprocess.run(["node", "-e", harness, str(RENDERER)], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
