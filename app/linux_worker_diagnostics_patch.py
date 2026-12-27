@@ -47,6 +47,54 @@ def _redact_diagnostic_text(value: str) -> str:
     return text
 
 
+
+def _upgrade_control_plane_evidence(worker: dict) -> dict:
+    """Safe metadata-only view; never turn an ACK into a device receipt."""
+    from .server_worker_sync_patch import _public_schedule_receipt
+
+    metadata = worker.get("metadata")
+    metadata = metadata if isinstance(metadata, dict) else {}
+    sync = metadata.get("server_update_sync")
+    sync = sync if isinstance(sync, dict) else {}
+    upgrade = metadata.get("worker_upgrade")
+    upgrade = upgrade if isinstance(upgrade, dict) else {}
+
+    def commit(value):
+        return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) else None
+
+    def timestamp(value):
+        return value if isinstance(value, str) and re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})", value
+        ) else None
+
+    def choice(value, allowed):
+        return value if isinstance(value, str) and value in allowed else None
+
+    attempts = sync.get("attempts")
+    percent = upgrade.get("percent")
+    return {
+        "evidence_scope": "server-record-only-not-physical-start-or-terminal",
+        "target_commit": commit(sync.get("target_commit")),
+        "scheduled_commit": commit(sync.get("scheduled_commit")),
+        "attempts": attempts if type(attempts) is int and 0 <= attempts <= 1000000 else None,
+        "sync_state": choice(sync.get("state"), {
+            "queued", "scheduled", "running", "failed", "synced", "pending-offline",
+            "manual-repair-required", "shared-host-waiting", "busy",
+        }),
+        "upgrade_state": choice(upgrade.get("state"), {"queued", "running", "failed", "succeeded", "unsupported"}),
+        "upgrade_stage": choice(upgrade.get("stage"), {
+            "queued", "scheduled", "server-update-sync", "drain-deferred", "control-plane", "one-time-enable",
+            "schedule", "stale-timeout", "shared-host-waiting", "starting", "download", "system-check", "cleanup",
+            "packages", "worker-bundle", "python", "xray", "enrollment", "systemd", "health", "shared-slots",
+            "complete", "completed", "failed", "running",
+        }),
+        "upgrade_percent": percent if type(percent) is int and 0 <= percent <= 100 else None,
+        "upgrade_started_at": timestamp(upgrade.get("started_at")),
+        "upgrade_updated_at": timestamp(upgrade.get("updated_at")),
+        "schedule_receipt": _public_schedule_receipt(sync),
+    }
+
+
 async def _response_bytes(response: Response) -> bytes:
     body = getattr(response, "body", None)
     if body is not None:
@@ -520,6 +568,7 @@ def install_linux_worker_diagnostics_patch(app: FastAPI) -> FastAPI:
                 for filename, needles in categories.items():
                     lines = [line for line in text_log.splitlines() if any(needle in line.lower() for needle in needles)]
                     archive.writestr(filename, "\n".join(lines) + ("\n" if lines else "No matching entries in the bounded diagnostic window.\n"))
+                archive.writestr("worker-upgrade-control-plane.json", json.dumps(_upgrade_control_plane_evidence(worker), ensure_ascii=False, indent=2))
                 archive.writestr("pairing.log", _redact_diagnostic_text(pairing_evidence))
                 archive.writestr("server-extension-state.json", _redact_diagnostic_text(json.dumps(extension_state, ensure_ascii=False, indent=2, default=str)))
                 archive.writestr(
@@ -618,6 +667,7 @@ def install_linux_worker_diagnostics_patch(app: FastAPI) -> FastAPI:
                     item["log_status"] = "collection_error"
                     item["error"] = "{0}: {1}".format(type(exc).__name__, str(exc)[:200])
                 summary["workers"].append(item)
+                archive.writestr(prefix + "/worker-upgrade-control-plane.json", json.dumps(_upgrade_control_plane_evidence(worker), ensure_ascii=False, indent=2))
                 archive.writestr(prefix + "/worker-server-state.json", _redact_diagnostic_text(json.dumps(item, ensure_ascii=False, indent=2)))
             archive.writestr("device-summary.json", _redact_diagnostic_text(json.dumps(summary, ensure_ascii=False, indent=2, default=str)))
             archive.writestr("README.txt", "Per-Worker logs are collected on demand. Missing logs are recorded in device-summary.json; a pending Worker may not yet have an extension connection.")
