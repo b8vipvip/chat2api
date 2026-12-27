@@ -356,6 +356,34 @@ assert.equal(exactCode.children[0].children.length,2);
 assert.equal(exactCode.children[0].children[1].textContent.length,codeLimit);
 assert.equal(exactCode.children[0].children[0].children[1].children[1].textContent,"复制代码");
 
+
+const markdownClipped = new Element("root");
+renderer.renderMarkdown(markdownClipped,ticks+"python\n"+"x".repeat(codeLimit-10-1)+"😀tail\n"+ticks);
+const mdCode = markdownClipped.children[0];
+assert.equal(mdCode.children[0].children[1].children[1].textContent,"复制已显示代码");
+assert(mdCode.children.some(x=>x.className==="render-truncated"));
+assert(!/[\uD800-\uDBFF]$/.test(mdCode.children[1].textContent));
+mdCode.children[0].children[1].children[1].handlers.click();
+assert.equal(copiedTexts.at(-1),mdCode.children[1].textContent);
+const markdownClosed = new Element("root");
+renderer.renderMarkdown(markdownClosed,ticks+"python\nx\n"+ticks+"\n\n"+"z".repeat(codeLimit));
+assert.equal(markdownClosed.children[0].children[0].children[1].children[1].textContent,"复制代码");
+assert.equal(markdownClosed.children[0].children.length,2);
+const promotedPrefix = "Python\n\n"+ticks+"\n";
+const promotedCut = new Element("root");
+renderer.renderMarkdown(promotedCut,promotedPrefix+"y".repeat(codeLimit-promotedPrefix.length-1)+"😀tail\n"+ticks);
+assert.equal(promotedCut.children[0].children[0].children[1].children[1].textContent,"复制已显示代码");
+assert(!/[\uD800-\uDBFF]$/.test(promotedCut.children[0].children[1].textContent));
+const partialFence = new Element("root");
+const fencePrefix = ticks+"python\n";
+renderer.renderMarkdown(partialFence,fencePrefix+"x".repeat(codeLimit-fencePrefix.length-1-ticks.length)+"\n"+ticks+"tail\n"+ticks);
+assert.equal(partialFence.children[0].children[0].children[1].children[1].textContent,"复制已显示代码");
+assert(partialFence.children[0].children[1].textContent.endsWith(ticks));
+const trailingFormula = new Element("root");
+renderer.renderMarkdown(trailingFormula,twoDollar+"x^2"+twoDollar+" must not disappear\nnext line");
+assert(trailingFormula.textContent.includes("must not disappear"));
+assert(trailingFormula.textContent.includes("next line"));
+
 const invalidTable = new Element("root");
 renderer.renderMarkdown(invalidTable, "Title | Label\n--- | words\n1 | 2");
 assert(!invalidTable.children.some(child => child.tag === "table"));
