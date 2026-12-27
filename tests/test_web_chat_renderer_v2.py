@@ -384,6 +384,27 @@ renderer.renderMarkdown(trailingFormula,twoDollar+"x^2"+twoDollar+" must not dis
 assert(trailingFormula.textContent.includes("must not disappear"));
 assert(trailingFormula.textContent.includes("next line"));
 
+
+const tablePrefix = "| Name | Value |\n| --- | --- |\n| A | 1 |\n";
+for (const [suffix, tag, expected] of [
+  ["> quote | remaining\n> second line", "blockquote", "quote | remainingsecond line"],
+  ["- choice | remaining\n- second item", "ul", "choice | remainingsecond item"],
+  ["1. choice | remaining\n2. second item", "ol", "choice | remainingsecond item"],
+  [twoDollar+"a|b"+twoDollar, "div", "rendered:a|b"],
+  ["\\[a|b\\]", "div", "rendered:a|b"],
+  [ticks+"text|label\ncode | line\n"+ticks, "div", "code | line"]
+]) {
+  const mixed = new Element("root");
+  renderer.renderMarkdown(mixed,tablePrefix+suffix);
+  assert.deepEqual(mixed.children.map(x=>x.tag),["table",tag]);
+  assert.equal(mixed.children[0].children[1].children.length,1);
+  assert(mixed.children[1].textContent.includes(expected));
+}
+const tableControl = new Element("root");
+renderer.renderMarkdown(tableControl,tablePrefix+"| - literal | > literal |\nB | C");
+assert.deepEqual(tableControl.children.map(x=>x.tag),["table"]);
+assert.equal(tableControl.children[0].children[1].children.length,3);
+
 const invalidTable = new Element("root");
 renderer.renderMarkdown(invalidTable, "Title | Label\n--- | words\n1 | 2");
 assert(!invalidTable.children.some(child => child.tag === "table"));
