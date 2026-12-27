@@ -1,5 +1,10 @@
 # chat2api 版本契约
 
+## v0.22.449
+
+- #1241：正式公开 Release manifest 直连超时后，在原30秒总预算内尝试固定 GitHub REST API release asset 路径；严格验证 tag、目标 SHA、非草稿/预发布、唯一 images.json、uploaded 状态、固定 asset URL、大小及 SHA256，HTTPS 跳转仅限实证 GitHub release-assets 域名，不使用认证凭据，并沿用现有 manifest/镜像摘要及 OCI 身份验证。证据错误 fail closed，API 传输不可用时仅按原剩余预算重试直连。真实生产宿主机已对 .447 公开 API 在约2秒取得同 SHA256/667字节，三项准确旧版测试失败、13个 shell 与14个 helper 有界回归通过。原生产健康/回滚/本地构建 fallback、安全约束不变，冷拉取仍需实际验收。
+- Server runtime、Chrome Bridge、Worker Bundle/manifest 统一 0.22.449；Agent 0.3.20、Python package 0.7.4、认证与协议不变。正常 CI、Smoke、正式不可变发布和生产预检不变。
+
 ## v0.22.448
 
 - #1210：Web Chat 安全渲染保留成对多反引号行内代码及内部字面反引号，匹配相同长度（最多32）、对称单个空格为正常 Markdown 语法，未匹配保留原文本；C 与 C++ 语言标签分开。准确生产旧 renderer 四项独立测试失败，候选通过、已有完整 DOM/XSS/引用/数学/列表回归及语法通过。不修改 URL 安全、媒体授权、请求终态、Worker 执行或原生数据来源，实际新 Worker 原生富内容验收仍待完成。
