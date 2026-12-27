@@ -378,8 +378,17 @@
     });
   }
 
-  function inline(parent, raw, references = []) {
+  function inline(parent, raw, references = [], depth = 0) {
     const text = String(raw || "");
+    if (depth >= 4) {
+      parent.appendChild(document.createTextNode(text));
+      return;
+    }
+    function formatted(tag, content) {
+      const element = node(tag);
+      inline(element, content, references, depth + 1);
+      parent.appendChild(element);
+    }
     const pattern = new RegExp(
       "(" + TICK + "[^" + TICK + "\\n]+" + TICK +
       "|" + CITE_OPEN + "[^" + CITE_CLOSE + "]{1,512}" + CITE_CLOSE +
@@ -417,11 +426,11 @@
       } else if (token.startsWith("$")) {
         renderMath(parent, token.slice(1, -1), false);
       } else if (token.startsWith("~~")) {
-        parent.appendChild(node("del", "", token.slice(2, -2)));
+        formatted("del", token.slice(2, -2));
       } else if (token.startsWith("**")) {
-        parent.appendChild(node("strong", "", token.slice(2, -2)));
+        formatted("strong", token.slice(2, -2));
       } else if (token.startsWith("*")) {
-        parent.appendChild(node("em", "", token.slice(1, -1)));
+        formatted("em", token.slice(1, -1));
       } else if (token.startsWith("[")) {
         const split = token.indexOf("](");
         appendLink(parent, token.slice(1, split), token.slice(split + 2, -1));
