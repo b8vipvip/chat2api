@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from pathlib import Path
@@ -95,6 +96,67 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
 
 def _safe_paths(paths: list[str], limit: int = 80) -> list[str]:
     return [str(item)[:300] for item in paths[:limit]]
+
+
+def _schedule_receipt(command: dict[str, Any], target_commit: str, attempts: int) -> dict[str, Any]:
+    """Control-plane acknowledgement only; never proof of physical start/exit."""
+    result = command.get("result")
+    result = result if isinstance(result, dict) else {}
+    request_id = command.get("request_id")
+    unit = result.get("unit")
+    kind = "unit-unavailable"
+    if result.get("scheduled") is True:
+        if unit == "existing" and (result.get("already_running") is True or result.get("already_running") is None):
+            kind = "existing-unit-unidentified"
+        elif (result.get("already_running") is False or result.get("already_running") is None) and isinstance(unit, str) and re.fullmatch(
+            r"chat2api-worker-upgrade-[0-9]{1,12}-[0-9]{1,12}", unit
+        ):
+            kind = "new-unit-acknowledged"
+    return {
+        "target_commit": target_commit,
+        "attempt": attempts,
+        "request_id": request_id if isinstance(request_id, str) and re.fullmatch(r"cmd_[0-9a-f]{32}", request_id) else "",
+        "unit": unit if kind == "new-unit-acknowledged" else "",
+        "kind": kind,
+        "accepted_at": iso(utcnow()),
+        "evidence": "control-plane-acknowledgement-only",
+    }
+
+
+def _public_schedule_receipt(sync: dict[str, Any]) -> dict[str, Any] | None:
+    """Project only known bounded diagnostic fields, bound to the exact attempt."""
+    receipt = sync.get("schedule_receipt")
+    if not isinstance(receipt, dict):
+        return None
+    commit = receipt.get("target_commit")
+    attempt = receipt.get("attempt")
+    if (not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit)
+            or commit != sync.get("target_commit") or commit != sync.get("scheduled_commit")
+            or type(attempt) is not int or attempt < 1 or attempt != sync.get("attempts")):
+        return None
+    request_id = receipt.get("request_id")
+    unit = receipt.get("unit")
+    kind = receipt.get("kind")
+    accepted_at = receipt.get("accepted_at")
+    if not isinstance(kind, str) or kind not in {"unit-unavailable", "existing-unit-unidentified", "new-unit-acknowledged"}:
+        return None
+    if kind == "new-unit-acknowledged" and (not isinstance(unit, str) or not re.fullmatch(
+        r"chat2api-worker-upgrade-[0-9]{1,12}-[0-9]{1,12}", unit
+    )):
+        return None
+    if not isinstance(accepted_at, str) or not re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})", accepted_at
+    ):
+        return None
+    return {
+        "target_commit": commit,
+        "attempt": attempt,
+        "request_id": request_id if isinstance(request_id, str) and re.fullmatch(r"cmd_[0-9a-f]{32}", request_id) else "",
+        "unit": unit if kind == "new-unit-acknowledged" else "",
+        "kind": kind,
+        "accepted_at": accepted_at,
+        "evidence": "control-plane-acknowledgement-only",
+    }
 
 
 class ServerWorkerSyncCoordinator:
@@ -457,6 +519,7 @@ class ServerWorkerSyncCoordinator:
                 reason=reason,
                 attempts=attempts,
                 attempt_started_at=started_at,
+                schedule_receipt=None,
                 last_attempt_at=started_at,
                 last_attempt_epoch=time.time(),
                 target_agent_version=TARGET_AGENT_VERSION,
@@ -506,6 +569,7 @@ class ServerWorkerSyncCoordinator:
                     state="scheduled",
                     scheduled_commit=target_commit,
                     scheduled_at=iso(utcnow()),
+                    schedule_receipt=_schedule_receipt(command, target_commit, attempts),
                     last_error="",
                 )
                 self._write_upgrade_state(
@@ -636,6 +700,7 @@ class ServerWorkerSyncCoordinator:
                     "attempts": int(sync.get("attempts") or 0),
                     "last_error": str(sync.get("last_error") or "")[:300],
                     "shared_host_wait_evidence": wait_evidence,
+                    "schedule_receipt": _public_schedule_receipt(sync),
                     "held_previous_upgrade": worker_id in held_previous,
                 }
             )
