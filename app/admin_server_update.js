@@ -485,8 +485,11 @@
       active = viewName === "updates";
       if (!active) overviewEpoch++;
       if (active) {
-        await loadOverview(false);
+        // Show authenticated local task status while the remote commit lookup
+        // is still awaited. Both reads retain their existing epoch fences.
+        const overview = loadOverview(false);
         pollStatus();
+        await overview;
       }
       return result;
     };

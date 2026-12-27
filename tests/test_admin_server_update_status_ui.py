@@ -325,3 +325,38 @@ function setup(){
 """
     result = subprocess.run(["node", "-e", harness, str(UI)], capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js needed for admin UI harness")
+def test_open_update_view_polls_local_state_while_remote_overview_is_pending():
+    harness = r"""
+const fs=require("fs"),vm=require("vm"),assert=require("assert");
+const src=fs.readFileSync(process.argv[1],"utf8");
+const start=src.indexOf('  if (typeof show === "function" && !show.__chat2apiServerUpdateWrapped)');
+const end=src.lastIndexOf("})();");
+assert(start>=0&&end>start);
+const pending=[],calls=[];
+const ctx=vm.createContext({
+ show:async view=>{calls.push("show:"+view);return view},
+ active:false,overviewEpoch:0,
+ loadOverview:()=>{calls.push("overview");return new Promise(resolve=>pending.push(resolve))},
+ pollStatus:()=>calls.push("status"),
+});
+vm.runInContext(src.slice(start,end),ctx);
+(async()=>{
+ const opening=ctx.show("updates");
+ for(let i=0;i<8;i++)await Promise.resolve();
+ try{
+  assert.deepEqual(calls,["show:updates","overview","status"]);
+  assert.equal(ctx.active,true);
+  assert.equal(pending.length,1);
+  await ctx.show("workers");
+  assert.equal(ctx.active,false);assert.equal(ctx.overviewEpoch,1);
+ }finally{pending.forEach(resolve=>resolve());}
+ assert.equal(await opening,"updates");
+ assert.equal(ctx.active,false);
+ assert.deepEqual(calls,["show:updates","overview","status","show:workers"]);
+})().catch(error=>{console.error(error);process.exitCode=1});
+"""
+    result = subprocess.run(["node", "-e", harness, str(UI)], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
