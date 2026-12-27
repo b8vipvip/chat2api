@@ -571,16 +571,17 @@
   }
 
   function codeFence(line) {
-    const match = String(line || "").trim().match(/^(`{3,})([^`]*)$/);
-    return match ? {width: match[1].length, language: match[2].trim()} : null;
+    const source = String(line || "").trim();
+    const match = source.match(/^(`{3,})([^`]*)$/) || source.match(/^(~{3,})([^~]*)$/);
+    return match ? {marker: match[1][0], width: match[1].length, language: match[2].trim()} : null;
   }
 
-  function readFencedCode(lines, index, width, lastLineComplete = true) {
+  function readFencedCode(lines, index, marker, width, lastLineComplete = true) {
     const code = [];
     while (index < lines.length) {
       const fence = codeFence(lines[index]);
       // A shorter fence, or a delimiter followed by text, is literal code.
-      if (fence && fence.width >= width && !fence.language &&
+      if (fence && fence.marker === marker && fence.width >= width && !fence.language &&
           (index < lines.length - 1 || lastLineComplete)) return {code, next:index + 1, closed:true};
       code.push(lines[index++]);
     }
@@ -594,7 +595,7 @@
     if (fenceIndex < lines.length && !lines[fenceIndex].trim()) fenceIndex += 1;
     const fence = codeFence(lines[fenceIndex]);
     if (!fence || !genericCodeLanguage(fence.language)) return null;
-    return {language, fenceIndex, width:fence.width};
+    return {language, fenceIndex, marker:fence.marker, width:fence.width};
   }
 
   function codeBlock(host, language, lines, truncated = false) {
@@ -784,14 +785,14 @@
       if (!line.trim()) { i++; continue; }
       const promotedLanguage = codeLanguageLabelAhead(lines, i);
       if (promotedLanguage) {
-        const {code, next, closed} = readFencedCode(lines, promotedLanguage.fenceIndex + 1, promotedLanguage.width, lastLineComplete);
+        const {code, next, closed} = readFencedCode(lines, promotedLanguage.fenceIndex + 1, promotedLanguage.marker, promotedLanguage.width, lastLineComplete);
         i = next;
         codeBlock(host, promotedLanguage.language, code, truncated && !closed);
         continue;
       }
       const fence = codeFence(line);
       if (fence) {
-        const {code, next, closed} = readFencedCode(lines, i + 1, fence.width, lastLineComplete);
+        const {code, next, closed} = readFencedCode(lines, i + 1, fence.marker, fence.width, lastLineComplete);
         i = next;
         codeBlock(host, fence.language, code, truncated && !closed);
         continue;
