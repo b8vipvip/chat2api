@@ -42,7 +42,7 @@ class Element {
   appendChild(child) { this.children.push(child); return child; }
   append(...children) { children.forEach(x => this.appendChild(x)); }
   setAttribute(name, value) { this[name] = String(value); }
-  addEventListener() {}
+  addEventListener(name, handler) { (this.handlers ||= {})[name] = handler; }
 }
 const document = {
   baseURI: "https://chat.example/",
@@ -54,7 +54,8 @@ const window = {katex: {render(tex, target, options) {
   katexCalls.push({tex, options});
   target.appendChild(new Element("span", "rendered:" + tex));
 }}};
-const navigator = {clipboard: {writeText: async () => {}}};
+const copiedTexts = [];
+const navigator = {clipboard: {writeText: async value => {copiedTexts.push(value);}}};
 vm.runInNewContext(src, {window, document, navigator, URL});
 const renderer = window.Chat2APISafeRenderer;
 assert(renderer);
@@ -329,6 +330,31 @@ renderer.renderMarkdown(blockBoundary, "| Name | Value |\n| --- | --- |\n| A | 1
 assert.deepEqual(blockBoundary.children.map(x=>x.tag), ["table","h5","p"]);
 assert.equal(blockBoundary.children[0].children[1].children.length,1);
 assert.equal(blockBoundary.children[1].textContent,"Heading | with pipe");
+
+
+const codeLimit = 120000;
+for (const [parts, expectedLength] of [
+  [[{type:"code", language:"python", text:"x".repeat(codeLimit)+"tail"}], codeLimit],
+  [[{type:"text",text:"Python"},{type:"code",text:"x".repeat(codeLimit-1)+"😀tail"}],codeLimit-1],
+]) {
+  const clipped = new Element("root");
+  renderer.renderRichBlocks(clipped,parts);
+  assert.equal(clipped.children.length,1);
+  const card = clipped.children[0];
+  assert.equal(card.children[1].textContent.length,expectedLength);
+  assert.equal(card.children[0].children[1].children[1].textContent,"复制已显示代码");
+  assert.equal(card.children[2].className,"render-truncated");
+  assert(card.children[2].textContent.includes("仅显示和复制部分"));
+  assert(!card.children[1].textContent.includes("仅显示"));
+  assert(!/[\uD800-\uDBFF]$/.test(card.children[1].textContent));
+  card.children[0].children[1].children[1].handlers.click();
+  assert.equal(copiedTexts.at(-1),card.children[1].textContent);
+}
+const exactCode = new Element("root");
+renderer.renderRichBlocks(exactCode,[{type:"code",language:"python",text:"x".repeat(codeLimit)}]);
+assert.equal(exactCode.children[0].children.length,2);
+assert.equal(exactCode.children[0].children[1].textContent.length,codeLimit);
+assert.equal(exactCode.children[0].children[0].children[1].children[1].textContent,"复制代码");
 
 const invalidTable = new Element("root");
 renderer.renderMarkdown(invalidTable, "Title | Label\n--- | words\n1 | 2");

@@ -533,7 +533,7 @@
     return {language, fenceIndex, width:fence.width};
   }
 
-  function codeBlock(host, language, lines) {
+  function codeBlock(host, language, lines, truncated = false) {
     const wrapper = node("div", "code-block");
     const toolbar = node("div", "code-toolbar");
     toolbar.appendChild(node("span", "code-language", displayCodeLanguage(language)));
@@ -550,12 +550,12 @@
       wrap.textContent = enabled ? "自动换行" : "取消换行";
       wrap.setAttribute("aria-pressed", String(!enabled));
     });
-    const copy = node("button", "code-copy", "复制代码");
+    const copy = node("button", "code-copy", truncated ? "复制已显示代码" : "复制代码");
     copy.type = "button";
     copy.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(value);
-        copy.textContent = "已复制";
+        copy.textContent = truncated ? "已复制显示部分" : "已复制";
       } catch {
         copy.textContent = "复制失败";
       }
@@ -563,7 +563,20 @@
     actions.append(wrap, copy);
     toolbar.appendChild(actions);
     wrapper.append(toolbar, pre);
+    if (truncated) {
+      wrapper.appendChild(node("p", "render-truncated", "[代码过长，仅显示和复制部分内容]"));
+    }
     host.appendChild(wrapper);
+  }
+
+  function renderBoundedRichCode(host, language, source) {
+    const raw = String(source || "");
+    const truncated = raw.length > MAX_TEXT;
+    let shown = raw.slice(0, MAX_TEXT);
+    // Do not leave half a surrogate pair at the display/copy boundary.
+    if (truncated && /[\uD800-\uDBFF]$/.test(shown) &&
+        /[\uDC00-\uDFFF]/.test(raw[MAX_TEXT])) shown = shown.slice(0, -1);
+    codeBlock(host, language, shown.split("\n"), truncated);
   }
 
   function listMarker(line) {
@@ -823,13 +836,13 @@
         const language = normalizeCodeLanguageLabel(part.text);
         const next = parts[index + 1];
         if (language && next && next.type === "code" && genericCodeLanguage(next.language)) {
-          codeBlock(host, language, String(next.text || "").slice(0, MAX_TEXT).split("\n"));
+          renderBoundedRichCode(host, language, next.text);
           index += 1;
           continue;
         }
         renderMarkdown(host, part.text, sourceReferences);
       } else if (type === "code") {
-        codeBlock(host, String(part.language || "code"), String(part.text || "").slice(0, MAX_TEXT).split("\n"));
+        renderBoundedRichCode(host, String(part.language || "code"), part.text);
       } else if (type === "math") {
         renderMath(host, String(part.tex || ""), true);
       } else if (type === "citation") {
