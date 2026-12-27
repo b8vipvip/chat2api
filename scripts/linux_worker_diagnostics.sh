@@ -50,6 +50,90 @@ redact() {
     -e 's/([?&](token|code|key|api_key)=)[^&[:space:]]+/\1[REDACTED]/Ig'
 }
 
+run_upgrade_execution_evidence() {
+  # This path is selected only by the fixed helper filename above. Do not
+  # export arbitrary journal text, configuration or upgrade messages.
+  python3 -I - "$STATE_DIR" <<'PY' || printf 'upgrade_evidence_receipt={"status":"collector-unavailable"}\n'
+import datetime
+import json
+import os
+import re
+import stat
+import sys
+from pathlib import Path
+
+state_dir = Path(sys.argv[1])
+def utc_timestamp(value):
+    return datetime.datetime.fromtimestamp(value, datetime.timezone.utc).isoformat()
+
+def fixed_metadata(path):
+    try:
+        info = path.stat(follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode):
+            return {"status": "not-regular"}
+        return {"status": "present", "mtime": utc_timestamp(info.st_mtime), "bytes": info.st_size}
+    except OSError:
+        return {"status": "unavailable"}
+
+def local_receipt(path):
+    fd = None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 8192:
+            return {"status": "invalid"}
+        raw = os.read(fd, 8193)
+        if len(raw) > 8192:
+            return {"status": "invalid"}
+        obj = json.loads(raw)
+        if not isinstance(obj, dict):
+            return {"status": "invalid"}
+        state = obj.get("state")
+        stage = obj.get("stage")
+        percent = obj.get("percent")
+        at = obj.get("updated_at")
+        states = {"queued", "running", "succeeded", "failed", "unsupported"}
+        stages = {"queued", "starting", "download", "system-check", "cleanup",
+                  "packages", "worker-bundle", "python", "xray", "enrollment",
+                  "systemd", "health", "shared-slots", "complete", "failed", "running"}
+        if (not isinstance(state, str) or state not in states
+                or not isinstance(stage, str) or stage not in stages
+                or type(percent) is not int or not 0 <= percent <= 100
+                or not isinstance(at, str) or not re.fullmatch(
+                    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z", at)):
+            return {"status": "invalid"}
+        return {"status": "present", "state": state, "stage": stage,
+                "percent": percent, "updated_at": at,
+                "evidence": "local-last-receipt-not-attempt-correlated"}
+    except (OSError, ValueError, UnicodeError):
+        return {"status": "unavailable"}
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+for key, value in (
+    ("receipt", local_receipt(state_dir / "upgrade-state.json")),
+    ("log_metadata", fixed_metadata(state_dir / "upgrade.log")),
+    ("shared_lock_metadata", fixed_metadata(Path("/run/chat2api-worker-upgrade.lock"))),
+):
+    print("upgrade_evidence_" + key + "=" + json.dumps(value, separators=(",", ":")))
+PY
+  # A current unit sample is not a historical terminal receipt.
+  local units
+  if units="$(timeout --kill-after=1s 3s systemctl list-units --all --plain --no-legend --no-pager 'chat2api-worker-upgrade-*' 2>/dev/null)"; then
+    printf 'upgrade_evidence_unit_sample=available\n'
+    printf '%s\n' "$units" | awk '
+      $1 ~ /^chat2api-worker-upgrade-[0-9]+-[0-9]+[.]service$/ &&
+      $2 ~ /^(loaded|not-found|error|masked)$/ &&
+      $3 ~ /^(active|inactive|activating|deactivating|failed|reloading|maintenance)$/ &&
+      $4 ~ /^(running|exited|dead|failed|start|stop|auto-restart)$/ {
+        if (++n <= 32) print "upgrade_evidence_unit=" $1 " " $2 " " $3 " " $4
+      }' || true
+  else
+    printf 'upgrade_evidence_unit_sample=unavailable\n'
+  fi
+}
+
 run_extension_runtime_probe() {
   if [[ ! -x "${WORKER_PYTHON}" ]]; then
     printf 'probe_status=skipped worker_python_missing=%s\n' "${WORKER_PYTHON}"
@@ -414,3 +498,7 @@ for unit in "${UNITS[@]}"; do
   printf '\n--- %s ---\n' "$unit"
   journalctl -u "$unit" --since '-90 min' -n 600 --no-pager -o short-iso 2>&1 || true
 done | redact
+
+
+printf '\n===== Worker upgrade execution evidence (read-only sample) =====\n'
+run_upgrade_execution_evidence
