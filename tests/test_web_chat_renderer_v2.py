@@ -503,3 +503,81 @@ assert(!invalidTable.children.some(child => child.tag === "table"));
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "renderer-harness-passed" in result.stdout
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is needed for the renderer DOM harness")
+def test_balanced_inline_code_delimiters_and_c_language_label():
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+const src = fs.readFileSync(process.argv[1], "utf8");
+class Element {
+  constructor(tag, value="") {
+    this.tag = tag;
+    this._value = String(value);
+    this.children = [];
+    this.style = {};
+  }
+  set textContent(value) { this._value = String(value); this.children = []; }
+  get textContent() { return this._value + this.children.map(x => x.textContent).join(""); }
+  appendChild(child) { this.children.push(child); return child; }
+  append(...children) { children.forEach(x => this.appendChild(x)); }
+  setAttribute(name, value) { this[name] = String(value); }
+  addEventListener(name, handler) { (this.handlers ||= {})[name] = handler; }
+}
+const document = {
+  baseURI: "https://chat.example/",
+  createElement: tag => new Element(tag),
+  createTextNode: text => new Element("#text", text)
+};
+const katexCalls = [];
+const window = {katex: {render(tex, target, options) {
+  katexCalls.push({tex, options});
+  target.appendChild(new Element("span", "rendered:" + tex));
+}}};
+const copiedTexts = [];
+const navigator = {clipboard: {writeText: async value => {copiedTexts.push(value);}}};
+vm.runInNewContext(src, {window, document, navigator, URL});
+const renderer = window.Chat2APISafeRenderer;
+assert(renderer);
+
+const all = n=>[n,...n.children.flatMap(all)];
+const tick=String.fromCharCode(96),pair=tick.repeat(2),fence=tick.repeat(3);
+const which=process.argv[2]||"all";
+if(which==="all"||which==="multi"){
+ const host=new Element("root");renderer.renderMarkdown(host,"Use "+pair+" "+tick+"name"+tick+" "+pair+" now.");
+ assert.deepEqual(all(host).filter(x=>x.tag==="code").map(x=>x.textContent),[tick+"name"+tick]);
+ assert.equal(host.textContent,"Use "+tick+"name"+tick+" now.");
+}
+if(which==="all"||which==="nested"){
+ const host=new Element("root");renderer.renderMarkdown(host,"**"+pair+"literal "+tick+" delimiter"+pair+"**");
+ const strong=all(host).find(x=>x.tag==="strong");
+ assert(strong);assert.equal(strong.children.find(x=>x.tag==="code").textContent,"literal "+tick+" delimiter");
+}
+if(which==="all"||which==="literal"){
+ const host=new Element("root");renderer.renderMarkdown(host,pair+" https://example.org/ "+tick+" <svg>literal</svg> "+pair);
+ assert.equal(all(host).find(x=>x.tag==="code").textContent,"https://example.org/ "+tick+" <svg>literal</svg>");
+ assert(!all(host).some(x=>x.tag==="a"||x.tag==="svg"));
+}
+if(which==="all"||which==="c-label"){
+ const host=new Element("root");renderer.renderMarkdown(host,fence+"c\nint main(void) { return 0; }\n"+fence);
+ assert.equal(all(host).find(x=>x.className==="code-language").textContent,"C");
+ const rich=new Element("root");renderer.renderRichBlocks(rich,[{type:"text",text:"C"},{type:"code",text:"int x;"}]);
+ assert.equal(rich.children.length,1);
+ assert.equal(all(rich).find(x=>x.className==="code-language").textContent,"C");
+ const cpp=new Element("root");renderer.renderMarkdown(cpp,fence+"c++\nint x;\n"+fence);
+ assert.equal(all(cpp).find(x=>x.className==="code-language").textContent,"C++");
+}
+if(which==="all"){
+ const ordinary=new Element("root");renderer.renderMarkdown(ordinary,"plain "+tick+"**literal**"+tick);
+ assert.equal(all(ordinary).find(x=>x.tag==="code").textContent,"**literal**");
+ assert(!all(ordinary).some(x=>x.tag==="strong"));
+ const padding=new Element("root");renderer.renderMarkdown(padding,tick+"  "+tick);
+ assert.equal(all(padding).find(x=>x.tag==="code").textContent,"  ");
+ const mismatch=new Element("root");renderer.renderMarkdown(mismatch,"start "+pair+"missing "+tick+"x"+tick);
+ assert.equal(all(mismatch).find(x=>x.tag==="code").textContent,"x");
+ assert(mismatch.textContent.includes(pair+"missing "));
+}
+"""
+    result = subprocess.run(["node","-e",harness,str(RENDERER)], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr

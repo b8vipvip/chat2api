@@ -439,7 +439,7 @@
       parent.appendChild(element);
     }
     const pattern = new RegExp(
-      "(" + TICK + "[^" + TICK + "\\n]+" + TICK +
+      "(" + "(?<!" + TICK + ")(" + TICK + "{1,32})(?!" + TICK + ")[^\\n]+?(?<!" + TICK + ")\\2(?!" + TICK + ")" +
       "|" + CITE_OPEN + "[^" + CITE_CLOSE + "]{1,512}" + CITE_CLOSE +
       "|\\\\\\([^\\n]+?\\\\\\)" +
       "|\\$(?!\\$)[^$\\n]+\\$(?!\\$)" +
@@ -466,8 +466,13 @@
           continue;
         }
         appendMarkdownImage(parent, alt, rawUrl);
-      } else if (token.startsWith(TICK)) {
-        parent.appendChild(node("code", "", token.slice(1, -1)));
+      } else if (match[2]) {
+        // Exact matching backtick runs preserve literal inner delimiters.
+        // As in Markdown code spans, one symmetric pad space is syntax.
+        const width = match[2].length;
+        let code = token.slice(width, -width);
+        if (code.startsWith(" ") && code.endsWith(" ") && /[^ ]/.test(code)) code = code.slice(1,-1);
+        parent.appendChild(node("code", "", code));
       } else if (token.startsWith(CITE_OPEN)) {
         appendCitationMarker(parent, token, references);
       } else if (token.startsWith("\\(")) {
@@ -537,13 +542,13 @@
       py:"python",python3:"python",js:"javascript",mjs:"javascript",cjs:"javascript",
       ts:"typescript",tsx:"tsx",jsx:"jsx",sh:"shell",bash:"shell",zsh:"shell",
       txt:"plain",text:"plain",plaintext:"plain","plain text":"plain",
-      yml:"yaml",htm:"html",xhtml:"html",c:"cpp","c++":"cpp",cs:"csharp",
+      yml:"yaml",htm:"html",xhtml:"html","c++":"cpp",cs:"csharp",
       "c#":"csharp",rs:"rust",rb:"ruby",kt:"kotlin",ps1:"powershell",
       gql:"graphql",proto:"protobuf",patch:"diff",docker:"dockerfile",
     };
     const normalized = aliases[raw] || raw;
     return ["python","javascript","typescript","tsx","jsx","shell","sql","json","yaml",
-      "toml","html","xml","css","diff","go","rust","java","csharp","cpp","php","ruby",
+      "toml","html","xml","css","diff","go","rust","java","csharp","c","cpp","php","ruby",
       "kotlin","swift","powershell","dockerfile","graphql","protobuf","ini","plain"].includes(normalized)
       ? normalized : "";
   }
@@ -553,7 +558,7 @@
     const labels = {
       python:"Python","javascript":"JavaScript",typescript:"TypeScript",tsx:"TSX",jsx:"JSX",
       shell:"Shell",sql:"SQL",json:"JSON",yaml:"YAML",toml:"TOML",html:"HTML",xml:"XML",
-      css:"CSS",diff:"Diff",go:"Go",rust:"Rust",java:"Java",csharp:"C#",cpp:"C++",
+      css:"CSS",diff:"Diff",go:"Go",rust:"Rust",java:"Java",csharp:"C#",c:"C",cpp:"C++",
       php:"PHP",ruby:"Ruby",kotlin:"Kotlin",swift:"Swift",powershell:"PowerShell",
       dockerfile:"Dockerfile",graphql:"GraphQL",protobuf:"Protocol Buffers",ini:"INI",plain:"Plain text",
     };
