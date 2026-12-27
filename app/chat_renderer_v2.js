@@ -379,9 +379,21 @@
   }
 
   function appendCitationMarker(parent, token, references) {
-    const ids = token.slice(CITE_OPEN.length, -1).split(CITE_SEPARATOR)
-      .filter(id => /^[A-Za-z0-9_.:-]{1,128}$/.test(id));
-    const matches = ids.map(id => references.find(item => item.id === id)).filter(Boolean);
+    const ids = token.slice(CITE_OPEN.length, -1).split(CITE_SEPARATOR);
+    const seen = new Set();
+    const matches = [];
+    let unresolved = false;
+    for (const id of ids) {
+      if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(id)) {
+        unresolved = true;
+        continue;
+      }
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const reference = references.find(item => item.id === id);
+      if (reference) matches.push(reference);
+      else unresolved = true;
+    }
     if (!matches.length) {
       const unavailable = node("span", "citation-unresolved", "[引用来源不可用]");
       unavailable.title = "无法关联到已验证的搜索来源";
@@ -407,6 +419,12 @@
       link.referrerPolicy = "no-referrer";
       parent.appendChild(link);
     });
+    if (unresolved) {
+      parent.appendChild(document.createTextNode(" "));
+      const unavailable = node("span", "citation-unresolved", "[部分引用来源不可用]");
+      unavailable.title = "部分引用无法关联到已验证的搜索来源";
+      parent.appendChild(unavailable);
+    }
   }
 
   function inline(parent, raw, references = [], depth = 0) {
