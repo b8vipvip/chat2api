@@ -134,6 +134,15 @@
             if (controller.signal.aborted || error?.name === "AbortError") {
               throw Object.assign(new Error("Recovery polling aborted"), {name:"AbortError"});
             }
+            // A successful HTTP status can precede an interrupted body read.
+            // Retry only transport-type failures within the existing deadline;
+            // malformed JSON and mismatched request identity remain fail-closed.
+            if (error?.name === "TypeError") {
+              emit(safeRecord, {status:"reconnecting", active:true, terminal:false});
+              await pause(delay, controller.signal);
+              delay = Math.min(15000, delay * 2);
+              continue;
+            }
             const result = {status:"invalid_response", active:false, terminal:false};
             emit(safeRecord, result);
             return result;

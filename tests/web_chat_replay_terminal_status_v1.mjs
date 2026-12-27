@@ -44,3 +44,52 @@ test("delivery.stalled retains its non-success status and partial response on re
   const cancelled=await replay([frame(8,"delivery.cancelled",{})]);
   assert.equal(cancelled.status,"cancelled");
 });
+
+function interruptedBody() {
+  return new Response(new ReadableStream({start(body) {
+    body.error(new TypeError("fixture: response body interrupted after headers"));
+  }}),{status:200,headers:{"Content-Type":"application/json"}});
+}
+
+test("recovery retries an interrupted successful response body without resending",async()=>{
+  const calls=[], updates=[];
+  const controller=api.create({pollIntervalMs:250,maxDurationMs:3000,
+    onUpdate:u=>updates.push(u.status),fetcher:async (url,options)=>{
+      calls.push([url, options.method]);
+      if(calls.length===1) return interruptedBody();
+      return new Response(JSON.stringify({
+        request_id:input.request_id,status:"completed",terminal:true,
+        response_text_available:true,response_text:"fixture complete",
+      }),{headers:{"Content-Type":"application/json"}});
+    }});
+  const result=await controller.resume(input);
+  assert.equal(result.status,"completed");
+  assert.equal(result.response_text,"fixture complete");
+  assert.deepEqual(updates,["recovering","reconnecting","completed"]);
+  assert.equal(calls.length,2);
+  assert.ok(calls.every(([url,method])=>method==="GET" && url.endsWith("/req_replay_test42/recovery")));
+});
+
+test("recovery does not retry malformed JSON or bypass an authentication response",async()=>{
+  let calls=0;
+  let controller=api.create({fetcher:async()=>{calls++;return new Response("not json");}});
+  assert.equal((await controller.resume(input)).status,"invalid_response");
+  assert.equal(calls,1);
+  calls=0;
+  controller=api.create({pollIntervalMs:250,maxDurationMs:3000,fetcher:async()=>{
+    calls++;return calls===1?interruptedBody():new Response("",{status:401});
+  }});
+  assert.equal((await controller.resume(input)).status,"auth_required");
+  assert.equal(calls,2);
+});
+
+test("recurring interrupted body reads stay nonterminal and stop at recovery deadline",async()=>{
+  let calls=0;
+  const controller=api.create({pollIntervalMs:250,maxDurationMs:1000,fetcher:async()=>{
+    calls++;return interruptedBody();
+  }});
+  const result=await controller.resume(input);
+  assert.equal(result.status,"recovery_timeout");
+  assert.equal(result.terminal,false);
+  assert.ok(calls>=2 && calls<=4);
+});
