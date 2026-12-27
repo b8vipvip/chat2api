@@ -259,15 +259,19 @@ async def _fetch_remote_main() -> dict[str, Any]:
                 response = await client.get(GITHUB_MAIN_API, headers=headers)
                 response.raise_for_status()
                 payload = response.json()
-            commit = payload.get("commit") if isinstance(payload, dict) else {}
-            message = str((commit or {}).get("message") or "").splitlines()[0]
-            sha = str(payload.get("sha") or "")
+            sha = payload.get("sha") if isinstance(payload, dict) else None
+            if not isinstance(sha, str) or not SHA_PATTERN.fullmatch(sha):
+                raise ValueError("GitHub API response did not identify a valid main commit")
+            commit = payload.get("commit")
+            raw_message = commit.get("message") if isinstance(commit, dict) else None
+            lines = raw_message[:240].splitlines() if isinstance(raw_message, str) else []
+            message = lines[0] if lines else "通过 GitHub REST API 检查 main"
             result = {
                 "ok": True,
                 "sha": sha,
                 "short_sha": sha[:12],
                 "message": message,
-                "url": str(payload.get("html_url") or ""),
+                "url": f"https://github.com/{GITHUB_REPOSITORY}/commit/{sha}",
                 "source": "github-rest-api",
             }
         except Exception as exc:
