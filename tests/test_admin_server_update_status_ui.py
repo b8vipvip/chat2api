@@ -65,3 +65,66 @@ assert($("updRollbackResult").textContent.includes("回滚失败"));
         ["node", "-e", harness, str(UI)], capture_output=True, text=True, timeout=15,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js needed for admin UI harness")
+def test_update_overview_does_not_apply_obsolete_read_results():
+    harness = r"""
+const fs = require("fs"), vm = require("vm"), assert = require("assert");
+const src = fs.readFileSync(process.argv[1], "utf8");
+const start = src.indexOf("  async function loadOverview(refresh = false)");
+const end = src.indexOf("  async function pollStatus()",start);
+assert(start>=0 && end>start);
+const requests = [], rendered = [], texts = [];
+const ctx = vm.createContext({
+  active:true, overviewEpoch:0,
+  callApi:path=>new Promise((resolve,reject)=>requests.push({path,resolve,reject})),
+  renderOverview:data=>rendered.push(data.label),
+  setText:(id,value)=>texts.push([id,value]),
+});
+vm.runInContext(src.slice(start,end),ctx);
+const scenario = process.argv[2] || "all";
+(async ()=>{
+  if (scenario === "all" || scenario === "stale-success") {
+    const old = ctx.loadOverview(false);
+    const recent = ctx.loadOverview(true);
+    assert.deepEqual(requests.map(r=>r.path),["/api/admin/server-update","/api/admin/server-update?refresh=1"]);
+    requests[1].resolve({label:"new"});
+    await recent;
+    requests[0].resolve({label:"old"});
+    await old;
+    assert.deepEqual(rendered.splice(0),["new"]);
+    requests.splice(0);
+  }
+  if (scenario === "all" || scenario === "stale-error") {
+    const old = ctx.loadOverview(false);
+    const recent = ctx.loadOverview(true);
+    requests[1].resolve({label:"newer"});
+    await recent;
+    requests[0].reject(new Error("obsolete error"));
+    await old;
+    assert.deepEqual(rendered.splice(0),["newer"]);
+    assert.deepEqual(texts.splice(0),[]);
+    requests.splice(0);
+  }
+  if (scenario === "all" || scenario === "hidden") {
+    const pending = ctx.loadOverview(false);
+    ctx.active=false;
+    requests[0].resolve({label:"hidden"});
+    await pending;
+    assert.deepEqual(rendered.splice(0),[]);
+    requests.splice(0);
+    ctx.active=true;
+  }
+  if (scenario === "all") {
+    const latest = ctx.loadOverview(false);
+    requests[0].reject(new Error("current error"));
+    await latest;
+    assert.deepEqual(texts,[["updHeadline","版本信息加载失败"],["updSummary","current error"]]);
+  }
+})().catch(error=>{ console.error(error);process.exitCode=1; });
+"""
+    result = subprocess.run(
+        ["node", "-e", harness, str(UI)], capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stderr

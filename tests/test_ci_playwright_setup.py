@@ -50,6 +50,7 @@ def test_ci_exact_browser_cache_and_unconditional_engine_setup():
     for step in (deps, browsers, smoke, names["Run assigned complete Python test shard"]):
         assert "if" not in step and not step.get("continue-on-error")
     assert steps.index(version) < steps.index(restore) < steps.index(deps) < steps.index(browsers) < steps.index(smoke) < steps.index(save)
+    assert job["timeout-minutes"] == 30
     assert job["strategy"]["matrix"]["shard"] == list(range(8))
     assert workflow["jobs"]["ci-gate"]["needs"] == ["test", "python-test-plan", "python-tests"]
     assert "PYTHON_RESULT" in workflow["jobs"]["ci-gate"]["steps"][0]["env"]
@@ -57,7 +58,7 @@ def test_ci_exact_browser_cache_and_unconditional_engine_setup():
 
 @pytest.mark.skipif(shutil.which("bash") is None or os.name == "nt", reason="Linux CI bash")
 @pytest.mark.parametrize("phase, limit, command", [
-    ("deps", "3m", "install-deps"),
+    ("deps", "5m", "install-deps"),
     ("browsers", "4m", "install"),
 ])
 @pytest.mark.parametrize("failures, expected_exit, attempts", [(0, 0, 1), (1, 0, 2), (2, 124, 2)])
@@ -197,3 +198,29 @@ def test_root_guard_never_executes_apt_while_busy_and_execs_exact_engines(monkey
     monkeypatch.setattr(guard.os, "execv", execv)
     with pytest.raises(ExecCalled):
         guard.main()
+
+
+@pytest.mark.skipif(shutil.which("bash") is None or os.name == "nt", reason="Linux CI bash")
+def test_progressing_four_minute_dependency_install_has_bounded_headroom(tmp_path):
+    # Model the observed hosted-runner failure at the timeout boundary,
+    # without waiting minutes or running apt on the developer's machine.
+    timeout = tmp_path / "timeout"
+    timeout.write_text(
+        '#!/bin/bash\n[[ "$1" == "--kill-after=15s" ]] || exit 99\n'
+        '[[ "$2" =~ ^[0-9]+m$ ]] || exit 99\n'
+        'minutes=${2%m}\n'
+        '(( minutes >= 4 && minutes <= 5 )) || exit 124\n'
+        'exit 0\n', encoding="utf-8")
+    timeout.chmod(0o755)
+    sudo = tmp_path / "sudo"
+    sudo.write_text('#!/bin/bash\n[[ "$1" == "-n" && "$2" == "--" ]] || exit 99\nshift 2\nexec "$@"\n', encoding="utf-8")
+    sudo.chmod(0o755)
+    sleep = tmp_path / "sleep"
+    sleep.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+    sleep.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ.get('PATH', '')}"}
+    result = subprocess.run(["bash", str(SCRIPT), "deps"], cwd=ROOT, env=env,
+                            timeout=10, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert "setup attempt 1/2 (limit 5m)" in result.stdout
+    assert "setup attempt 2/2" not in result.stdout
