@@ -663,6 +663,7 @@
     if (!match) return null;
     return {
       indent:match[1].replace(/\t/g,"  ").length,
+      contentIndent:match[1].replace(/\t/g,"  ").length + (match[2] || match[3]).length,
       ordered:Boolean(match[3]),
       start:match[3] ? parseInt(match[3],10) : 1,
       text:match[4],
@@ -684,13 +685,44 @@
     inline(item,text,references);
   }
 
-  function renderList(host, lines, start, references) {
+  function stripListIndent(line, width) {
+    let index = 0, removed = 0;
+    while (index < line.length && (line[index] === " " || line[index] === "\t")) {
+      const step = line[index] === "\t" ? 2 : 1;
+      if (removed + step > width) break;
+      removed += step;
+      index++;
+    }
+    return line.slice(index);
+  }
+
+  function readListFencedCode(lines, index, fence, contentIndent, fenceIndent, lastLineComplete) {
+    const code = [];
+    while (index < lines.length) {
+      const line = String(lines[index]);
+      const indent = (line.match(/^[ \t]*/) || [""])[0].replace(/\t/g, "  ").length;
+      // Do not consume the next list item or an outer block.
+      if (line.trim() && indent < contentIndent) break;
+      const value = stripListIndent(line, fenceIndent);
+      const closer = codeFence(value);
+      if (closer && closer.marker === fence.marker && closer.width >= fence.width &&
+          !closer.language && (index < lines.length - 1 || lastLineComplete)) {
+        return {code, next:index + 1, closed:true};
+      }
+      code.push(value);
+      index++;
+    }
+    return {code, next:index, closed:false};
+  }
+
+  function renderList(host, lines, start, references, truncated = false, lastLineComplete = true) {
     const first = listMarker(lines[start]);
     if (!first) return start;
     const list = node(first.ordered ? "ol" : "ul");
     if (first.ordered && first.start > 1) list.start = first.start;
     let index = start;
     let lastItem = null;
+    let lastContentIndent = first.contentIndent;
     let currentParagraph = null;
     let blankBeforeContinuation = false;
     while (index < lines.length) {
@@ -700,7 +732,7 @@
         if (marker.indent < first.indent) break;
         if (marker.indent > first.indent) {
           if (!lastItem) break;
-          const next = renderList(lastItem,lines,index,references);
+          const next = renderList(lastItem,lines,index,references,truncated,lastLineComplete);
           if (next <= index) break;
           index = next;
           currentParagraph = null;
@@ -712,6 +744,7 @@
         appendListItem(item,marker.text,references);
         list.appendChild(item);
         lastItem = item;
+        lastContentIndent = marker.contentIndent;
         currentParagraph = item;
         blankBeforeContinuation = false;
         index++;
@@ -736,6 +769,15 @@
       const indent = (String(line).match(/^[ \t]*/) || [""])[0].replace(/\t/g,"  ").length;
       if (!lastItem || indent <= first.indent) break;
       const continuation = line.slice((String(line).match(/^[ \t]*/) || [""])[0].length);
+      const fence = indent >= lastContentIndent ? codeFence(continuation) : null;
+      if (fence) {
+        const {code, next, closed} = readListFencedCode(lines,index + 1,fence,lastContentIndent,indent,lastLineComplete);
+        codeBlock(lastItem,fence.language,code,truncated && next === lines.length && !closed);
+        index = next;
+        currentParagraph = null;
+        blankBeforeContinuation = false;
+        continue;
+      }
       if (blankBeforeContinuation || !currentParagraph) {
         currentParagraph = node("p");
         inline(currentParagraph,continuation,references);
@@ -841,7 +883,7 @@
         continue;
       }
       if (/^\s*(?:[-*+] |\d+\. )/.test(line)) {
-        i = renderList(host,lines,i,references);
+        i = renderList(host,lines,i,references,truncated,lastLineComplete);
         continue;
       }
       const tableLayout = markdownTableLayout(line, lines[i + 1]);

@@ -785,3 +785,80 @@ if(which==="all"||which==="cut"){
 """
     result = subprocess.run(["node", "-e", harness, str(RENDERER)], capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is needed for the renderer DOM harness")
+def test_list_fenced_code_preserves_indent_and_outer_boundaries():
+    harness = r"""
+
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+const src = fs.readFileSync(process.argv[1], "utf8");
+class Element {
+  constructor(tag, value="") {
+    this.tag = tag;
+    this._value = String(value);
+    this.children = [];
+    this.style = {};
+  }
+  set textContent(value) { this._value = String(value); this.children = []; }
+  get textContent() { return this._value + this.children.map(x => x.textContent).join(""); }
+  appendChild(child) { this.children.push(child); return child; }
+  append(...children) { children.forEach(x => this.appendChild(x)); }
+  setAttribute(name, value) { this[name] = String(value); }
+  addEventListener(name, handler) { (this.handlers ||= {})[name] = handler; }
+}
+const document = {
+  baseURI: "https://chat.example/",
+  createElement: tag => new Element(tag),
+  createTextNode: text => new Element("#text", text)
+};
+const katexCalls = [];
+const window = {katex: {render(tex, target, options) {
+  katexCalls.push({tex, options});
+  target.appendChild(new Element("span", "rendered:" + tex));
+}}};
+const copiedTexts = [];
+const navigator = {clipboard: {writeText: async value => {copiedTexts.push(value);}}};
+vm.runInNewContext(src, {window, document, navigator, URL});
+const renderer = window.Chat2APISafeRenderer;
+assert(renderer);
+
+const all=n=>[n,...n.children.flatMap(all)];
+const tick=String.fromCharCode(96).repeat(3),tilde="~~~",which=process.argv[2]||"all";
+function run(value){const h=new Element("root");renderer.renderMarkdown(h,value);return h;}
+if(which==="all"||which==="literal"){
+ const h=run("- item\n  "+tick+"js\n  - literal\n    indent\n  https://example.org/ <svg>safe</svg>\n  "+tick+"\n- next\n\noutside");
+ const list=h.children[0];assert.equal(list.tag,"ul");assert.equal(list.children.length,2);
+ const block=all(list.children[0]).find(x=>x.className==="code-block");assert(block);
+ assert.equal(block.children[1].textContent,"- literal\n  indent\nhttps://example.org/ <svg>safe</svg>");
+ assert(!all(block).some(x=>["a","svg"].includes(x.tag)));
+ assert.equal(list.children[1].textContent,"next");
+ assert.equal(h.children[1].textContent,"outside");
+}
+if(which==="all"||which==="ordered"){
+ const h=run("12. first\n    "+tilde+"text\n    "+tick+"\n    abc\n\n    "+tilde+"~\n13. second");
+ const list=h.children[0],block=all(list.children[0]).find(x=>x.className==="code-block");assert(block);
+ assert.equal(list.tag,"ol");assert.equal(list.start,12);assert.equal(list.children.length,2);
+ assert.equal(block.children[1].textContent,tick+"\nabc\n");
+ assert.equal(list.children[1].textContent,"second");
+}
+if(which==="all"||which==="boundary"){
+ const h=run("- first\n  "+tick+"txt\n  code\n- second");
+ const list=h.children[0],block=all(list.children[0]).find(x=>x.className==="code-block");assert(block);
+ assert.equal(block.children[1].textContent,"code");assert.equal(list.children[1].textContent,"second");
+ const h2=run("- first\n "+tick+"\n plain continuation\n- next");
+ assert(!all(h2).some(x=>x.className==="code-block"));assert.equal(h2.children[0].children.length,2);
+}
+if(which==="all"||which==="cut"){
+ const open="- first\n  "+tick+"txt\n  ",close="\n  "+tick;
+ const h=run(open+"x".repeat(120000-open.length-close.length)+close+"not closing");
+ assert(all(h).some(x=>x.className==="code-copy"&&x.textContent==="复制已显示代码"));
+ const closed=run("- first\n  "+tick+"txt\n  value\n  "+tick+"\n\n"+"x".repeat(120000));
+ assert(all(closed).some(x=>x.className==="code-copy"&&x.textContent==="复制代码"));
+}
+
+"""
+    result = subprocess.run(["node", "-e", harness, str(RENDERER)], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
