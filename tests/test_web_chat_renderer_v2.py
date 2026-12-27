@@ -426,6 +426,23 @@ renderer.renderMarkdown(literalCode,ticks.slice(0,1)+"**literal**"+ticks.slice(0
 assert.equal(all(literalCode).find(x=>x.tag==="code").textContent,"**literal**");
 assert(!all(literalCode).some(x=>x.tag==="strong"));
 
+
+for (const [source, link, literal] of [
+  ["See https://example.org/docs.", "https://example.org/docs", "See https://example.org/docs."],
+  ["参考 https://example.org/docs。", "https://example.org/docs", "参考 https://example.org/docs。"],
+  ["(https://example.org/docs_(v2)).", "https://example.org/docs_(v2)", "(https://example.org/docs_(v2))."],
+  ["https://example.org/search?q=one,two", "https://example.org/search?q=one,two", "https://example.org/search?q=one,two"],
+  ["https://example.org/docs_(v2)", "https://example.org/docs_(v2)", "https://example.org/docs_(v2)"],
+  ["[explicit](https://example.org/docs.)", "https://example.org/docs.", "explicit"]
+]) {
+  const h = new Element("root");
+  renderer.renderMarkdown(h,source);
+  const links = all(h).filter(x=>x.tag==="a");
+  assert.equal(links.length,1);
+  assert.equal(links[0].href,link);
+  assert.equal(h.textContent,literal);
+}
+
 const invalidTable = new Element("root");
 renderer.renderMarkdown(invalidTable, "Title | Label\n--- | words\n1 | 2");
 assert(!invalidTable.children.some(child => child.tag === "table"));
