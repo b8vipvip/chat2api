@@ -1,5 +1,10 @@
 # chat2api 版本契约
 
+## v0.22.464
+
+- #1220：实际 .462 切换期间曾出现短暂 HTTP502 后健康恢复。后台登录原源码在只读会话确认遇到单次代理 502/503/504 时立即显示失败，即使登录 POST 已经成功。仅对固定只读会话 GET 在同一代次内延迟300ms自动重查一次，仍逐次校对 authenticated/role/准确账号；不重放登录 POST、401/403、网络/超时或旧代次，不绕过身份授权，不新增接口。实际原始启动脚本5场景旧红、2个既有拒绝边界旧绿，候选7组全绿；真实浏览器会话恢复尚待验收，不故意制造生产中断。
+- Server runtime、Chrome Bridge、Worker Bundle/manifest 统一 0.22.464；Agent 0.3.20、Python package 0.7.4、认证、协议、回滚、正式门禁不变。
+
 ## v0.22.463
 
 - #1210：保留标准惰性删除/划线标记 del/s 的原生行内语义。旧捕获将两标签降级为 div、服务端/原生客户端拒绝；新增两标签至现有白名单及行内文本流规则，正文、嵌套强调与顺序保留、响应宽度不固定回放。不新增属性（cite/datetime未采集）、交互、URL、脚本、媒体、权限或终态能力。实际源码旧 capture/renderer/Python validator 三红，候选全 native DOM/renderer harness 与真实 Python validator 正/负通过；尚待实际新版 Worker 富内容验收。
