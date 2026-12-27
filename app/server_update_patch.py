@@ -324,13 +324,18 @@ def install_server_update_patch(app: FastAPI) -> FastAPI:
     async def server_update_overview(request: Request, refresh: int = 0) -> dict[str, Any]:
         admin(request)
         data_dir = _data_dir(app)
-        marker = _read_json(data_dir / UPDATER_MARKER_NAME)
+        # A remote check may await network I/O while the host finishes an
+        # update. Sample locally only after that await, and read status before
+        # deployment: the host writes deployment before reporting success.
+        # Never hide a real mismatch by substituting an asserted target SHA.
+        remote = await _remote_main(app, refresh=bool(refresh))
+        status = _status_payload(app)
         deployment = _read_json(data_dir / DEPLOYMENT_NAME)
+        marker = _read_json(data_dir / UPDATER_MARKER_NAME)
         # Image IDs and immutable registry references are host-only receipt
         # evidence. Preserve the existing public deployment metadata without
         # exposing the newly added private receipt through the refresh API.
         public_deployment = {key: value for key, value in deployment.items() if key != "image_preparation"}
-        remote = await _remote_main(app, refresh=bool(refresh))
         # Share the same container-authoritative revision resolver used
         # when creating and filtering per-request provenance.
         runtime_code_sha = active_runtime_code_sha()
@@ -357,7 +362,7 @@ def install_server_update_patch(app: FastAPI) -> FastAPI:
                 "app_dir": str(marker.get("app_dir") or "/opt/chat2api"),
                 "install_command": "sudo bash /opt/chat2api/scripts/install_chat2api_server_updater.sh",
             },
-            "status": _status_payload(app),
+            "status": status,
         }
 
     @app.get("/api/admin/server-update/status")
