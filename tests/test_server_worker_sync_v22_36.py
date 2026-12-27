@@ -235,7 +235,7 @@ def test_fresh_running_upgrade_is_not_duplicated(tmp_path: Path) -> None:
 
 def test_runtime_and_entry_expose_auto_sync_contract() -> None:
     assert SERVER_RUNTIME_VERSION
-    assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.444"
+    assert CHROME_BRIDGE_BUNDLE_VERSION == "0.22.445"
     root = Path(__file__).resolve().parents[1]
     entry = root.joinpath("app", "entry.py").read_text(encoding="utf-8")
     runtime = root.joinpath("app", "runtime_contract.py").read_text(encoding="utf-8")
@@ -373,3 +373,102 @@ def test_target_change_does_not_duplicate_fresh_prior_running_upgrade(tmp_path: 
     assert worker["metadata"]["worker_upgrade"]["started_at"] == now
     assert worker["metadata"]["worker_upgrade"]["stage"] == "scheduled"
     assert worker["metadata"]["server_update_sync"]["state"] == "running"
+
+def test_auto_upgrade_retains_bounded_schedule_ack_not_physical_start(tmp_path: Path) -> None:
+    coordinator, store, calls = _coordinator(tmp_path, worker=_worker(bundle="0.8.7"))
+    coordinator._compare_decision = _decision(False)
+    async def send(worker_id, command, arguments, *, wait, timeout):
+        calls.append((worker_id, command))
+        return {"accepted": True, "request_id": "cmd_" + "a" * 32,
+                "result": {"ok": True, "scheduled": True,
+                           "unit": "chat2api-worker-upgrade-1798386500-1234"}}
+    coordinator.app.state.send_linux_worker_command = send
+    result = asyncio.run(coordinator.run_once())
+    assert calls == [("wrk_test", "upgrade_worker")]
+    receipt = result["workers"][0]["schedule_receipt"]
+    assert receipt["target_commit"] == TARGET
+    assert receipt["attempt"] == 1
+    assert receipt["request_id"] == "cmd_" + "a" * 32
+    assert receipt["unit"] == "chat2api-worker-upgrade-1798386500-1234"
+    assert receipt["kind"] == "new-unit-acknowledged"
+    assert receipt["evidence"] == "control-plane-acknowledgement-only"
+    assert result["scheduled"] == 1
+    assert store.data["workers"]["wrk_test"]["metadata"]["server_update_sync"]["schedule_receipt"] == receipt
+    assert store.data["workers"]["wrk_test"]["metadata"]["worker_upgrade"]["stage"] == "scheduled"
+    # Preserve read-only evidence across server snapshots. No state/hold bypass.
+    again = asyncio.run(coordinator.run_once())
+    assert again["workers"][0]["schedule_receipt"] == receipt
+    assert len(calls) == 1
+
+
+def test_schedule_receipt_rejects_unbounded_and_mismatched_values(tmp_path: Path) -> None:
+    coordinator, store, calls = _coordinator(tmp_path, worker=_worker(bundle="0.8.7"))
+    coordinator._compare_decision = _decision(False)
+    async def send(worker_id, command, arguments, *, wait, timeout):
+        calls.append((worker_id, command))
+        return {"accepted": True, "request_id": "arbitrary-private-data",
+                "result": {"ok": True, "scheduled": True, "unit": "not-a-unit; arbitrary-private-data"}}
+    coordinator.app.state.send_linux_worker_command = send
+    result = asyncio.run(coordinator.run_once())
+    receipt = result["workers"][0]["schedule_receipt"]
+    assert receipt["request_id"] == receipt["unit"] == ""
+    assert receipt["kind"] == "unit-unavailable"
+    assert result["scheduled"] == 1
+    worker = store.data["workers"]["wrk_test"]
+    sync = worker["metadata"]["server_update_sync"]
+    sync["schedule_receipt"]["attempt"] = 9
+    result = coordinator._summary(TARGET, False, {"known": True})
+    assert result["workers"][0]["schedule_receipt"] is None
+    assert result["scheduled"] == 1
+    assert len(calls) == 1
+
+
+def test_legacy_schedule_status_does_not_invent_receipt_and_existing_unit_is_unidentified(tmp_path: Path) -> None:
+    coordinator, store, calls = _coordinator(tmp_path, worker=_worker(bundle="0.8.7"))
+    coordinator._compare_decision = _decision(False)
+    legacy = coordinator._summary(TARGET, False, {"known": True})
+    assert legacy["workers"][0]["schedule_receipt"] is None
+    async def send(worker_id, command, arguments, *, wait, timeout):
+        calls.append((worker_id, command))
+        return {"accepted": True, "request_id": "cmd_" + "b" * 32,
+                "result": {"ok": True, "scheduled": True, "unit": "existing"}}
+    coordinator.app.state.send_linux_worker_command = send
+    current = asyncio.run(coordinator.run_once())
+    receipt = current["workers"][0]["schedule_receipt"]
+    assert receipt["kind"] == "existing-unit-unidentified"
+    assert receipt["unit"] == ""
+    assert receipt["evidence"] == "control-plane-acknowledgement-only"
+    assert current["scheduled"] == 1
+    assert len(calls) == 1
+
+def test_held_previous_upgrade_receipt_is_read_only_and_never_releases_hold(tmp_path: Path) -> None:
+    coordinator, store, calls = _coordinator(tmp_path, worker=_worker(bundle="0.8.7"))
+    coordinator._compare_decision = _decision(False)
+    worker = store.data["workers"]["wrk_test"]
+    old = {
+        "target_commit": PREVIOUS, "scheduled_commit": PREVIOUS,
+        "state": "failed", "attempts": 1,
+        "attempt_started_at": "2026-12-26T15:48:20Z",
+        "schedule_receipt": {
+            "target_commit": PREVIOUS, "attempt": 1,
+            "request_id": "cmd_" + "c" * 32,
+            "unit": "chat2api-worker-upgrade-1798386500-1234",
+            "kind": "new-unit-acknowledged",
+            "accepted_at": "2026-12-26T15:48:20.761Z",
+            "evidence": "control-plane-acknowledgement-only",
+        },
+    }
+    worker["metadata"]["server_update_sync"] = old.copy()
+    worker["metadata"]["worker_upgrade"] = {
+        "state": "failed", "stage": "stale-timeout", "percent": 2,
+        "started_at": "2026-12-26T15:48:20Z",
+        "updated_at": "2026-12-26T16:03:23Z",
+    }
+    store._save()
+    result = asyncio.run(coordinator.run_once())
+    row = result["workers"][0]
+    assert row["held_previous_upgrade"] is True
+    assert row["schedule_receipt"]["target_commit"] == PREVIOUS
+    assert row["schedule_receipt"]["evidence"] == "control-plane-acknowledgement-only"
+    assert calls == [] and result["scheduled"] == result["busy"] == 0
+    assert store.data["workers"]["wrk_test"]["metadata"]["server_update_sync"] == old
