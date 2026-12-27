@@ -437,7 +437,9 @@ ADMIN_HTML = r'''<!doctype html>
       try { data = JSON.parse(body); } catch (_) {}
       if (!response.ok) {
         const detail = typeof data?.detail === "string" ? data.detail : response.statusText;
-        throw new Error(stage + "失败（HTTP " + response.status + "）" + detail);
+        const error = new Error(stage + "失败（HTTP " + response.status + "）" + detail);
+        error.httpStatus = response.status;
+        throw error;
       }
       if (!data || (credentials ? data.ok !== true : typeof data.authenticated !== "boolean")) {
         throw new Error(stage + "响应无效，请检查服务端或反向代理");
@@ -452,6 +454,20 @@ ADMIN_HTML = r'''<!doctype html>
       window.clearTimeout(timeout);
       if (pending === controller) pending = null;
       performance.measure(credentials ? "admin-login" : "admin-session", {start: started});
+    }
+  }
+
+  async function readSession(expectedGeneration) {
+    try {
+      return await request("/api/admin/auth/session");
+    } catch (error) {
+      // Only retry the read-only session confirmation once during a brief
+      // reverse-proxy/service transition. Never replay credential submission,
+      // retry 401/403, or let an obsolete startup read replace a newer login.
+      if (generation !== expectedGeneration || ![502, 503, 504].includes(error.httpStatus)) throw error;
+      await new Promise(resolve => window.setTimeout(resolve, 300));
+      if (generation !== expectedGeneration) throw error;
+      return request("/api/admin/auth/session");
     }
   }
 
@@ -492,7 +508,7 @@ ADMIN_HTML = r'''<!doctype html>
       const login = await request("/api/admin/auth/login", {username, password});
       byId("adminSessionPassword").value = "";
       submit.textContent = "确认会话…";
-      const session = await request("/api/admin/auth/session");
+      const session = await readSession(generation);
       if (!session.authenticated || !session.role || !login.username || session.username !== login.username) {
         throw new Error("登录后未确认当前账号的会话，请检查浏览器 Cookie 和反向代理配置");
       }
@@ -506,7 +522,7 @@ ADMIN_HTML = r'''<!doctype html>
       submit.textContent = "登录";
     }
   };
-  request("/api/admin/auth/session").then(
+  readSession(generation).then(
     session => { if (!generation) deliver(session); },
     error => { if (!generation) deliver(null, error); }
   );
