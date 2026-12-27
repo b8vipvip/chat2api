@@ -31,11 +31,14 @@ retry_install() {
 
 case "${1:-}" in
     deps)
-        # The 30s lock wait is inside the unchanged 3m attempt, not additive.
+        # The 30s lock wait is inside the 5m attempt, not additive.
+        # The 3m cap repeatedly interrupted progressing apt downloads/unpack on
+        # hosted runners. Keep two bounded attempts within the 30m job and
+        # never repair dpkg state or skip mandatory browser verification.
         # Root timeout controls the same process group as the root apt work.
         script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
         python_path="$(command -v python)"
-        retry_install 3m root "$python_path" -I "$script_dir/ci_playwright_deps_guard.py"
+        retry_install 5m root "$python_path" -I "$script_dir/ci_playwright_deps_guard.py"
         ;;
     browsers)
         retry_install 4m user python -m playwright install chromium firefox webkit
