@@ -1,5 +1,10 @@
 # chat2api 版本契约
 
+## v0.22.458
+
+- #1210：真实生产原生 renderer 的 C 语言标签误归为 C++ 独立修复。明确 C 与 C++ 的语言规范及 C lexer；仅当 #include 导致模糊 C++ 推断且无明确 C++ 语法时保留实际捕获 C 标签，冲突的独立 C 标记仍留在正文，不吞掉；保持源文本、代码卡、控制与终态门禁。真实 .456 `/chat` 加载 native renderer 精确旧 blob，四项确切旧版红、候选完整 native DOM/UI 交互、SVG、Dialog 等 harness 实际通过。新 Worker 生成验收仍未完成。
+- Server runtime、Chrome Bridge、Worker Bundle/manifest 统一 0.22.458；Agent 0.3.20、Python package 0.7.4、认证、协议、回滚、正式门禁不变。
+
 ## v0.22.457
 
 - #1241：真实 .455 GHCR renderer pull 两个新层完成后在总用时456.0s触发240s idle deadline；追加已接受的 CLI 层里程碑/Engine进度时间、idle预算、绝对剩余预算及超时累计事件、最后进度时刻的有界脱敏诊断。CLI最多先记录16条、其后及Engine按30s限频，未接受/重复/回退/半行不记作进度、不续期；240s idle/900s绝对预算、身份验证、正式镜像/本地缓存回退与健康回滚保留。四项准确源旧失败及候选全部49项本地真实子进程/验证 fixture 通过，正式门禁仍需运行。

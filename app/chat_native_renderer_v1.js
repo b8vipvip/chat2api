@@ -722,7 +722,7 @@
     ts:"typescript",mts:"typescript",cts:"typescript",typescriptreact:"tsx",javascriptreact:"jsx",
     py:"python",python3:"python",sh:"shell",bash:"shell",zsh:"shell",fish:"shell",
     yml:"yaml",htm:"html",xhtml:"html",svg:"xml",scss:"css",less:"css",
-    c:"cpp",h:"cpp",cc:"cpp",cxx:"cpp",hpp:"cpp",cs:"csharp",
+    c:"c",h:"cpp",cc:"cpp",cxx:"cpp",hpp:"cpp",cs:"csharp",
     "c#":"csharp","c++":"cpp",golang:"go",rs:"rust",rb:"ruby",kt:"kotlin",
     ps1:"powershell",psm1:"powershell",patch:"diff",docker:"dockerfile",
     gql:"graphql",proto:"protobuf",properties:"ini",cfg:"ini",conf:"ini",
@@ -733,7 +733,7 @@
     if(!raw || raw==="code" || raw==="unknown")return "";
     return CODE_LANGUAGE_ALIASES[raw] || (
       ["javascript","typescript","tsx","jsx","python","shell","sql","json","yaml","toml",
-       "html","xml","css","diff","go","rust","java","csharp","cpp","php","ruby",
+       "html","xml","css","diff","go","rust","java","csharp","c","cpp","php","ruby",
        "kotlin","swift","powershell","dockerfile","graphql","protobuf","ini","plain"].includes(raw) ? raw : ""
     );
   }
@@ -828,6 +828,8 @@
       "abstract|assert|boolean|break|byte|case|catch|char|class|const|continue|default|do|double|else|enum|extends|final|finally|float|for|if|implements|import|instanceof|int|interface|long|native|new|null|package|private|protected|public|return|short|static|strictfp|super|switch|synchronized|this|throw|throws|transient|try|void|volatile|while|true|false"),
     csharp:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
       "abstract|as|base|bool|break|byte|case|catch|char|checked|class|const|continue|decimal|default|delegate|do|double|else|enum|event|explicit|extern|false|finally|fixed|float|for|foreach|goto|if|implicit|in|int|interface|internal|is|lock|long|namespace|new|null|object|operator|out|override|params|private|protected|public|readonly|ref|return|sbyte|sealed|short|sizeof|stackalloc|static|string|struct|switch|this|throw|true|try|typeof|uint|ulong|unchecked|unsafe|ushort|using|virtual|void|volatile|while"),
+    c:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+      "auto|break|case|char|const|continue|default|do|double|else|enum|extern|float|for|goto|if|inline|int|long|register|restrict|return|short|signed|sizeof|static|struct|switch|typedef|union|unsigned|void|volatile|while|_Alignas|_Alignof|_Atomic|_Bool|_Complex|_Generic|_Imaginary|_Noreturn|_Static_assert|_Thread_local|include"),
     cpp:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
       "alignas|alignof|asm|auto|bool|break|case|catch|char|class|const|constexpr|continue|decltype|default|delete|do|double|else|enum|explicit|extern|false|float|for|friend|goto|if|inline|int|long|mutable|namespace|new|noexcept|nullptr|operator|private|protected|public|register|return|short|signed|sizeof|static|struct|switch|template|this|throw|true|try|typedef|typename|union|unsigned|using|virtual|void|volatile|while|include|std"),
     kotlin:codePattern("\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
@@ -2080,12 +2082,21 @@
     if (!text || text.length > 32) return "";
     return normalizeCodeLanguage(text);
   }
-  function nativeCodeLanguageForNode(value) {
+  function cHintMatchesAmbiguousInclude(source,hint,detected) {
+    // #include alone is ambiguous between C and C++. Retain a captured C
+    // label only without independent C++ syntax evidence.
+    return hint==="c" && detected==="cpp" && /^\s*#include\s*[<"]/m.test(source) &&
+      !/\b(?:std\s*::|namespace\s+\w+|class\s+\w+|template\s*<|nullptr|constexpr|noexcept|decltype\s*\()/m.test(source);
+  }
+  function nativeCodeLanguageForNode(value,hint="") {
     const pending=[value];
     while(pending.length){
       const current=pending.pop();
       if(!current || typeof current!=="object")continue;
-      if(current.tag==="pre")return codeLanguage(nativeSnapshotText(current),"");
+      if(current.tag==="pre"){
+        const source=nativeSnapshotText(current),detected=codeLanguage(source,"");
+        return cHintMatchesAmbiguousInclude(source,hint,detected)?hint:detected;
+      }
       pending.push(...(current.children || []));
     }
     return "";
@@ -2095,7 +2106,7 @@
     const labels={
       python:"Python","javascript":"JavaScript",typescript:"TypeScript",tsx:"TSX",jsx:"JSX",
       shell:"Shell",sql:"SQL",json:"JSON",yaml:"YAML",toml:"TOML",html:"HTML",xml:"XML",
-      css:"CSS",diff:"Diff",go:"Go",rust:"Rust",java:"Java",csharp:"C#",cpp:"C++",
+      css:"CSS",diff:"Diff",go:"Go",rust:"Rust",java:"Java",csharp:"C#",c:"C",cpp:"C++",
       php:"PHP",ruby:"Ruby",kotlin:"Kotlin",swift:"Swift",powershell:"PowerShell",
       dockerfile:"Dockerfile",graphql:"GraphQL",protobuf:"Protocol Buffers",ini:"INI",plain:"Plain text",
     };
@@ -2621,7 +2632,7 @@
         const languageHint=context.layouts.get(child)?.code?.label && nativeLanguageLabel(child);
         const next=children[childIndex+1];
         if(languageHint && next && nativePreCount(next)===1 && !nativeTextOutsidePre(next).trim()){
-          const detected=nativeCodeLanguageForNode(next);
+          const detected=nativeCodeLanguageForNode(next,languageHint);
           if(!detected || detected==="plain" || detected===languageHint){
             child=next;
             childIndex+=1;
@@ -2683,7 +2694,8 @@
       const detected=codeLanguage(source,"");
       const hinted=normalizeCodeLanguage(context.codeLanguageHint || "");
       const stored=normalizeCodeLanguage(code?.getAttribute?.("data-code-language") || "");
-      const language=detected && detected!=="plain" ? detected : (hinted || stored || detected || "plain");
+      const language=cHintMatchesAmbiguousInclude(source,hinted,detected)?hinted:
+        (detected && detected!=="plain" ? detected : (hinted || stored || detected || "plain"));
       if(code && language)code.setAttribute("data-code-language",language);
       const run=context.codeRunAction
         ? createNode(context.codeRunAction,snapshot,depth+1,{...context,codeRunAction:null})
