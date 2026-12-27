@@ -120,6 +120,37 @@
     parent.appendChild(a);
   }
 
+  function appendBareLink(parent, token) {
+    // Sentence punctuation belongs to the prose; balanced URL parentheses
+    // remain part of the destination. Explicit Markdown links are unchanged.
+    let end = token.length;
+    let balance = 0;
+    for (const char of token) {
+      if (char === "(") balance++;
+      else if (char === ")") balance--;
+    }
+    while (end > 0) {
+      const char = token[end - 1];
+      if (/[.,!?。，“”‘’！？、；]/.test(char)) {
+        end--;
+      } else if (char === ")" && balance < 0) {
+        balance++;
+        end--;
+      } else {
+        break;
+      }
+    }
+    const url = token.slice(0, end);
+    if (!url || !safeUrl(url)) {
+      parent.appendChild(document.createTextNode(token));
+      return;
+    }
+    appendLink(parent, url, url);
+    if (end < token.length) {
+      parent.appendChild(document.createTextNode(token.slice(end)));
+    }
+  }
+
   function mathFallback(host, tex, displayMode) {
     if (displayMode) {
       const pre = node("pre", "math-fallback");
@@ -435,7 +466,7 @@
         const split = token.indexOf("](");
         appendLink(parent, token.slice(1, split), token.slice(split + 2, -1));
       } else {
-        appendLink(parent, token, token);
+        appendBareLink(parent, token);
       }
       last = match.index + token.length;
     }
