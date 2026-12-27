@@ -384,8 +384,10 @@
     if (polling) return;
     polling = true;
     while (active) {
+      const epoch = overviewEpoch;
       try {
         const data = await callApi("/api/admin/server-update/status");
+        if (!active || epoch !== overviewEpoch) continue;
         $("updReconnect").style.display = "none";
         const previousState = lastState;
         renderStatus(data);
@@ -393,6 +395,7 @@
         if (terminalTransition) await loadOverview(true);
         await new Promise(resolve => setTimeout(resolve, data.status === "queued" || data.status === "running" ? 1000 : 5000));
       } catch (_) {
+        if (!active || epoch !== overviewEpoch) continue;
         if (lastState === "queued" || lastState === "running") $("updReconnect").style.display = "";
         await new Promise(resolve => setTimeout(resolve, 1500));
       }

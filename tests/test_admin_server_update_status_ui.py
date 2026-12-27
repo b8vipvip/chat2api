@@ -128,3 +128,74 @@ const scenario = process.argv[2] || "all";
         ["node", "-e", harness, str(UI)], capture_output=True, text=True, timeout=15,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js needed for admin UI harness")
+def test_status_poll_rejects_obsolete_page_and_overview_results():
+    harness = r"""
+
+const fs=require("fs"), vm=require("vm"), assert=require("assert");
+const src=fs.readFileSync(process.argv[1],"utf8");
+const start=src.indexOf("  async function pollStatus()");
+const end=src.indexOf('  $("updCheck").onclick',start);
+assert(start>=0 && end>start);
+const tick=async()=>{for(let i=0;i<12;i++)await Promise.resolve()};
+function setup(){
+  const pending=[],rendered=[],overviews=[],delays=[],style={display:"none"};
+  const ctx=vm.createContext({
+    active:true,overviewEpoch:1,polling:false,lastState:"running",
+    $:()=>({style}),
+    callApi:path=>new Promise((resolve,reject)=>pending.push({path,resolve,reject})),
+    renderStatus:data=>{rendered.push(data.label);ctx.lastState=data.status;},
+    loadOverview:async refresh=>{overviews.push(refresh);},
+    setTimeout:(resolve,ms)=>delays.push({resolve,ms}),
+  });
+  vm.runInContext(src.slice(start,end),ctx);
+  return {ctx,pending,rendered,overviews,delays,style};
+}
+const which=process.argv[2]||"all";
+(async()=>{
+  for(const scenario of ["hidden-success","reentry","hidden-error","refresh","fresh-error"]){
+    if(which!=="all" && which!==scenario)continue;
+    const x=setup(),p=x.ctx.pollStatus();
+    await tick();
+    assert.deepEqual(x.pending.map(r=>r.path),["/api/admin/server-update/status"]);
+    // A duplicate invocation while an actual read is outstanding must remain a no-op.
+    await x.ctx.pollStatus();
+    assert.equal(x.pending.length,1);
+    if(scenario==="hidden-success"||scenario==="hidden-error"||scenario==="reentry"){
+      x.ctx.active=false;
+      x.ctx.overviewEpoch++;
+    }
+    if(scenario==="reentry"){x.ctx.active=true;x.ctx.overviewEpoch++;}
+    if(scenario==="refresh")x.ctx.overviewEpoch++;
+    if(scenario.endsWith("error"))x.pending[0].reject(Error("failure"));
+    else x.pending[0].resolve({label:"old",status:"running"});
+    await tick();
+    assert.deepEqual(x.rendered,[]);
+    if(scenario==="fresh-error"){
+      assert.equal(x.style.display,"");
+      assert.deepEqual(x.delays.map(d=>d.ms),[1500]);
+    }else{
+      assert.equal(x.style.display,"none");
+      assert.deepEqual(x.delays,[]);
+    }
+    if(scenario==="reentry"||scenario==="refresh"){
+      assert.equal(x.pending.length,2);
+      x.pending[1].resolve({label:"fresh",status:"succeeded"});
+      await tick();
+      assert.deepEqual(x.rendered,["fresh"]);
+      assert.deepEqual(x.overviews,[true]);
+      assert.deepEqual(x.delays.map(d=>d.ms),[5000]);
+    }else assert.equal(x.pending.length,1);
+    x.ctx.active=false;
+    x.delays.forEach(d=>d.resolve());
+    await p;
+    assert.equal(x.ctx.polling,false);
+  }
+})().catch(error=>{console.error(error);process.exitCode=1});
+"""
+    result = subprocess.run(
+        ["node", "-e", harness, str(UI)], capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
