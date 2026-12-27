@@ -318,6 +318,18 @@ const trailingCell = noOuterPipes.children[0].children[1].children[0].children[1
 assert.equal(trailingCell.textContent, "tail|");
 assert.equal(trailingCell.style.textAlign, undefined);
 
+
+const headingHost = new Element("root");
+renderer.renderMarkdown(headingHost, "intro\n##### Fifth heading\nbody\n###### Sixth heading\n####### literal");
+assert.deepEqual(headingHost.children.map(x => [x.tag, x.textContent]), [
+  ["p", "intro"], ["h5", "Fifth heading"], ["p", "body"], ["h6", "Sixth heading"], ["p", "####### literal"],
+]);
+const blockBoundary = new Element("root");
+renderer.renderMarkdown(blockBoundary, "| Name | Value |\n| --- | --- |\n| A | 1 |\n##### Heading | with pipe\nbody");
+assert.deepEqual(blockBoundary.children.map(x=>x.tag), ["table","h5","p"]);
+assert.equal(blockBoundary.children[0].children[1].children.length,1);
+assert.equal(blockBoundary.children[1].textContent,"Heading | with pipe");
+
 const invalidTable = new Element("root");
 renderer.renderMarkdown(invalidTable, "Title | Label\n--- | words\n1 | 2");
 assert(!invalidTable.children.some(child => child.tag === "table"));
