@@ -1,5 +1,10 @@
 # chat2api 版本契约
 
+## v0.22.466
+
+- #1220/#1241：已有 GitHub REST fallback 若缺少可选提交摘要会失败，而无效 SHA 可能被当成功，远端 html_url 直接用于结果。仅接受已有40位小写十六进制主线 commit，依据准确 SHA 构造同仓库固定链接；可选摘要缺失按默认提示、第一行限制240字符，无准确 SHA 必须如实 unavailable。保留 Smart HTTP/REST URL、超时、缓存/取消、权限和正式更新 gate，不改凭据和网络。直接实际函数 REST 4项旧红候选绿，原单飞/TTL/取消4项回归仍绿，无生产异常注入。
+- Server runtime、Chrome Bridge、Worker Bundle/manifest 统一 0.22.466；Agent 0.3.20、Python package 0.7.4、认证、协议、回滚、正式门禁不变。
+
 ## v0.22.465
 
 - #1210/#1220：Termix已核实旧物理完成文件仍为 .428，后续 .429 设备结果无法精确关联；原 Agent 仅有连接异常 journal，没有固定 upgrade command received/result-ready/result-send-returned 的关联诊断。新增仅限已有 upgrade_worker 请求的三条有界 journal 证据，严格 cmd_32hex 与现有 transient unit 格式、固定类别，不记录参数/任意错误文本/凭据/响应正文；明确只是物理Agent调度/发送返回证据，不是物理更新终态或服务端ACK。诊断输出失败不改变原命令/结果路径，不添加命令、授权、调度、重试或解除保护。直接准确源函数/调用顺序4项旧缺失红、候选4绿，未在实际Worker部署，不补造历史证据。
