@@ -134,6 +134,8 @@
   let lastState = "idle";
   let canPin = false;
   let updateRunning = false;
+  let updateStartPending = false;
+  let updaterInstalled = false;
 
   async function callApi(path, opt = {}) {
     if (typeof api === "function") return api(path, opt);
@@ -161,6 +163,7 @@
     const state = String(data.status || "idle");
     const running = state === "queued" || state === "running";
     updateRunning = running;
+    updaterInstalled = Boolean(data.updater_installed);
     const operation = String(data.operation || "update");
     const imageSources = {"ghcr-verified":"正式 GHCR 不可变镜像（已校验）", "local-build-cache":"本地构建（使用缓存）", "local-build-no-cache":"本地无缓存构建"};
     setText("updRequestedPullMode", !data.request_id || operation !== "update" ? "未记录/不适用" : data.use_engine_progress === true ? "Engine 字节进度（请求）" : data.use_engine_progress === false ? "默认更新路径（请求）" : "未记录");
@@ -198,17 +201,22 @@
     setText("updLogs", Array.isArray(data.logs) && data.logs.length ? data.logs.join("\n") : "暂无日志");
     const log = $("updLogs");
     if (log) log.scrollTop = log.scrollHeight;
-    $("updStart").disabled = running || !data.updater_installed;
+    renderStartControls();
     $("updStart").textContent = running ? (operation === "restore" ? "正在恢复定版…" : operation === "pin" ? "正在创建定版…" : operation === "remove-pin" ? "正在移除定版…" : "服务端正在更新…") : "检查并智能更新";
     $("updPin").disabled = running || !canPin;
     $("updPin").textContent = running && operation === "pin" ? "定版中…" : "定版";
-    $("updUseBuildCache").disabled = running;
-    $("updUseEngineProgress").disabled = running || !data.updater_installed || !$("updUseBuildCache").checked;
     document.querySelectorAll("[data-pin-restore]").forEach(node => { node.disabled = running || node.dataset.available !== "1"; });
     document.querySelectorAll("[data-pin-remove]").forEach(node => {
       node.disabled = running || node.dataset.pending === "1";
     });
     lastState = state;
+  }
+
+  function renderStartControls() {
+    const locked = updateRunning || updateStartPending;
+    $("updStart").disabled = locked || !updaterInstalled;
+    $("updUseBuildCache").disabled = locked;
+    $("updUseEngineProgress").disabled = locked || !updaterInstalled || !$("updUseBuildCache").checked;
   }
 
   function renderOverview(data) {
@@ -438,12 +446,18 @@
     setTimeout(() => setText("updCopyInstall", "复制安装命令"), 1200);
   };
   $("updStart").onclick = async () => {
+    if (updateStartPending || updateRunning || !updaterInstalled) return;
+    updateStartPending = true;
+    renderStartControls();
     const useBuildCache = Boolean($("updUseBuildCache")?.checked);
     const useEngineProgress = useBuildCache && Boolean($("updUseEngineProgress")?.checked);
     try {
       await callApi("/api/admin/server-update/start", {method: "POST", body: {
         confirm: true, use_build_cache: useBuildCache, use_engine_progress: useEngineProgress,
       }});
+      // A successful submit is acknowledged; keep controls unavailable until
+      // the server supplies the current operation state, even if refresh fails.
+      updateRunning = true;
       // Opt-in applies to this request only. The task receipt reports the
       // actual requested path and the verified prepared/deployed sources.
       $("updUseEngineProgress").checked = false;
@@ -452,6 +466,9 @@
       pollStatus();
     } catch (error) {
       alert(`启动更新失败：${error.message}`);
+    } finally {
+      updateStartPending = false;
+      renderStartControls();
     }
   };
 

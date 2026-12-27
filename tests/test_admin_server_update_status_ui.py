@@ -25,7 +25,7 @@ const $ = id => {
 };
 const ctx = vm.createContext({
   $, setText:(id,value)=>{$(id).textContent=value;}, stageText:{},
-  canPin:false, updateRunning:false, lastState:"idle",
+  canPin:false, updateRunning:false, updateStartPending:false, updaterInstalled:false, lastState:"idle",
   document:{querySelectorAll:()=>[]}, renderPins:()=>{},
 });
 vm.runInContext(src.slice(start,end),ctx);
@@ -211,7 +211,7 @@ const nodes=new Map();
 const $=id=>{if(!nodes.has(id))nodes.set(id,{style:{},textContent:"",dataset:{},checked:false,disabled:false});return nodes.get(id)};
 const requests=[];
 const ctx=vm.createContext({
- $,setText:(id,value)=>{$(id).textContent=value;},stageText:{},canPin:true,updateRunning:false,lastState:"idle",
+ $,setText:(id,value)=>{$(id).textContent=value;},stageText:{},canPin:true,updateRunning:false,updateStartPending:false,updaterInstalled:false,lastState:"idle",
  document:{querySelectorAll:()=>[]},renderPins:()=>{},
  callApi:async (path,opt)=>{requests.push({path,body:JSON.parse(JSON.stringify(opt.body))});return {status:"queued"}},
  active:false,loadOverview:async()=>{},pollStatus:()=>{},alert:m=>{throw Error(m)},
@@ -237,9 +237,12 @@ if(which==="all"||which==="request"){
  assert(start>=0&&end>start);vm.runInContext(src.slice(start,end),ctx);
  (async()=>{
   $("updUseBuildCache").checked=true;$("updUseEngineProgress").checked=true;
+  ctx.renderStatus({status:"idle",updater_installed:true});
   await $("updStart").onclick();assert.deepEqual(requests[0],{path:"/api/admin/server-update/start",body:{confirm:true,use_build_cache:true,use_engine_progress:true}});
   assert.equal($("updUseEngineProgress").checked,false);
+  ctx.renderStatus({status:"succeeded",updater_installed:true});
   await $("updStart").onclick();assert.equal(requests[1].body.use_engine_progress,false);
+  ctx.renderStatus({status:"succeeded",updater_installed:true});
   $("updUseEngineProgress").checked=true;$("updUseBuildCache").checked=false;
   await $("updStart").onclick();assert.equal(requests[2].body.use_engine_progress,false);
  })().catch(e=>{console.error(e);process.exitCode=1});
@@ -249,6 +252,76 @@ if(which==="all"||which==="markup"){
  assert.match(src,/实际部署镜像来源/);assert.match(src,/本次请求镜像拉取方式/);
 }
 
+"""
+    result = subprocess.run(["node", "-e", harness, str(UI)], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js needed for admin UI harness")
+def test_update_start_single_flight_survives_status_and_refresh_races():
+    harness = r"""
+const fs=require("fs"),vm=require("vm"),assert=require("assert");
+const src=fs.readFileSync(process.argv[1],"utf8");
+const which=process.argv[2]||"all";
+const tick=async()=>{for(let i=0;i<8;i++)await Promise.resolve()};
+function setup(){
+ const nodes=new Map(),requests=[],overviews=[],alerts=[];
+ const $=id=>{if(!nodes.has(id))nodes.set(id,{style:{},textContent:"",dataset:{},checked:false,disabled:false});return nodes.get(id)};
+ const ctx=vm.createContext({
+  $,setText:(id,value)=>{$(id).textContent=value;},stageText:{},canPin:true,
+  updateRunning:false,updateStartPending:false,updaterInstalled:false,lastState:"idle",
+  document:{querySelectorAll:()=>[]},renderPins:()=>{},
+  callApi:(path,opt)=>new Promise((resolve,reject)=>requests.push({path,body:JSON.parse(JSON.stringify(opt.body)),resolve,reject})),
+  active:true,loadOverview:()=>new Promise((resolve,reject)=>overviews.push({resolve,reject})),
+  pollStatus:()=>{},alert:m=>alerts.push(m),
+ });
+ let start=src.indexOf("  function renderStatus(data)"),end=src.indexOf("  function formatBytes(value)",start);
+ assert(start>=0&&end>start);vm.runInContext(src.slice(start,end),ctx);
+ start=src.indexOf('  $("updStart").onclick = async () => {');end=src.indexOf('  button.addEventListener("click"',start);
+ assert(start>=0&&end>start);vm.runInContext(src.slice(start,end),ctx);
+ $("updUseBuildCache").checked=true;$("updUseEngineProgress").checked=true;
+ const render=(status,installed=true)=>ctx.renderStatus({status,updater_installed:installed});
+ render("idle");
+ const locked=()=>["updStart","updUseBuildCache","updUseEngineProgress"].every(id=>$(id).disabled);
+ return {$,requests,overviews,alerts,render,locked,ctx};
+}
+(async()=>{
+ if(which==="all"||which==="duplicate"){
+  const x=setup(),first=x.$("updStart").onclick();
+  assert(x.locked(),"pending POST must immediately lock controls");
+  x.$("updStart").onclick();assert.equal(x.requests.length,1);
+  x.render("idle");assert(x.locked(),"stale idle poll must not unlock pending POST");
+  x.$("updStart").onclick();assert.equal(x.requests.length,1);
+  x.requests[0].resolve({status:"queued"});await tick();
+  assert.equal(x.$("updUseEngineProgress").checked,false);
+  assert(x.locked(),"awaited overview must retain lock");assert.equal(x.overviews.length,1);
+  x.render("running");x.overviews[0].resolve();await first;
+  assert(x.locked());x.$("updStart").onclick();assert.equal(x.requests.length,1);
+  x.render("succeeded");assert(!x.locked());assert.equal(x.$("updStart").disabled,false);
+  assert.deepEqual(x.alerts,[]);
+ }
+ if(which==="all"||which==="rejected"){
+  const x=setup(),first=x.$("updStart").onclick();
+  x.$("updStart").onclick();assert.equal(x.requests.length,1);
+  x.requests[0].reject(Error("fixture rejected"));await first;
+  assert.equal(x.$("updStart").disabled,false);
+  assert.equal(x.$("updUseEngineProgress").checked,true);
+  assert.equal(x.alerts.length,1);assert.equal(x.overviews.length,0);
+ }
+ if(which==="all"||which==="refresh-unavailable"){
+  const x=setup(),first=x.$("updStart").onclick();
+  x.requests[0].resolve({status:"queued"});await tick();
+  // Real loadOverview catches the error without a replacement render.
+  x.overviews[0].resolve();await first;
+  assert(x.locked(),"accepted POST remains locked without a new receipt");
+  x.$("updStart").onclick();assert.equal(x.requests.length,1);
+  x.render("succeeded");assert.equal(x.$("updStart").disabled,false);
+ }
+ if(which==="all"||which==="not-installed"){
+  const x=setup();x.render("idle",false);
+  const ignored=x.$("updStart").onclick();assert.equal(x.requests.length,0);await ignored;
+ }
+})().catch(error=>{console.error(error);process.exitCode=1});
 """
     result = subprocess.run(["node", "-e", harness, str(UI)], capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
