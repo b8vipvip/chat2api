@@ -1,5 +1,10 @@
 # chat2api 版本契约
 
+## v0.22.465
+
+- #1210/#1220：Termix已核实旧物理完成文件仍为 .428，后续 .429 设备结果无法精确关联；原 Agent 仅有连接异常 journal，没有固定 upgrade command received/result-ready/result-send-returned 的关联诊断。新增仅限已有 upgrade_worker 请求的三条有界 journal 证据，严格 cmd_32hex 与现有 transient unit 格式、固定类别，不记录参数/任意错误文本/凭据/响应正文；明确只是物理Agent调度/发送返回证据，不是物理更新终态或服务端ACK。诊断输出失败不改变原命令/结果路径，不添加命令、授权、调度、重试或解除保护。直接准确源函数/调用顺序4项旧缺失红、候选4绿，未在实际Worker部署，不补造历史证据。
+- Server runtime、Chrome Bridge、Worker Bundle/manifest 统一 0.22.465；Agent 0.3.20、Python package 0.7.4、认证、协议、回滚、正式门禁不变。
+
 ## v0.22.464
 
 - #1220：实际 .462 切换期间曾出现短暂 HTTP502 后健康恢复。后台登录原源码在只读会话确认遇到单次代理 502/503/504 时立即显示失败，即使登录 POST 已经成功。仅对固定只读会话 GET 在同一代次内延迟300ms自动重查一次，仍逐次校对 authenticated/role/准确账号；不重放登录 POST、401/403、网络/超时或旧代次，不绕过身份授权，不新增接口。实际原始启动脚本5场景旧红、2个既有拒绝边界旧绿，候选7组全绿；真实浏览器会话恢复尚待验收，不故意制造生产中断。
