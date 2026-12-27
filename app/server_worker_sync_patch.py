@@ -17,7 +17,9 @@ from .admin_auth import SESSION_COOKIE
 from .linux_worker_upgrade_patch import TARGET_AGENT_VERSION
 from .linux_workers import iso, utcnow
 from .runtime_contract import CHROME_BRIDGE_BUNDLE_VERSION, SERVER_RUNTIME_VERSION
-from .same_host_worker_sync_patch import is_shared_host_waiter, shared_host_wait_evidence
+from .same_host_worker_sync_patch import (
+    is_shared_host_waiter, shared_host_wait_evidence, unresolved_previous_upgrade_hold_ids,
+)
 
 
 PATCH_ID = "server-worker-auto-sync-v1"
@@ -428,6 +430,10 @@ class ServerWorkerSyncCoordinator:
                 worker = self.store.data["workers"].get(worker_id)
                 if not worker or worker.get("revoked_at"):
                     return
+                if worker_id in unresolved_previous_upgrade_hold_ids(
+                    self, self.store.data["workers"], target_commit
+                ):
+                    return
                 prior = self._sync_meta(worker)
                 # _update_worker_meta resets metadata on a new target, but
                 # this explicit count must not carry the previous budget back in.
@@ -572,6 +578,7 @@ class ServerWorkerSyncCoordinator:
         with self.store._lock:
             items = [(worker_id, dict(worker)) for worker_id, worker in self.store.data["workers"].items()]
         by_id = dict(items)
+        held_previous = unresolved_previous_upgrade_hold_ids(self, by_id, target_commit)
         # Additive presentation counters; the legacy scheduled bucket includes
         # logical waits. Never use these observations to release or dispatch.
         shared_host_waiting = 0
@@ -585,7 +592,12 @@ class ServerWorkerSyncCoordinator:
             needs, reason = self._needs_sync(worker, target_commit, force)
             state = str(sync.get("state") or "")
             online = self._worker_online(worker_id, worker)
-            if not needs:
+            if worker_id in held_previous:
+                # An old server timeout is not a device terminal receipt.
+                # Presentation only: keep the original durable evidence intact.
+                needs, reason = True, "previous-upgrade-result-unknown"
+                bucket = "manual_repair_required"
+            elif not needs:
                 bucket = "up_to_date"
             elif state == "manual-repair-required":
                 bucket = "manual_repair_required"
@@ -624,10 +636,12 @@ class ServerWorkerSyncCoordinator:
                     "attempts": int(sync.get("attempts") or 0),
                     "last_error": str(sync.get("last_error") or "")[:300],
                     "shared_host_wait_evidence": wait_evidence,
+                    "held_previous_upgrade": worker_id in held_previous,
                 }
             )
         return {
             **counts,
+            "held_previous_upgrade": len(held_previous),
             "shared_host_waiting": shared_host_waiting,
             "shared_host_result_unverified": shared_host_result_unverified,
             "scheduled_non_waiters": scheduled_non_waiters,
@@ -659,9 +673,10 @@ class ServerWorkerSyncCoordinator:
             with self.store._lock:
                 items = [(worker_id, dict(worker)) for worker_id, worker in self.store.data["workers"].items()]
 
+            held_previous = unresolved_previous_upgrade_hold_ids(self, dict(items), target_commit)
             schedule: list[asyncio.Task[None]] = []
             for worker_id, worker in items:
-                if worker.get("revoked_at"):
+                if worker.get("revoked_at") or worker_id in held_previous:
                     continue
                 sync = self._refresh_completed_sync(worker_id, worker, target_commit, force)
                 with self.store._lock:
@@ -753,6 +768,8 @@ class ServerWorkerSyncCoordinator:
                 message=(
                     "Linux Worker 自动同步已完成"
                     if state == "completed"
+                    else "先前 Worker 升级的设备结果尚未核实，已保留原状态并暂停相关主机自动更新"
+                    if summary["held_previous_upgrade"]
                     else "正在自动同步需要更新的 Linux Worker；离线 Worker 会在重新上线后继续"
                 ),
                 **summary,

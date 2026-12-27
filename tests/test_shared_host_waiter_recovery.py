@@ -243,6 +243,39 @@ class SharedHostWaitTests(unittest.TestCase):
         self.assertEqual(result["state"], "completed")
         self.assertEqual(calls, [])
 
+
+    def test_new_target_holds_prior_unknown_physical_result_and_all_exact_host_slots(self):
+        from copy import deepcopy
+        leader, child, second = self.persisted_waiters(child_state="shared-host-waiting")
+        for item in (leader, child, second):
+            item["chrome_bridge_version"] = "0.22.428"
+            item["metadata"]["server_update_sync"].update(target_commit=PREVIOUS, last_synced_commit="0"*40)
+        leader["metadata"]["server_update_sync"].update(
+            scheduled_commit=PREVIOUS, state="failed", attempts=18)
+        leader["metadata"]["worker_upgrade"].update(
+            state="failed", stage="stale-timeout", percent=2)
+        independent = row("independent", 1, device="other-authority")
+        coordinator, store, calls = self.setup_coordinator(
+            [leader, child, second, independent], forced=False, known=False)
+        before = deepcopy(store.data["workers"])
+        result = asyncio.run(coordinator.run_once())
+        self.assertEqual(calls, [])
+        self.assertEqual(store.data["workers"], before)
+        self.assertEqual(result["state"], "attention-required")
+        self.assertEqual(result["held_previous_upgrade"], 3)
+        self.assertEqual(result["manual_repair_required"], 3)
+        self.assertEqual(result["up_to_date"], 1)
+        held = [r for r in result["workers"] if r["held_previous_upgrade"]]
+        self.assertEqual({r["worker_id"] for r in held}, {"primary","child","second"})
+        self.assertTrue(all(r["reason"] == "previous-upgrade-result-unknown" for r in held))
+        # Repeated scan and scheduling entry both preserve the prior receipt.
+        again = asyncio.run(coordinator.run_once())
+        self.assertEqual(again["held_previous_upgrade"], 3)
+        asyncio.run(coordinator._schedule_worker("primary", TARGET, "version-mismatch"))
+        asyncio.run(coordinator._schedule_worker("child", TARGET, "version-mismatch"))
+        self.assertEqual(calls, [])
+        self.assertEqual(store.data["workers"], before)
+
     def test_new_deployment_retires_only_old_logical_wait_without_forging_success(self):
         leader, child, _ = self.persisted_waiters()
         leader["metadata"]["server_update_sync"].update(
