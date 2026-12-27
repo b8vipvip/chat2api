@@ -512,15 +512,16 @@
     return match ? {width: match[1].length, language: match[2].trim()} : null;
   }
 
-  function readFencedCode(lines, index, width) {
+  function readFencedCode(lines, index, width, lastLineComplete = true) {
     const code = [];
     while (index < lines.length) {
       const fence = codeFence(lines[index]);
       // A shorter fence, or a delimiter followed by text, is literal code.
-      if (fence && fence.width >= width && !fence.language) return {code, next:index + 1};
+      if (fence && fence.width >= width && !fence.language &&
+          (index < lines.length - 1 || lastLineComplete)) return {code, next:index + 1, closed:true};
       code.push(lines[index++]);
     }
-    return {code, next:index};
+    return {code, next:index, closed:false};
   }
 
   function codeLanguageLabelAhead(lines, index) {
@@ -569,13 +570,17 @@
     host.appendChild(wrapper);
   }
 
-  function renderBoundedRichCode(host, language, source) {
-    const raw = String(source || "");
+  function boundedPreview(raw) {
     const truncated = raw.length > MAX_TEXT;
     let shown = raw.slice(0, MAX_TEXT);
     // Do not leave half a surrogate pair at the display/copy boundary.
     if (truncated && /[\uD800-\uDBFF]$/.test(shown) &&
         /[\uDC00-\uDFFF]/.test(raw[MAX_TEXT])) shown = shown.slice(0, -1);
+    return {shown, truncated};
+  }
+
+  function renderBoundedRichCode(host, language, source) {
+    const {shown, truncated} = boundedPreview(String(source || ""));
     codeBlock(host, language, shown.split("\n"), truncated);
   }
 
@@ -705,27 +710,31 @@
   function renderMarkdown(host, source, sourceReferences = []) {
     const references = normalizeCitationReferences(sourceReferences);
     const input = String(source || "");
-    const lines = input.slice(0, MAX_TEXT).replace(/\r\n/g, "\n").split("\n");
+    const {shown, truncated} = boundedPreview(input);
+    const lines = shown.replace(/\r\n/g, "\n").split("\n");
+    // A cut in the middle of a line cannot prove a closing fence.
+    const lastLineComplete = !truncated || /[\r\n]$/.test(shown) ||
+      /^[\r\n]/.test(input.slice(shown.length, shown.length + 1));
     let i = 0;
     while (i < lines.length) {
       const line = lines[i];
       if (!line.trim()) { i++; continue; }
       const promotedLanguage = codeLanguageLabelAhead(lines, i);
       if (promotedLanguage) {
-        const {code, next} = readFencedCode(lines, promotedLanguage.fenceIndex + 1, promotedLanguage.width);
+        const {code, next, closed} = readFencedCode(lines, promotedLanguage.fenceIndex + 1, promotedLanguage.width, lastLineComplete);
         i = next;
-        codeBlock(host, promotedLanguage.language, code);
+        codeBlock(host, promotedLanguage.language, code, truncated && !closed);
         continue;
       }
       const fence = codeFence(line);
       if (fence) {
-        const {code, next} = readFencedCode(lines, i + 1, fence.width);
+        const {code, next, closed} = readFencedCode(lines, i + 1, fence.width, lastLineComplete);
         i = next;
-        codeBlock(host, fence.language, code);
+        codeBlock(host, fence.language, code, truncated && !closed);
         continue;
       }
       const trimmed = line.trim();
-      const displayInline = trimmed.match(/^\$\$([\s\S]+)\$\$/)
+      const displayInline = trimmed.match(/^\$\$([\s\S]+)\$\$$/)
         || trimmed.match(/^\\\[([\s\S]+)\\\]$/);
       if (trimmed === "$$" || trimmed === "\\[" || displayInline) {
         if (displayInline) {
@@ -803,7 +812,7 @@
       while (i < lines.length && lines[i].trim()) {
         if (body.length && (codeFence(lines[i]) ||
             lines[i].trim() === "$$" || lines[i].trim() === "\\[" ||
-            /^\$\$[\s\S]+\$\$/.test(lines[i].trim()) ||
+            /^\$\$[\s\S]+\$\$$/.test(lines[i].trim()) ||
             /^\\\[[\s\S]+\\\]$/.test(lines[i].trim()) ||
             /^#{1,6}\s+/.test(lines[i]) ||
             /^>\s?/.test(lines[i]) || /^\s*(?:[-*+] |\d+\. )/.test(lines[i]) ||
@@ -815,7 +824,7 @@
       if (body.length) paragraph(host, body, references);
       else i++;
     }
-    if (input.length > MAX_TEXT) {
+    if (truncated) {
       host.appendChild(node("p", "render-truncated", "[内容过长，已截断]"));
     }
   }
