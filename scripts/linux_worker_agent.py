@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import platform
+import re
 import socket
 import subprocess
 import time
@@ -412,6 +413,41 @@ async def _binding_loop(config: dict[str, Any]) -> None:
         await asyncio.sleep(BINDING_RETRY_SECONDS)
 
 
+def _upgrade_diagnostic_line(phase: str, request_id: object, result: object = None) -> str:
+    """Physical Agent journal evidence only; never infer upgrade completion."""
+    if phase not in {"received", "result-ready", "result-send-returned"}:
+        return ""
+    if not isinstance(request_id, str) or not re.fullmatch(r"cmd_[0-9a-f]{32}", request_id):
+        return ""
+    line = f"worker-upgrade-diagnostic phase={phase} request_id={request_id}"
+    if phase != "result-ready":
+        return line
+    data = result if isinstance(result, dict) else {}
+    unit = data.get("unit")
+    kind = "schedule-not-acknowledged"
+    if data.get("ok") is True and data.get("scheduled") is True:
+        kind = "unit-unavailable"
+        if unit == "existing" and (data.get("already_running") is True or data.get("already_running") is None):
+            kind = "existing-unit-unidentified"
+        elif (data.get("already_running") is False or data.get("already_running") is None) and isinstance(unit, str) and re.fullmatch(
+                r"chat2api-worker-upgrade-[0-9]{1,12}-[0-9]{1,12}", unit):
+            kind = "new-unit-acknowledged"
+    line += f" kind={kind} evidence=agent-schedule-result-only"
+    if kind == "new-unit-acknowledged":
+        line += f" unit={unit}"
+    return line
+
+
+def _emit_upgrade_diagnostic(phase: str, request_id: object, result: object = None) -> None:
+    line = _upgrade_diagnostic_line(phase, request_id, result)
+    if line:
+        try:
+            print(line, flush=True)
+        except (OSError, ValueError):
+            # Diagnostics must never affect the command/result lifecycle.
+            pass
+
+
 async def main() -> None:
     config = json.loads(CONFIG.read_text(encoding="utf-8"))
     headers = {"X-Worker-ID": config["worker_id"], "X-Worker-Token": config["worker_token"]}
@@ -438,20 +474,28 @@ async def main() -> None:
                     message = json.loads(raw)
                     if message.get("type") != "command":
                         continue
+                    command = str(message.get("command", ""))
+                    request_id = message.get("request_id")
+                    if command == "upgrade_worker":
+                        _emit_upgrade_diagnostic("received", request_id)
                     result = await asyncio.to_thread(
                         run_allowed,
-                        str(message.get("command", "")),
+                        command,
                         dict(message.get("arguments") or {}),
                     )
+                    if command == "upgrade_worker":
+                        _emit_upgrade_diagnostic("result-ready", request_id, result)
                     await ws.send(
                         json.dumps(
                             {
                                 "type": "command.result",
-                                "request_id": message.get("request_id"),
+                                "request_id": request_id,
                                 "result": result,
                             }
                         )
                     )
+                    if command == "upgrade_worker":
+                        _emit_upgrade_diagnostic("result-send-returned", request_id)
         except Exception as exc:
             print(f"worker connection unavailable: {type(exc).__name__}", flush=True)
             await asyncio.sleep(delay)
