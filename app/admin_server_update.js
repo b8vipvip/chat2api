@@ -177,7 +177,8 @@
     const rollbackLabels = {
       succeeded: `已成功恢复到 ${(data.rollback_commit || "").slice(0, 12)}`,
       failed: "回滚失败，请检查日志并人工确认服务状态",
-      not_required: "无需回滚（生产容器未变更）",
+      not_required: running ? "尚未触发回滚" : state === "succeeded" ? "无需回滚"
+        : state === "failed" ? "未触发回滚，请核对实际运行状态" : "未触发回滚",
     };
     setText("updRollbackResult", rollbackLabels[rollbackState] || "状态未知");
     setText("updLogs", Array.isArray(data.logs) && data.logs.length ? data.logs.join("\n") : "暂无日志");
@@ -199,9 +200,6 @@
     setText("updRuntime", `v${data.server_runtime_version || "-"}`);
     setText("updBundle", `v${data.chrome_bundle_version || "-"}`);
     setText("updLocalCommit", data.deployed_short_commit || "未记录");
-    if (data.runtime_drift && data.deployment?.update_mode !== "checks-only") {
-      setText("updHeadline", "注意：运行代码与更新记录存在版本差异");
-    }
     setText("updRemoteCommit", data.remote?.short_sha || "获取失败");
     canPin = Boolean(data.updater?.installed && /^[a-f0-9]{40}$/.test(data.runtime_code_sha || ""));
     renderPins(data.pinned_releases || []);
@@ -211,7 +209,13 @@
     setText("updInstallCommand", data.updater?.install_command || "sudo bash /opt/chat2api/scripts/install_chat2api_server_updater.sh");
 
     const remoteOk = Boolean(data.remote?.ok);
-    if (!remoteOk) {
+    if (data.runtime_drift && data.deployment?.update_mode !== "checks-only") {
+      setText("updHeadline", "注意：运行代码与更新记录存在版本差异");
+      const runtime = (data.runtime_code_sha || "").slice(0, 12) || "未确认";
+      const deployed = (data.deployed_commit || "").slice(0, 12) || "未记录";
+      setText("updSummary", `实际运行 ${runtime}，部署记录 ${deployed}。请核对实际运行版本与更新记录。` +
+        (remoteOk ? "" : " GitHub main 检查失败，可稍后重新检查。"));
+    } else if (!remoteOk) {
       setText("updHeadline", "GitHub main 检查失败");
       setText("updSummary", data.remote?.error || "暂时无法读取 GitHub main。可以稍后重新检查。");
     } else if (!data.deployed_commit) {
