@@ -93,3 +93,41 @@ test("recurring interrupted body reads stay nonterminal and stop at recovery dea
   assert.equal(result.terminal,false);
   assert.ok(calls>=2 && calls<=4);
 });
+
+test("HTTP 408 recovery timeout retries the original GET and accepts the later snapshot",async()=>{
+  const calls=[],updates=[];
+  const controller=api.create({pollIntervalMs:250,maxDurationMs:3000,
+    onUpdate:u=>updates.push(u.status),fetcher:async(url,options)=>{
+      calls.push([url,options.method]);
+      return calls.length===1?new Response("",{status:408}):new Response(JSON.stringify({
+        request_id:input.request_id,status:"completed",terminal:true,
+        response_text_available:true,response_text:"fixture complete",
+      }),{headers:{"Content-Type":"application/json"}});
+    }});
+  const result=await controller.resume(input);
+  assert.equal(result.status,"completed");
+  assert.equal(result.response_text,"fixture complete");
+  assert.deepEqual(updates,["recovering","reconnecting","completed"]);
+  assert.equal(calls.length,2);
+  assert.ok(calls.every(([url,method])=>method==="GET" && url.endsWith("/req_replay_test42/recovery")));
+});
+
+test("repeated HTTP 408 recovery responses remain nonterminal and stop at the existing deadline",async()=>{
+  let calls=0;
+  const controller=api.create({pollIntervalMs:250,maxDurationMs:1000,fetcher:async()=>{
+    calls++;return new Response("",{status:408});
+  }});
+  const result=await controller.resume(input);
+  assert.equal(result.status,"recovery_timeout");
+  assert.equal(result.terminal,false);
+  assert.ok(calls>=2 && calls<=4);
+});
+
+test("HTTP 408 recovery retry still stops on a later authorization response",async()=>{
+  let calls=0;
+  const controller=api.create({pollIntervalMs:250,maxDurationMs:3000,fetcher:async()=>{
+    calls++;return new Response("",{status:calls===1?408:403});
+  }});
+  assert.equal((await controller.resume(input)).status,"auth_required");
+  assert.equal(calls,2);
+});
