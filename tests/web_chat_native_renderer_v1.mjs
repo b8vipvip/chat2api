@@ -2579,3 +2579,24 @@ console.log("native-renderer-bounded-dialog-text-input-passed");
     assert.equal(exactText(findTag(host,"pre")),cppSource);
   }
 }
+
+{
+  const host=new FakeElement("div");
+  const root={tag:"div",children:[
+    {tag:"h5",style:{width:"800px",minWidth:"800px"},text:"Level five"},
+    {tag:"h6",children:[{tag:"strong",text:"Level six"}]},
+  ]};
+  const payload={version:1,revision:98,finality:"verified-final",assets:[],files:[],root};
+  assert(renderer.validateSnapshot(payload));
+  assert(renderer.renderNativeSnapshot(host,payload));
+  const h5=findTag(host,"h5"),h6=findTag(host,"h6");
+  assert.equal(exactText(h5),"Level five");
+  assert.equal(exactText(h6),"Level six");
+  assert.equal(h5.style.width,undefined);
+  assert.equal(h5.style.minWidth,undefined);
+  assert.equal(findTag(h6,"strong").textContent,"Level six");
+  assert.match(stylesheet,/\.native-rich-root h5,\.native-rich-root h6\{font-size:1em\}/);
+  const invalid=structuredClone(payload);
+  invalid.root.children[0].children=[{tag:"script",text:"unsupported"}];
+  assert.equal(renderer.validateSnapshot(invalid),false);
+}

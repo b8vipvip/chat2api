@@ -3242,3 +3242,20 @@ assert.equal(duplicatePortalSnapshot,null,
   });
   assert.equal(ordinarySnapshot,null,"text inputs outside a verified dialog must not be captured");
 }
+
+{
+  const requestId="req_heading_levels_five_six";
+  const root=new Element("DIV",[
+    new Element("H5",[{nodeType:3,nodeValue:"Level five"}]),
+    new Element("H6",[new Element("STRONG",[{nodeType:3,nodeValue:"Level six"}])])
+  ]);
+  const snapshot=capture.snapshot({requestId,submitStartedAt:Date.now(),lastCandidateNode:root});
+  assert.ok(snapshot);
+  const [five,six]=snapshot.root.children;
+  assert.equal(five.tag,"h5");
+  assert.equal(six.tag,"h6");
+  function visibleText(value){return (value.text||"")+(value.children||[]).map(visibleText).join("");}
+  assert.equal(visibleText(five),"Level five");
+  assert.equal(visibleText(six),"Level six");
+  assert.equal(six.children[0].tag,"strong");
+}

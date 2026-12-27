@@ -153,7 +153,7 @@
       sourceChipPortalObserver=null;
     }
   }
-  const HTML_TAGS = new Set(["div","p","span","strong","em","h1","h2","h3","h4","ul","ol","li","blockquote","pre","code","table","caption","thead","tbody","tr","td","th","figure","figcaption","img","hr","br","a","details","summary","input","select","option","button","label","fieldset","legend"]);
+  const HTML_TAGS = new Set(["div","p","span","strong","em","h1","h2","h3","h4","h5","h6","ul","ol","li","blockquote","pre","code","table","caption","thead","tbody","tr","td","th","figure","figcaption","img","hr","br","a","details","summary","input","select","option","button","label","fieldset","legend"]);
   const MATH_TAGS = new Set(["math","semantics","mrow","mi","mo","mn","msub","mfrac","mtext","annotation","mover","munder","munderover","msup","msubsup","msqrt","mroot","mspace","mstyle","mtable","mtr","mtd","mmultiscripts","mphantom","menclose","mpadded","merror","ms","mfenced","mprescripts","none","mstack","mlongdiv","msgroup","msrow","mscarries","mscarry","msline"]);
   const MATH_GLOBAL_ATTRS = new Set(["mathvariant","mathsize","mathcolor","mathbackground","displaystyle","scriptlevel","dir"]);
   const MATH_ATTRS_BY_TAG = {
@@ -1853,7 +1853,7 @@
   // Keep SVG drawing colors and explicit MathML attributes; project HTML
   // surfaces onto the local theme so archived and streaming replies adapt
   // immediately when the user switches themes.
-  const TEXT_FLOW_TAGS = new Set(["p","h1","h2","h3","h4","ul","ol","li","blockquote","pre"]);
+  const TEXT_FLOW_TAGS = new Set(["p","h1","h2","h3","h4","h5","h6","ul","ol","li","blockquote","pre"]);
   const FLOW_DIMENSIONS = new Set(["width","minWidth","maxWidth","height","minHeight","maxHeight","marginLeft","marginRight"]);
   const TABLE_TAGS = new Set(["table","thead","tbody","tr","th","td"]);
   const TABLE_GEOMETRY = new Set([...FLOW_DIMENSIONS,"whiteSpace","padding","marginTop","marginBottom","borderWidth","borderStyle","borderRadius","borderSpacing","borderCollapse","boxSizing","display"]);

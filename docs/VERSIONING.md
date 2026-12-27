@@ -1,5 +1,10 @@
 # chat2api 版本契约
 
+## v0.22.459
+
+- #1210：原生富内容保留 H5/H6 标题语义，先前捕获会降级 div、服务端和原生 renderer 不接受。只新增两个惰性 HTML 语义标签到现有边界的 allowlist，并加入本地文本流和字号规则；不引入新属性、执行、来源、媒体、交互、权限或终态能力。准确 .458 旧捕获/服务端/renderer 三项失败，候选全 native renderer、全本地 capture DOM harness 与实际 Python validator 通过，明确尚未在实际新版 Worker 验收。
+- Server runtime、Chrome Bridge、Worker Bundle/manifest 统一 0.22.459；Agent 0.3.20、Python package 0.7.4、认证、协议、回滚、正式门禁不变。
+
 ## v0.22.458
 
 - #1241：主线 .457 下载诊断新增后候选 CI 捕获 CLI 输出块尾部半行与诊断拼接（实际15/16）；按每个原始 fragment 先输出并保持换行边界，再写真正接受里程碑的独立诊断行，超时前半行补换行但不算进度。两项确定旧红候选绿、直接真实子进程含全部51项回归通过；原有240s idle/900s硬期限、限频、验证与回滚不变。

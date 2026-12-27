@@ -301,7 +301,7 @@ def _svg_attribute(key: str, value: object) -> bool:
     return bool(SVG_NUMBER.fullmatch(value))
 
 
-SAFE_TAGS = MATH_TAGS | SVG_TAGS | {"div", "p", "span", "strong", "em", "h1", "h2", "h3", "h4",
+SAFE_TAGS = MATH_TAGS | SVG_TAGS | {"div", "p", "span", "strong", "em", "h1", "h2", "h3", "h4", "h5", "h6",
              "ul", "ol", "li", "blockquote", "pre", "code", "table", "caption", "thead",
              "tbody", "tr", "td", "th", "figure", "figcaption", "img", "hr", "br", "a",
              "details", "summary", "input", "select", "option", "button",
