@@ -54,6 +54,16 @@ curl() {
     fi
     return "$rc"
 }
+fetch_release_manifest_api() {
+    local max="$3"
+    [[ "$1" == "$FAKE_MANIFEST" && "$2" == v0.22.422 && "$max" =~ ^[0-9]+$ ]] || return 99
+    [[ ! -s "$1" ]] || { echo "STALE_PARTIAL" >&2; return 97; }
+    printf 'API_ATTEMPT WINDOW=%s BUDGET_END=%s\n' "$max" "$((SECONDS + max))" >&2
+    local delay="$FAKE_API_ELAPSED"; (( delay <= max )) || delay="$max"
+    SECONDS=$((SECONDS + delay))
+    if [[ "$FAKE_API_RC" == 0 ]]; then printf '%s' complete-manifest > "$1"; fi
+    return "$FAKE_API_RC"
+}
 docker() { echo '{}'; }
 image_receipt_tool() { echo '{"receipt":"proof"}'; }
 python3() {
@@ -67,7 +77,7 @@ python3() {
 '''
 
 
-def execute(tmp_path, codes, elapsed, *, validator="success"):
+def execute(tmp_path, codes, elapsed, *, validator="success", api_rc=1, api_elapsed=0):
     manifest = tmp_path / "manifest"
     manifest.touch()
     source = UPDATER.read_text()
@@ -80,7 +90,7 @@ exit "$result"
 '''
     env = {**os.environ, "FAKE_CODES": " ".join(map(str, codes)),
            "FAKE_ELAPSED": " ".join(map(str, elapsed)), "FAKE_MANIFEST": str(manifest),
-           "FAKE_VALIDATOR": validator}
+           "FAKE_VALIDATOR": validator, "FAKE_API_RC": str(api_rc), "FAKE_API_ELAPSED": str(api_elapsed)}
     proc = subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True, timeout=10)
     assert not manifest.exists()
     return proc
@@ -91,6 +101,7 @@ def assert_calls(result, number):
     assert len(attempts) == number, result.stderr
     assert "STALE_PARTIAL" not in result.stderr
     assert all(int(line.split("BUDGET_END=")[1]) <= 30 for line in attempts)
+    assert all(int(line.split("BUDGET_END=")[1]) <= 28 for line in result.stderr.splitlines() if line.startswith("API_ATTEMPT"))
 
 
 def test_connection_timeout_then_success_prepares_verified_release(tmp_path):
@@ -124,10 +135,29 @@ def test_three_timeouts_fail_without_fourth_attempt(tmp_path):
     assert "VALIDATOR_CALLED" not in result.stderr
 
 
-def test_full_budget_timeout_has_no_retry(tmp_path):
-    result = execute(tmp_path, [28, 0], [29, 1])
+def test_slow_direct_response_leaves_budget_for_verified_api(tmp_path):
+    result = execute(tmp_path, [28], [29], api_rc=0, api_elapsed=3)
+    assert result.returncode == 0, result.stderr
+    assert_calls(result, 1)
+    assert result.stderr.count("API_ATTEMPT ") == 1
+    assert "CURL_ATTEMPT=1 WINDOW=10" in result.stderr
+    assert result.stderr.count("VALIDATOR_CALLED") == 1
+    assert "source=ghcr-verified" in result.stdout
+
+
+def test_shared_budget_stops_after_api_and_second_full_timeout(tmp_path):
+    result = execute(tmp_path, [28, 28, 0], [10, 29, 1], api_rc=1, api_elapsed=10)
+    assert result.returncode != 0
+    assert_calls(result, 2)
+    assert result.stderr.count("API_ATTEMPT ") == 1
+    assert "VALIDATOR_CALLED" not in result.stderr
+
+
+def test_invalid_api_evidence_never_reroutes_or_validates(tmp_path):
+    result = execute(tmp_path, [28, 0], [8, 1], api_rc=2, api_elapsed=2)
     assert result.returncode != 0
     assert_calls(result, 1)
+    assert result.stderr.count("API_ATTEMPT ") == 1
     assert "VALIDATOR_CALLED" not in result.stderr
 
 

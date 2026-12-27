@@ -430,6 +430,14 @@ image_receipt_tool() {
   fi
 }
 
+fetch_release_manifest_api() {
+  # User-independent public GitHub release asset. The helper authenticates
+  # the exact release metadata/digest, not an alternate arbitrary URL.
+  local manifest="$1" tag="$2" budget="$3"
+  timeout --kill-after=1s "${budget}s" python3 "$APP_DIR/scripts/chat2api_release_manifest_transport.py" \
+    "$tag" "$TARGET_COMMIT" "$manifest"
+}
+
 try_release_images() {
   local tag manifest verified config prepared engine_progress="0"
   [[ "$USE_BUILD_CACHE" != "false" && "${REQUEST_ACTION:-update}" == "update" ]] || return 1
@@ -444,7 +452,7 @@ try_release_images() {
   # release path altogether. All attempts share the former 30s total
   # transport budget, including retry delay. Do not retry HTTP errors or
   # invalid metadata; only curl timeout (28) is eligible.
-  local manifest_deadline=$((SECONDS + 30)) manifest_remaining manifest_attempt=1 manifest_rc
+  local manifest_deadline=$((SECONDS + 30)) manifest_remaining manifest_window manifest_attempt=1 manifest_rc api_rc
   while true; do
     # SECONDS has integer resolution; reserve one second so its rounding
     # cannot extend the original transport budget.
@@ -453,11 +461,34 @@ try_release_images() {
       rm -f "$manifest"
       return 1
     fi
-    if curl -fsSL --connect-timeout 8 --max-time "$manifest_remaining" \
+    manifest_window="$manifest_remaining"
+    # Leave time for the validated public-API path even when the first
+    # connection succeeds but the response body/redirect stalls.
+    if (( manifest_attempt == 1 && manifest_window > 10 )); then manifest_window=10; fi
+    if curl -fsSL --connect-timeout 8 --max-time "$manifest_window" \
         "https://github.com/b8vipvip/chat2api/releases/download/$tag/images.json" -o "$manifest"; then
       break
     else
       manifest_rc=$?
+    fi
+    if (( manifest_rc == 28 && manifest_attempt == 1 )); then
+      # Reserve two seconds for SECONDS rounding and timeout kill-after.
+      manifest_remaining=$((manifest_deadline - SECONDS - 2))
+      (( manifest_remaining <= 10 )) || manifest_remaining=10
+      if (( manifest_remaining > 2 )); then
+        : > "$manifest" || { rm -f "$manifest"; return 1; }
+        log "release image manifest direct transport timed out; trying validated public API asset within original 30s budget"
+        if fetch_release_manifest_api "$manifest" "$tag" "$manifest_remaining"; then
+          break
+        else
+          api_rc=$?
+          if (( api_rc == 2 )); then
+            log "release image manifest API evidence invalid; refusing immutable release path"
+            rm -f "$manifest"
+            return 1
+          fi
+        fi
+      fi
     fi
     if (( manifest_rc != 28 || manifest_attempt >= 3 || manifest_deadline - SECONDS <= 2 )); then
       rm -f "$manifest"
