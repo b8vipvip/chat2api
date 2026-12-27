@@ -120,6 +120,7 @@
   };
 
   let active = false;
+  let overviewEpoch = 0;
   let polling = false;
   let lastState = "idle";
   let canPin = false;
@@ -367,10 +368,13 @@
 
   async function loadOverview(refresh = false) {
     if (!active) return;
+    const epoch = ++overviewEpoch;
     try {
       const data = await callApi(`/api/admin/server-update${refresh ? "?refresh=1" : ""}`);
+      if (!active || epoch !== overviewEpoch) return;
       renderOverview(data);
     } catch (error) {
+      if (!active || epoch !== overviewEpoch) return;
       setText("updHeadline", "版本信息加载失败");
       setText("updSummary", String(error?.message || error));
     }
@@ -439,6 +443,7 @@
     const wrapped = async function(viewName) {
       const result = await baseShow(viewName);
       active = viewName === "updates";
+      if (!active) overviewEpoch++;
       if (active) {
         await loadOverview(false);
         pollStatus();
