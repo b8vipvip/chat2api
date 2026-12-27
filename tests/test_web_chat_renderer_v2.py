@@ -473,6 +473,25 @@ for (const part of [
   assert(!h.textContent.includes("引用链接（未验证）"));
 }
 
+
+const partialRefs = [
+  {id:"one",url:"https://example.org/one",title:"One"},
+  {id:"two",url:"https://example.org/two",title:"Two"},
+];
+for (const [ids, expected, unavailable] of [
+  [["one","missing","two"],["[1]","[2]"],"[部分引用来源不可用]"],
+  [["one","invalid id"],["[1]"],"[部分引用来源不可用]"],
+  [["one","one","two"],["[1]","[2]"],""],
+  [["one","two"],["[1]","[2]"],""],
+  [["missing"],[],"[引用来源不可用]"],
+]) {
+  const h = new Element("root");
+  renderer.renderMarkdown(h,citeOpen+ids.join(citeSep)+citeClose,partialRefs);
+  assert.deepEqual(all(h).filter(x=>x.className==="inline-citation").map(x=>x.textContent),expected);
+  const notices = all(h).filter(x=>x.className==="citation-unresolved");
+  assert.deepEqual(notices.map(x=>x.textContent),unavailable?[unavailable]:[]);
+}
+
 const invalidTable = new Element("root");
 renderer.renderMarkdown(invalidTable, "Title | Label\n--- | words\n1 | 2");
 assert(!invalidTable.children.some(child => child.tag === "table"));
