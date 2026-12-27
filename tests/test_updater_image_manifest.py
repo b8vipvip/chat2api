@@ -452,3 +452,73 @@ def test_renderer_identity_failure_after_pull_never_touches_api():
     assert calls == [["docker", "image", "inspect", renderer],
                      ["docker", "pull", "--platform", "linux/amd64", renderer],
                      ["docker", "image", "inspect", renderer]]
+
+def test_pull_milestone_diagnostics_explain_idle_renewal(capfd):
+    from chat2api_image_manifest import pull_with_progress
+    command = [sys.executable, "-u", "-c", """
+for status in ('123456abcdef: Download complete', '123456abcdef: Download complete',
+               '123456abcdef: Pull complete', '123456abcdef: Download complete',
+               '123456abcdea: Waiting'):
+    print(status)
+"""]
+    pull_with_progress(command, idle_timeout=0.5, max_timeout=2.5)
+    lines = [line for line in capfd.readouterr().err.splitlines()
+             if line.startswith("Docker pull accepted progress:")]
+    assert len(lines) == 2
+    assert "path=cli event=1 milestone=123456abcdef:Download complete" in lines[0]
+    assert "path=cli event=2 milestone=123456abcdef:Pull complete" in lines[1]
+    assert all("elapsed=" in line and "idle_budget=0.5s" in line and
+               "hard_remaining=" in line for line in lines)
+
+
+def test_pull_idle_deadline_diagnostic_counts_only_accepted_progress(capfd):
+    import subprocess
+    from chat2api_image_manifest import pull_with_progress
+    command = [sys.executable, "-u", "-c", """
+import time
+print('123456abcdef: Pull complete')
+for _ in range(100):
+    print('123456abcdef: Pull complete')
+    time.sleep(0.02)
+"""]
+    with pytest.raises(subprocess.TimeoutExpired) as exc:
+        pull_with_progress(command, idle_timeout=0.3, max_timeout=2.5)
+    assert exc.value.timeout == 0.3
+    log = capfd.readouterr().err
+    assert log.count("Docker pull accepted progress:") == 1
+    assert "idle deadline" in log and "accepted_progress_events=1" in log
+    assert "last_progress_elapsed=" in log
+
+
+def test_pull_progress_diagnostics_are_bounded(capfd):
+    from chat2api_image_manifest import pull_with_progress
+    command = [sys.executable, "-u", "-c", """
+for layer in range(40):
+    print(f'{layer:012x}: Download complete')
+"""]
+    pull_with_progress(command, idle_timeout=1, max_timeout=3)
+    lines = [line for line in capfd.readouterr().err.splitlines()
+             if line.startswith("Docker pull accepted progress:")]
+    assert len(lines) == 16
+    assert "event=16" in lines[-1]
+
+
+def test_engine_progress_diagnostics_are_throttled(capfd):
+    from chat2api_image_manifest import pull_with_progress
+    digest = "sha256:" + "a" * 64
+    command = [sys.executable, "-u", "-c", """
+import json, sys
+layer = '123456abcdef'
+print(json.dumps({'id':layer,'status':'Pulling fs layer'}))
+for current in range(1,21):
+    print(json.dumps({'id':layer,'status':'Downloading',
+                      'progressDetail':{'current':current,'total':20}}))
+print(json.dumps({'id':layer,'status':'Download complete'}))
+print(json.dumps({'status':'Digest: '+sys.argv[1]}))
+""", digest]
+    pull_with_progress(command, idle_timeout=1, max_timeout=3, engine_digest=digest)
+    lines = [line for line in capfd.readouterr().err.splitlines()
+             if line.startswith("Docker pull accepted progress:")]
+    assert len(lines) == 1
+    assert "path=engine event=1" in lines[0]
+    assert "idle_budget=1.0s" in lines[0] and "hard_remaining=" in lines[0]
