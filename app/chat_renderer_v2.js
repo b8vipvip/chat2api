@@ -828,6 +828,23 @@
     }
   }
 
+  function atxHeading(line) {
+    const match = String(line).match(/^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/);
+    if (!match) return null;
+    const raw = match[2] || "";
+    const value = /^#+[ \t]*$/.test(raw) ? "" : raw.replace(/[ \t]+#+[ \t]*$/, "").trim();
+    return {level:match[1].length, value};
+  }
+
+  function setextLevel(line) {
+    const match = String(line).match(/^ {0,3}(=+|-+)[ \t]*$/);
+    return match ? (match[1][0] === "=" ? 1 : 2) : 0;
+  }
+
+  function thematicBreak(line) {
+    return /^\s*(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line);
+  }
+
   function renderMarkdownLines(host, lines, references, truncated, lastLineComplete, quoteDepth) {
     let i = 0;
     while (i < lines.length) {
@@ -868,15 +885,15 @@
         renderMath(host, math.join("\n"), true);
         continue;
       }
-      const heading = line.match(/^(#{1,6})\s+(.+)$/);
+      const heading = atxHeading(line);
       if (heading) {
-        const h = node("h" + heading[1].length);
-        inline(h, heading[2], references);
+        const h = node("h" + heading.level);
+        inline(h, heading.value, references);
         host.appendChild(h);
         i++;
         continue;
       }
-      if (/^\s*([-*_])\1\1+\s*$/.test(line)) {
+      if (thematicBreak(line) && (i < lines.length - 1 || lastLineComplete)) {
         host.appendChild(node("hr"));
         i++;
         continue;
@@ -907,7 +924,7 @@
         table.appendChild(thead);
         const tbody = node("tbody");
         while (i < lines.length && lines[i].trim() && lines[i].includes("|") &&
-            !/^#{1,6}\s+/.test(lines[i]) &&
+            !atxHeading(lines[i]) &&
             !/^>\s?/.test(lines[i]) &&
             !listMarker(lines[i]) && !codeFence(lines[i]) &&
             !/^\$\$[\s\S]+\$\$/.test(lines[i].trim()) &&
@@ -927,19 +944,28 @@
         continue;
       }
       const body = [];
+      let underline = 0;
       while (i < lines.length && lines[i].trim()) {
+        if (body.length && (i < lines.length - 1 || lastLineComplete) && setextLevel(lines[i])) {
+          underline = setextLevel(lines[i++]);
+          break;
+        }
         if (body.length && (codeFence(lines[i]) ||
             lines[i].trim() === "$$" || lines[i].trim() === "\\[" ||
             /^\$\$[\s\S]+\$\$$/.test(lines[i].trim()) ||
             /^\\\[[\s\S]+\\\]$/.test(lines[i].trim()) ||
-            /^#{1,6}\s+/.test(lines[i]) ||
+            atxHeading(lines[i]) ||
             (quoteDepth < 8 && /^>\s?/.test(lines[i])) || /^\s*(?:[-*+] |\d+\. )/.test(lines[i]) ||
             (lines[i].includes("|") && i + 1 < lines.length &&
              /^\s*\|?\s*:?-{3,}/.test(lines[i + 1])) ||
-            /^\s*([-*_])\1\1+\s*$/.test(lines[i]))) break;
+            (thematicBreak(lines[i]) && (i < lines.length - 1 || lastLineComplete)))) break;
         body.push(lines[i++]);
       }
-      if (body.length) paragraph(host, body, references);
+      if (body.length && underline) {
+        const h = node("h" + underline);
+        inline(h, body.map(value => value.trim()).join(" "), references);
+        host.appendChild(h);
+      } else if (body.length) paragraph(host, body, references);
       else i++;
     }
   }

@@ -932,3 +932,74 @@ if(which==="all"||which==="long"){
 """
     result = subprocess.run(["node", "-e", harness, str(RENDERER)], capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is needed for the renderer DOM harness")
+def test_markdown_headings_and_thematic_breaks_preserve_block_boundaries():
+    harness = r"""
+
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+const src = fs.readFileSync(process.argv[1], "utf8");
+class Element {
+  constructor(tag, value="") {
+    this.tag = tag;
+    this._value = String(value);
+    this.children = [];
+    this.style = {};
+  }
+  set textContent(value) { this._value = String(value); this.children = []; }
+  get textContent() { return this._value + this.children.map(x => x.textContent).join(""); }
+  appendChild(child) { this.children.push(child); return child; }
+  append(...children) { children.forEach(x => this.appendChild(x)); }
+  setAttribute(name, value) { this[name] = String(value); }
+  addEventListener(name, handler) { (this.handlers ||= {})[name] = handler; }
+}
+const document = {
+  baseURI: "https://chat.example/",
+  createElement: tag => new Element(tag),
+  createTextNode: text => new Element("#text", text)
+};
+const katexCalls = [];
+const window = {katex: {render(tex, target, options) {
+  katexCalls.push({tex, options});
+  target.appendChild(new Element("span", "rendered:" + tex));
+}}};
+const copiedTexts = [];
+const navigator = {clipboard: {writeText: async value => {copiedTexts.push(value);}}};
+vm.runInNewContext(src, {window, document, navigator, URL});
+const renderer = window.Chat2APISafeRenderer;
+assert(renderer);
+
+const all=n=>[n,...n.children.flatMap(all)],which=process.argv[2]||"all",tick=String.fromCharCode(96).repeat(3);
+function run(value){const h=new Element("root");renderer.renderMarkdown(h,value);return h;}
+if(which==="all"||which==="setext"){
+ const h=run("Title\n=====\n\nSecond line\n-----\n\nTwo\nlines\n===\n\nnormal");
+ assert.deepEqual(h.children.map(n=>[n.tag,n.textContent]),[["h1","Title"],["h2","Second line"],["h1","Two lines"],["p","normal"]]);
+}
+if(which==="all"||which==="atx"){
+ const h=run("  ## Title ##\n### Keep # inside ###\n# ###\n\n#nospace");
+ assert.deepEqual(h.children.map(n=>[n.tag,n.textContent]),[["h2","Title"],["h3","Keep # inside"],["h1",""],["p","#nospace"]]);
+}
+if(which==="all"||which==="rules"){
+ const h=run("before\n\n* * *\n\n- - -\n\n_ _ _\n\nafter");
+ assert.deepEqual(h.children.map(n=>n.tag),["p","hr","hr","hr","p"]);
+ const list=run("- list item\n\n---");assert.deepEqual(list.children.map(n=>n.tag),["ul","hr"]);
+}
+if(which==="all"||which==="literal"){
+ const h=run(tick+"text\nTitle\n===\n* * *\n"+tick+"\n\n| A | B |\n| --- | --- |\n| 1 | 2 |");
+ assert.equal(h.children[0].children[1].textContent,"Title\n===\n* * *");
+ assert.equal(h.children[1].tag,"table");
+ const q=run("> Quoted\n> ---");assert.equal(q.children[0].children[0].tag,"h2");
+}
+if(which==="all"||which==="cut"){
+ const head="x".repeat(120000-4)+"\n---";
+ const h=run(head+"more");
+ assert(!all(h).some(x=>x.tag==="h2"||x.tag==="hr"));
+ assert(all(h).some(x=>x.className==="render-truncated"));
+}
+
+"""
+    result = subprocess.run(["node", "-e", harness, str(RENDERER)], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
