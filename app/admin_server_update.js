@@ -41,6 +41,10 @@
           <span><b>使用 Docker 构建缓存（推荐）</b> <span class="muted">复用现有 BuildKit/镜像层和 pip 缓存，通常可显著缩短更新；取消勾选才会执行 --no-cache 全量重建。</span></span>
         </label>
       </div>
+      <label style="display:flex;align-items:center;gap:9px;cursor:pointer;margin-top:12px">
+        <input id="updUseEngineProgress" type="checkbox">
+        <span><b>本次启用 Engine 字节级下载进度</b> <span class="muted">适用于默认本地 Docker Socket 的正式 GHCR 镜像；保持原超时、校验、本地构建回退。未勾选则使用默认路径。</span></span>
+      </label>
       <div id="updRemoteMessage" class="codebox" style="margin-top:12px;display:none"></div>
     </div>
 
@@ -71,6 +75,11 @@
         <div class="card"><div class="muted">失败检查</div><div id="updFailedCheck" style="overflow-wrap:anywhere">-</div></div>
         <div class="card" style="grid-column:span 2"><div class="muted">失败原因</div><div id="updErrorDetail" style="overflow-wrap:anywhere;white-space:pre-wrap">无</div></div>
         <div class="card"><div class="muted">回滚结果</div><div id="updRollbackResult">无需回滚</div></div>
+      </div>
+      <div class="grid" style="grid-template-columns:repeat(3,minmax(150px,1fr));margin-top:10px">
+        <div class="card"><div class="muted">本次请求镜像拉取方式</div><div id="updRequestedPullMode">未记录</div></div>
+        <div class="card"><div class="muted">已准备镜像来源</div><div id="updPreparedImageSource">未记录</div></div>
+        <div class="card"><div class="muted">实际部署镜像来源</div><div id="updDeployedImageSource">未记录</div></div>
       </div>
       <h4>最近执行日志</h4>
       <pre id="updLogs" style="max-height:380px;overflow:auto;white-space:pre-wrap;word-break:break-word;background:#07101e;border:1px solid var(--line);border-radius:10px;padding:12px;font-size:12px;line-height:1.5">暂无日志</pre>
@@ -153,6 +162,10 @@
     const running = state === "queued" || state === "running";
     updateRunning = running;
     const operation = String(data.operation || "update");
+    const imageSources = {"ghcr-verified":"正式 GHCR 不可变镜像（已校验）", "local-build-cache":"本地构建（使用缓存）", "local-build-no-cache":"本地无缓存构建"};
+    setText("updRequestedPullMode", !data.request_id || operation !== "update" ? "未记录/不适用" : data.use_engine_progress === true ? "Engine 字节进度（请求）" : data.use_engine_progress === false ? "默认更新路径（请求）" : "未记录");
+    setText("updPreparedImageSource", Object.hasOwn(imageSources,data.prepared_image_source) ? imageSources[data.prepared_image_source] : "未记录");
+    setText("updDeployedImageSource", Object.hasOwn(imageSources,data.deployed_image_source) ? imageSources[data.deployed_image_source] : "未记录");
     const hasTask = state !== "idle" || data.request_id || (data.logs || []).length;
     $("updProgressPanel").style.display = hasTask ? "" : "none";
     setText("updStatusPill", state);
@@ -190,6 +203,7 @@
     $("updPin").disabled = running || !canPin;
     $("updPin").textContent = running && operation === "pin" ? "定版中…" : "定版";
     $("updUseBuildCache").disabled = running;
+    $("updUseEngineProgress").disabled = running || !data.updater_installed || !$("updUseBuildCache").checked;
     document.querySelectorAll("[data-pin-restore]").forEach(node => { node.disabled = running || node.dataset.available !== "1"; });
     document.querySelectorAll("[data-pin-remove]").forEach(node => {
       node.disabled = running || node.dataset.pending === "1";
@@ -425,8 +439,14 @@
   };
   $("updStart").onclick = async () => {
     const useBuildCache = Boolean($("updUseBuildCache")?.checked);
+    const useEngineProgress = useBuildCache && Boolean($("updUseEngineProgress")?.checked);
     try {
-      await callApi("/api/admin/server-update/start", {method: "POST", body: {confirm: true, use_build_cache: useBuildCache}});
+      await callApi("/api/admin/server-update/start", {method: "POST", body: {
+        confirm: true, use_build_cache: useBuildCache, use_engine_progress: useEngineProgress,
+      }});
+      // Opt-in applies to this request only. The task receipt reports the
+      // actual requested path and the verified prepared/deployed sources.
+      $("updUseEngineProgress").checked = false;
       active = true;
       await loadOverview(false);
       pollStatus();

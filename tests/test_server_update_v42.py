@@ -150,7 +150,13 @@ def test_update_console_and_host_scripts_use_narrow_systemd_boundary():
     ):
         assert token in ui
     assert "confirm(" not in ui
-    assert 'body: {confirm: true, use_build_cache: useBuildCache}' in ui
+    # Only the existing fixed, Boolean, per-request Engine option is added.
+    assert 'const useEngineProgress = useBuildCache && Boolean($("updUseEngineProgress")?.checked);' in ui
+    assert (
+        'callApi("/api/admin/server-update/start", {method: "POST", body: {'
+        ' confirm: true, use_build_cache: useBuildCache, use_engine_progress: useEngineProgress, }});'
+        in " ".join(ui.split())
+    )
     assert "server-pinned-releases" in patch
     assert 'GITHUB_REPOSITORY = "b8vipvip/chat2api"' in patch
     assert "GITHUB_SMART_REFS" in patch

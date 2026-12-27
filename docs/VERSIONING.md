@@ -1,5 +1,10 @@
 # chat2api 版本契约
 
+## v0.22.460
+
+- #1241：真实 .458 单次 Engine 字节进度路径首次实现 GHCR 双正式不可变镜像实机直拉及部署；管理员网页原只传 use_build_cache，新增可选本次 Engine 字节进度复选（默认不选、成功提交后复位、无缓存/运行中/未安装时禁用）及分别展示请求方式、已准备与已实际部署镜像来源。沿用固定已支持后端接口及原有校验、权限、回退、超时/回滚，不改全局默认；仅由真实状态字段展示 ghcr-verified，不因勾选或准备就声称部署。准确旧版3组 Node失败、候选及原有状态/竞态回归通过。
+- Server runtime、Chrome Bridge、Worker Bundle/manifest 统一 0.22.460；Agent 0.3.20、Python package 0.7.4、认证、协议、回滚、正式门禁不变。
+
 ## v0.22.459
 
 - #1210：原生富内容保留 H5/H6 标题语义，先前捕获会降级 div、服务端和原生 renderer 不接受。只新增两个惰性 HTML 语义标签到现有边界的 allowlist，并加入本地文本流和字号规则；不引入新属性、执行、来源、媒体、交互、权限或终态能力。准确 .458 旧捕获/服务端/renderer 三项失败，候选全 native renderer、全本地 capture DOM harness 与实际 Python validator 通过，明确尚未在实际新版 Worker 验收。

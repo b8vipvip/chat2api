@@ -199,3 +199,56 @@ const which=process.argv[2]||"all";
         ["node", "-e", harness, str(UI)], capture_output=True, text=True, timeout=15,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js needed for admin UI harness")
+def test_update_ui_exposes_per_request_engine_choice_and_actual_image_sources():
+    harness = r"""
+const fs=require("fs"),vm=require("vm"),assert=require("assert");
+const src=fs.readFileSync(process.argv[1],"utf8");
+const which=process.argv[2]||"all";
+const nodes=new Map();
+const $=id=>{if(!nodes.has(id))nodes.set(id,{style:{},textContent:"",dataset:{},checked:false,disabled:false});return nodes.get(id)};
+const requests=[];
+const ctx=vm.createContext({
+ $,setText:(id,value)=>{$(id).textContent=value;},stageText:{},canPin:true,updateRunning:false,lastState:"idle",
+ document:{querySelectorAll:()=>[]},renderPins:()=>{},
+ callApi:async (path,opt)=>{requests.push({path,body:JSON.parse(JSON.stringify(opt.body))});return {status:"queued"}},
+ active:false,loadOverview:async()=>{},pollStatus:()=>{},alert:m=>{throw Error(m)},
+});
+let start=src.indexOf("  function renderStatus(data)"),end=src.indexOf("  function formatBytes(value)",start);
+assert(start>=0&&end>start);vm.runInContext(src.slice(start,end),ctx);
+if(which==="all"||which==="status"){
+ $("updUseBuildCache").checked=true;
+ ctx.renderStatus({status:"succeeded",request_id:"fixture",operation:"update",updater_installed:true,
+  use_engine_progress:true,prepared_image_source:"ghcr-verified",deployed_image_source:"ghcr-verified"});
+ assert($("updRequestedPullMode").textContent.includes("Engine"));
+ assert($("updPreparedImageSource").textContent.includes("GHCR"));assert($("updDeployedImageSource").textContent.includes("GHCR"));
+ assert.equal($("updUseEngineProgress").disabled,false);
+ ctx.renderStatus({status:"running",request_id:"fixture",operation:"update",updater_installed:true,
+  use_engine_progress:true,prepared_image_source:"local-build-cache",deployed_image_source:""});
+ assert($("updPreparedImageSource").textContent.includes("本地构建"));
+ assert.equal($("updDeployedImageSource").textContent,"未记录");assert.equal($("updUseEngineProgress").disabled,true);
+ ctx.renderStatus({status:"succeeded",operation:"pin",request_id:"fixture",updater_installed:true,prepared_image_source:"__proto__"});
+ assert($("updRequestedPullMode").textContent.includes("不适用"));assert.equal($("updPreparedImageSource").textContent,"未记录");
+}
+if(which==="all"||which==="request"){
+ start=src.indexOf('  $("updStart").onclick = async () => {');end=src.indexOf('  button.addEventListener("click"',start);
+ assert(start>=0&&end>start);vm.runInContext(src.slice(start,end),ctx);
+ (async()=>{
+  $("updUseBuildCache").checked=true;$("updUseEngineProgress").checked=true;
+  await $("updStart").onclick();assert.deepEqual(requests[0],{path:"/api/admin/server-update/start",body:{confirm:true,use_build_cache:true,use_engine_progress:true}});
+  assert.equal($("updUseEngineProgress").checked,false);
+  await $("updStart").onclick();assert.equal(requests[1].body.use_engine_progress,false);
+  $("updUseEngineProgress").checked=true;$("updUseBuildCache").checked=false;
+  await $("updStart").onclick();assert.equal(requests[2].body.use_engine_progress,false);
+ })().catch(e=>{console.error(e);process.exitCode=1});
+}
+if(which==="all"||which==="markup"){
+ assert.match(src,/<input id="updUseEngineProgress" type="checkbox">/);
+ assert.match(src,/实际部署镜像来源/);assert.match(src,/本次请求镜像拉取方式/);
+}
+
+"""
+    result = subprocess.run(["node", "-e", harness, str(UI)], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
