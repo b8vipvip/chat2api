@@ -59,3 +59,12 @@ Redact API Key material, cookies, authorization headers, email addresses, and co
 Automated CI covers the two-server restart/outbox replay path with a real WebSocket test client and a separate extension outbox/service-worker-context harness. It does not possess the user's live ChatGPT login or physical Chrome Worker session. The real-browser test above remains an external acceptance gate.
 
 The automated two-server restart test now verifies full restoration for a replayed `chat.completed` when the original request is inside the recovery grace window and its admission/accounting evidence is intact. It covers idempotent image and generated-file archival, API-key usage settlement, wallet reconciliation, completed telemetry, and the durable SSE delivery terminal before a positive ACK. Retryable archival/accounting failures remain NACKed for another Worker outbox replay; expired or incomplete evidence remains stalled/provisional and is never represented as a completed answer.
+
+## D. Nested-list structured-abort recovery
+
+1. Send a list-only answer containing an ordered parent, nested unordered children, nested ordered children and a second parent.
+2. Confirm the native DOM may wrap list items in visible `div/p` containers while preserving the actual `ol/ul/li` hierarchy.
+3. Exercise the upstream terminal-marker/reader-abort path. The same request may complete only when the native assistant identity and reply scope are bound and the bounded DOM serialization matches both observed and terminal SSE text.
+4. Verify Web Chat retains nested list hierarchy, item order and ordered numbering after completion and browser reload; verify no duplicate user message, assistant turn or terminal archive record.
+5. Negative cases must remain uncompleted: flattened/mismatched nesting, reordered or altered item text, hidden nodes, links, orphan `li`, unsupported wrappers and ambiguous list ownership.
+6. Confirm the runtime version contract advertises `native_structured_list_abort_recovery_v1` and the Worker bundle/manifest all report `0.22.470`.

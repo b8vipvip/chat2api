@@ -251,6 +251,8 @@ jobs:
         run: node --test tests/verified_transport_terminal_v199.mjs
       - name: TX03 aborted SSE rich DOM recovery regression
         run: node --test tests/aborted_rich_dom_recovery_v200.mjs
+      - name: Native compact structured abort and nested-list recovery v291
+        run: node tests/native_compact_structured_abort_v291.mjs
       - name: ABCD multi-block response boundary and integrity VM regression
         run: node --test tests/abcd_response_boundary_v201.mjs
       - name: Long ABCD headings/math and structural overflow regression

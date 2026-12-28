@@ -44,3 +44,10 @@ The staging run must confirm:
 ## Automated coverage
 
 The repository includes focused tests for event-journal ordering and terminal absorption, owner-scoped replay, two-server Worker outbox replay, cancellation/admission races, generated-media archive recovery, and browser reconnect state. These tests establish application-level behavior; they do not prove the user's live Worker login or staging deployment behavior.
+
+
+## 14. Nested-list structured-abort recovery (2026-12-28)
+
+A terminal SSE marker alone is not a completion proof. When the native stream reader ends with `AbortError`, a structured answer may be promoted only if the request still has a bound native assistant identity and reply scope, the list DOM is visible and structurally bounded, and the ordered/unordered list serialization matches both the observed and terminal text from the same SSE response. Nested depth, marker kind/numbering, item order and item text are compared.
+
+The accepted DOM shape is limited to visible `UL/OL/LI` with bounded `DIV/P/SPAN` wrappers. Hidden nodes, links, orphan list items, unsupported inline semantics, mismatched source text or ambiguous nesting remain provisional/fail-closed. Existing clean-EOF, native ACK, final-capture and durable broker-terminal ownership checks are not relaxed.
