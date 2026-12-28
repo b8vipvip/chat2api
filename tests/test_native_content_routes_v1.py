@@ -626,7 +626,6 @@ def test_interrupted_preview_route_is_owner_scoped_media_free_and_nonfinal(tmp_p
 
     app = create_app(Settings(
         CHAT2API_API_KEY="test-key",
-        CHAT2API_PAIRING_CODE="test-pair",
         CHAT2API_DATA_DIR=tmp_path,
     ))
     with TestClient(app) as client:
