@@ -68,5 +68,5 @@ def test_extension_websocket_reconnect_resumes_pending_authorization_without_adm
     source = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(encoding="utf-8")
     assert 'authorization_recovery_started = False' in source
     assert 'message_type in {"extension.hello", "extension.status"} and not authorization_recovery_started' in source
-    assert "await prepare_authorization(client_id)" in source
+    assert "await prepare_authorization(probe_worker_id(client_id))" in source
     assert "Failed to resume pending Worker authorization on reconnect" in source

@@ -5077,7 +5077,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         prepare_authorization = getattr(authorization, "prepare", None)
                         if callable(prepare_authorization):
                             try:
-                                await prepare_authorization(client_id)
+                                await prepare_authorization(probe_worker_id(client_id))
                                 authorization_recovery_started = True
                             except Exception:
                                 logger.exception("Failed to resume pending Worker authorization on reconnect: %s", client_id)
