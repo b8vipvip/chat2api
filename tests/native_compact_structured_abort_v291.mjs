@@ -180,7 +180,14 @@ function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=fal
     transientText:()=>false,internalToolPayload:()=>false,
     turnFollows:(a,b)=>flatten().indexOf(a)<flatten().indexOf(b),
     responseFinishActions:()=>[...(tableOnly?[]:modern?modern.buttons:[innerCopy,innerOther]),...(outside||early?[outerCopy]:[])],
-    shortRolelessSourceOverlap:(a,b)=>a.includes(b),
+    shortRolelessSourceOverlap:(a,b)=>{
+      if(!rolelessIdentity)return a.includes(b);
+      const clean=value=>String(value||"")
+        .replace(/^\s*\d+[.)]\s+/gm,"")
+        .replace(/^\s*[-*+]\s+/gm,"")
+        .replace(/\s+/g," ").trim();
+      return clean(a).includes(clean(b)) || clean(b).includes(clean(a));
+    },
   };
   vm.runInNewContext(identitySource,ctx);
   vm.runInNewContext(boundary+gateSource+"\nthis.verify=verifiedNativeIdentityAbortedShortCandidate;"+
