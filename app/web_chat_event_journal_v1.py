@@ -121,6 +121,7 @@ class WebChatEventJournal:
                     owner_key_id TEXT NOT NULL,
                     last_sequence INTEGER NOT NULL DEFAULT 0,
                     worker_text TEXT NOT NULL DEFAULT '',
+                    native_partial_text TEXT NOT NULL DEFAULT '',
                     delivered_text TEXT NOT NULL DEFAULT '',
                     worker_text_truncated INTEGER NOT NULL DEFAULT 0,
                     delivered_text_truncated INTEGER NOT NULL DEFAULT 0,
@@ -174,6 +175,10 @@ class WebChatEventJournal:
             if "references_json" not in state_columns:
                 connection.execute(
                     "ALTER TABLE web_chat_event_state ADD COLUMN references_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            if "native_partial_text" not in state_columns:
+                connection.execute(
+                    "ALTER TABLE web_chat_event_state ADD COLUMN native_partial_text TEXT NOT NULL DEFAULT ''"
                 )
             connection.execute(
                 """
@@ -530,6 +535,7 @@ class WebChatEventJournal:
                 )
                 last_sequence = 0
                 worker_text = ""
+                native_partial_text = ""
                 delivered_text = ""
                 worker_truncated = False
                 delivered_truncated = False
@@ -539,6 +545,7 @@ class WebChatEventJournal:
             else:
                 last_sequence = int(state["last_sequence"])
                 worker_text = str(state["worker_text"] or "")
+                native_partial_text = str(state["native_partial_text"] or "")
                 delivered_text = str(state["delivered_text"] or "")
                 worker_truncated = bool(state["worker_text_truncated"])
                 delivered_truncated = bool(state["delivered_text_truncated"])
@@ -555,17 +562,20 @@ class WebChatEventJournal:
                 stored_payload = dict(payload)
                 if event_type == "worker.terminal" and "native_partial_text" in stored_payload:
                     native_partial = stored_payload["native_partial_text"]
-                    if (not terminal_status and not worker_truncated
-                            and native_partial.startswith(worker_text)
-                            and native_partial.startswith(delivered_text)):
-                        stored_payload["native_checkpoint_status"] = "compatible-prefix"
+                    # Authenticated native DOM text is a separate representation
+                    # from Markdown Worker deltas (a DOM heading omits '#').
+                    # Keep it independently; never splice it into either stream.
+                    if (not terminal_status and isinstance(native_partial, str) and native_partial
+                            and (not native_partial_text or native_partial.startswith(native_partial_text)
+                                 or native_partial_text.startswith(native_partial))):
+                        if len(native_partial) > len(native_partial_text):
+                            native_partial_text = native_partial
+                        stored_payload["native_checkpoint_status"] = "retained-independent"
                         stored_payload["native_partial_text_unverified"] = True
                     else:
-                        # Do not retain incompatible native text, overwrite a
-                        # distinct durable prefix, or amend an existing terminal.
                         stored_payload.pop("native_partial_text", None)
                         stored_payload["native_checkpoint_status"] = (
-                            "terminal-already-recorded" if terminal_status else "conflicting-prefix"
+                            "terminal-already-recorded" if terminal_status else "conflicting-native-prefix"
                         )
                         logger.info("Mode 1 native provisional checkpoint rejected request_id=%s reason=%s",
                                     request_id, stored_payload["native_checkpoint_status"])
@@ -620,10 +630,6 @@ class WebChatEventJournal:
                         # regress or splice unrelated provisional text.
                         pass
                 elif event_type == "worker.terminal":
-                    if stored_payload.get("native_checkpoint_status") == "compatible-prefix":
-                        # This is the existing owner-scoped unverified lane,
-                        # not delivered_text or a successful terminal.
-                        worker_text = stored_payload["native_partial_text"]
                     if payload.get("status") == "completed" and payload.get("kind") == "chat":
                         terminal_text = _text(payload.get("text"), 50_000)
                         if terminal_text:
@@ -660,14 +666,14 @@ class WebChatEventJournal:
             connection.execute(
                 """
                 UPDATE web_chat_event_state
-                SET last_sequence = ?, worker_text = ?, delivered_text = ?,
-                    worker_text_truncated = ?, delivered_text_truncated = ?,
+                SET last_sequence = ?, worker_text = ?, native_partial_text = ?, delivered_text = ?,
+                    worker_text_truncated = ?, delivered_text_truncated = ?
                     terminal_status = ?, terminal_message = ?, references_json = ?,
                     updated_at = ?
                 WHERE request_id = ? AND owner_key_id = ?
                 """,
                 (
-                    last_sequence, worker_text, delivered_text,
+                    last_sequence, worker_text, native_partial_text, delivered_text,
                     int(worker_truncated), int(delivered_truncated),
                     terminal_status, terminal_message,
                     json.dumps(references, ensure_ascii=False, separators=(",", ":")),
@@ -750,7 +756,7 @@ class WebChatEventJournal:
         with closing(self._connect()) as connection:
             row = connection.execute(
                 """
-                SELECT last_sequence, worker_text, delivered_text,
+                SELECT last_sequence, worker_text, native_partial_text, delivered_text,
                        worker_text_truncated, delivered_text_truncated,
                        terminal_status, terminal_message, references_json, updated_at
                 FROM web_chat_event_state
@@ -770,13 +776,14 @@ class WebChatEventJournal:
         if row is None:
             return {
                 "last_event_id": 0, "worker_partial_text": "",
-                "delivered_text": "", "terminal_status": "",
+                "native_partial_text": "", "delivered_text": "", "terminal_status": "",
                 "terminal_message": "", "worker_text_truncated": False,
                 "delivered_text_truncated": False, "references": references,
             }
         return {
             "last_event_id": int(row["last_sequence"]),
             "worker_partial_text": str(row["worker_text"] or ""),
+            "native_partial_text": str(row["native_partial_text"] or ""),
             "delivered_text": str(row["delivered_text"] or ""),
             "terminal_status": str(row["terminal_status"] or ""),
             "terminal_message": str(row["terminal_message"] or ""),
