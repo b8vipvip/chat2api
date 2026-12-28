@@ -527,6 +527,9 @@ def test_roleless_current_ui_structured_abort_uses_turn_boundary_and_same_stream
     assert "structured-coverage-math-unsafe" in request
     assert "math-inline:" in request and "math-block:" in request
     assert "math:true" in regression
+    assert "const compactPlain=" in request
+    assert "structured-coverage-plain-text" in request
+    assert "plainOnly:true" in regression
     assert "rolelessIdentity:true" in regression
     assert "without an external reply-level toolbar remains fail-closed" in regression
 
