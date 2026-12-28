@@ -123,8 +123,11 @@ assert(renderer && renderer.validateSnapshot);
   assert.match(host.querySelector(".native-delivery-state").textContent,/请求中断.*未确认完整/);
   assert.match(host.querySelector("code").textContent,/print\("preview"\)/);
   assert.equal(host.querySelectorAll("pre").length,1);
-  assert.equal(host.querySelectorAll("button,a,img,video,audio,canvas,input,form").length,0,
-    "the renderer must not synthesize actions or links for an interrupted projection");
+  assert.equal(host.querySelectorAll("button").length,1,"only the local accessible wrap toggle remains");
+  assert.equal(host.querySelectorAll(".native-code-wrap-toggle").length,1);
+  assert.equal(host.querySelectorAll(".native-code-copy").length,0);
+  assert.equal(host.querySelectorAll("a,img,video,audio,canvas,input,form").length,0,
+    "the renderer must not synthesize links, copy or remote actions for an interrupted projection");
   assert.equal(host.querySelectorAll(".native-code-language").length,1);
   const liveHost=new FakeElement("div");
   assert.equal(renderer.renderNativeSnapshot(liveHost,fixture,references,null),true);

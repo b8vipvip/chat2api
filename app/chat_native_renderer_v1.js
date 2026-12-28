@@ -2132,21 +2132,25 @@
     const label=document.createElement("span");
     label.className="native-code-language";
     label.textContent=displayNativeCodeLanguage(language);
-    toolbar.appendChild(label);
-    if (!interruptedPreview) {
-      const actions=document.createElement("div");
-      actions.className="native-code-actions";
-      const wrap=document.createElement("button");
-      wrap.type="button";
-      wrap.className="native-code-wrap-toggle";
-      wrap.textContent="自动换行";
-      wrap.setAttribute("aria-pressed","false");
-      wrap.addEventListener("click",()=>{
-        const enabled=String(pre.className || "").split(/\s+/).includes("native-code-wrap");
-        pre.className=enabled?"native-code-pre":"native-code-pre native-code-wrap";
-        wrap.textContent=enabled?"自动换行":"取消换行";
-        wrap.setAttribute("aria-pressed",String(!enabled));
-      });
+    const actions=document.createElement("div");
+    actions.className="native-code-actions";
+    const wrap=document.createElement("button");
+    wrap.type="button";
+    wrap.className="native-code-wrap-toggle";
+    wrap.textContent="自动换行";
+    wrap.setAttribute("aria-pressed","false");
+    wrap.addEventListener("click",()=>{
+      const enabled=String(pre.className || "").split(/\s+/).includes("native-code-wrap");
+      pre.className=enabled?"native-code-pre":"native-code-pre native-code-wrap";
+      wrap.textContent=enabled?"自动换行":"取消换行";
+      wrap.setAttribute("aria-pressed",String(!enabled));
+    });
+    // The wrap toggle is local reading presentation, including for an
+    // interrupted preview. An unverified preview must not synthesize copy,
+    // Run, or separate citation actions.
+    if(run && !interruptedPreview)actions.append(run);
+    actions.append(wrap);
+    if(!interruptedPreview){
       const copy=document.createElement("button");
       copy.type="button";
       copy.className="native-code-copy";
@@ -2158,10 +2162,9 @@
           copy.textContent="已复制";
         }catch(_){copy.textContent="复制失败";}
       });
-      if(run)actions.append(run);
-      actions.append(wrap,copy);
-      toolbar.appendChild(actions);
+      actions.append(copy);
     }
+    toolbar.append(label,actions);
     wrapper.append(toolbar,pre);
     return wrapper;
   }

@@ -738,3 +738,152 @@ def test_admin_active_details_report_fixed_timer_states_without_task_contents():
         finally:
             await broker.release(state.request_id)
     asyncio.run(scenario())
+
+
+def test_authoritative_v58_dispatch_initializes_generation_watchdogs_and_times_out_without_more_events(
+    monkeypatch, tmp_path
+):
+    """Production entry installs the v58 create owner after request_stall.
+
+    Real .476 activity diagnostics showed the idle timer missing and its
+    generation event unset, despite an active same-request snapshot stream.
+    Exercise the actual late scheduler composition, not a fake replacement.
+    """
+    from contextvars import ContextVar
+    from fastapi import FastAPI
+    from app.capacity_scheduler_v58 import install_capacity_scheduler_v58
+
+    async def scenario():
+        monkeypatch.setattr(request_stall_patch, "DISPATCH_ACK_TIMEOUT_SECONDS", 1.0)
+        monkeypatch.setattr(request_stall_patch, "SUBMIT_ACK_TIMEOUT_SECONDS", 1.0)
+        monkeypatch.setattr(request_stall_patch, "POST_SUBMIT_START_TIMEOUT_SECONDS", 1.0)
+        monkeypatch.setattr(request_stall_patch, "GENERATION_ACTIVITY_TIMEOUT_SECONDS", 0.04)
+        monkeypatch.setattr(request_stall_patch, "ORPHAN_RELEASE_GRACE_SECONDS", 0.02)
+        app=FastAPI()
+        broker=RequestBroker()
+        broker.client_active_requests={}
+        registry=FakeRegistry()
+        registry.clients={"ext_v58":SimpleNamespace(metadata={"account_type":"paid"},connection_enabled=True)}
+        registry.routing_key_context=ContextVar("test_v58_request_key",default=None)
+        registry.online_client_ids=lambda: ["ext_v58"]
+        registry.sockets["ext_v58"]=object()
+        app.state.broker=broker
+        app.state.registry=registry
+        app.state.telemetry=FakeTelemetry()
+        app.state.settings=SimpleNamespace(data_dir=tmp_path)
+        app.state.concurrency_config={}
+        request_stall_patch.install_request_stall_patch(app)
+        install_capacity_scheduler_v58(app)
+        state=await broker.create("req_v58_watchdog","ext_v58")
+        try:
+            # v58 creates the state itself. The request-stall wrapper is not
+            # the final create authority; no new admission or queue is needed.
+            assert not hasattr(state, "_chat2api_generation_activity_watchdog_task")
+            assert state.diagnostics["server_api_fifo_revision"]==58
+            await registry.send("ext_v58",{"type":"chat.request","request_id":state.request_id,
+                                              "options":{"timeout_seconds":2}})
+            assert state.diagnostics["request_stall_watchdogs_init_source"]=="dispatch"
+            timer=state._chat2api_generation_activity_watchdog_task
+            started=state._chat2api_generation_started_event
+            assert isinstance(timer,asyncio.Task) and not timer.done()
+            assert isinstance(started,asyncio.Event) and not started.is_set()
+            assert isinstance(state._chat2api_dispatch_watchdog_task,asyncio.Task)
+            await broker.publish(state.request_id,{"type":"chat.delta","delta":"partial"})
+            assert started.is_set()
+            row=broker.active_request_details("ext_v58")[0]
+            assert row["generation_watchdog_timer_state"]=="pending"
+            assert row["generation_watchdog_event_set"] is True
+            assert row["generation_watchdogs_init_source"]=="dispatch"
+            # No subsequent event: the restored periodic timer must do the
+            # work itself, rather than relying on #1439's event recheck.
+            with pytest.raises(RuntimeError,match="stopped making observable progress"):
+                await asyncio.wait_for(asyncio.shield(state.final_future),timeout=0.4)
+            assert state.diagnostics["generation_activity_watchdog_fired"] is True
+            assert state.diagnostics.get("absolute_request_lease_watchdog_fired") is not True
+            assert len([p for _,p in registry.sent if p.get("type")=="chat.cancel"])==1
+            await asyncio.sleep(0.05)
+            assert broker.requests.get(state.request_id) is None
+        finally:
+            await broker.release(state.request_id)
+    asyncio.run(scenario())
+
+
+def test_dispatch_initialization_is_idempotent_and_keeps_existing_generation_progress(monkeypatch):
+    async def scenario():
+        monkeypatch.setattr(request_stall_patch, "GENERATION_ACTIVITY_TIMEOUT_SECONDS", 2.0)
+        _app,broker,registry=make_app()
+        state=await broker.create("req_dispatch_watchdogs","ext_dispatch")
+        try:
+            timer=state._chat2api_generation_activity_watchdog_task
+            event=state._chat2api_generation_started_event
+            await broker.publish(state.request_id,{"type":"chat.delta","delta":"prefix"})
+            observed=state._chat2api_last_generation_activity_mono
+            for _ in range(2):
+                await registry.send("ext_dispatch",{"type":"chat.request","request_id":state.request_id,
+                                                       "options":{"timeout_seconds":2}})
+            assert state._chat2api_generation_activity_watchdog_task is timer
+            assert state._chat2api_generation_started_event is event and event.is_set()
+            assert state._chat2api_last_generation_activity_mono==observed
+            assert state.diagnostics["request_stall_watchdogs_init_source"]=="create"
+            assert not state.final_future.done()
+        finally:
+            await broker.release(state.request_id)
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+def test_terminal_stream_release_does_not_cancel_winning_watchdog_before_worker_cancel(monkeypatch,replacement):
+    """A terminal SSE waiter may release while the full publisher is yielding.
+
+    Reproduce the missing exact Worker cancel opportunity without claiming
+    this is the only reason the real .476 physical window retired late.
+    """
+    async def scenario():
+        monkeypatch.setattr(request_stall_patch, "DISPATCH_ACK_TIMEOUT_SECONDS", 2.0)
+        monkeypatch.setattr(request_stall_patch, "SUBMIT_ACK_TIMEOUT_SECONDS", 2.0)
+        monkeypatch.setattr(request_stall_patch, "GENERATION_ACTIVITY_TIMEOUT_SECONDS", 0.04)
+        monkeypatch.setattr(request_stall_patch, "ORPHAN_RELEASE_GRACE_SECONDS", 0.02)
+        _app,broker,registry=make_app()
+        state=await broker.create("req_terminal_release_race","ext_old")
+        timer=state._chat2api_generation_activity_watchdog_task
+        timer.cancel()
+        await asyncio.gather(timer,return_exceptions=True)
+        await broker.publish(state.request_id,{"type":"chat.delta","delta":"prefix"})
+        await broker.publish(state.request_id,{"type":"chat.snapshot","text":"prefix"})
+        state._chat2api_last_generation_activity_mono-=1.0
+        base=broker.publish
+        committed=asyncio.Event()
+        released=asyncio.Event()
+        async def yield_after_terminal(request_id,event):
+            accepted=await base(request_id,event)
+            if accepted and event.get("type")=="chat.error" and request_id==state.request_id:
+                committed.set()
+                await released.wait()
+            return accepted
+        broker.publish=yield_after_terminal
+        new_state=None
+        try:
+            await broker.publish(state.request_id,{"type":"chat.snapshot","text":"prefix"})
+            await asyncio.wait_for(committed.wait(),timeout=0.5)
+            with pytest.raises(RuntimeError,match="stopped making observable progress"):
+                await asyncio.shield(state.final_future)
+            # The actual HTTP stream waiter can release before the final
+            # publisher returns to _fail_and_reclaim.
+            await asyncio.wait_for(broker.release(state.request_id),timeout=0.5)
+            assert broker.requests.get(state.request_id) is None
+            if replacement:
+                new_state=await broker.create(state.request_id,"ext_new")
+            released.set()
+            await asyncio.sleep(0.08)
+            sent=[(client,p) for client,p in registry.sent if p.get("type")=="chat.cancel"]
+            if replacement:
+                assert sent==[]
+                assert broker.requests.get(state.request_id) is new_state
+                assert not new_state.final_future.done()
+            else:
+                assert sent==[("ext_old",{"type":"chat.cancel","request_id":state.request_id})]
+                assert state.diagnostics["watchdog_cancel_dispatch_returned"] is True
+        finally:
+            released.set()
+            await broker.release(state.request_id)
+    asyncio.run(scenario())
