@@ -81,3 +81,83 @@ def test_mode1_mixed_snapshot_loads_image_cards_quote_and_deduplicates_sources(e
             assert footer.get_attribute("href") == "https://docs.example.org/second"
         finally:
             browser.close()
+
+
+@pytest.mark.parametrize("engine", ["chromium", "firefox", "webkit"])
+def test_interrupted_text_table_remains_inert_and_visible_in_browser(engine: str) -> None:
+    """Render an explicitly unverified checkpoint without any real account or service."""
+    contents = Path(__file__).resolve().parents[1] / "app"
+    client = (contents / "chat_client_v1.js").read_text(encoding="utf-8")
+    start = client.index("  function renderFailedRecoveryPreview(")
+    end = client.index("  function consumeNativeSseFrame(", start)
+    render_function = client[start:end]
+    origin = "http://127.0.0.1:8765"
+    checkpoint = (
+        "名称 | 数量 |\n|---| ---|\n| 示例梨 | 7 |\n| 示例桃 | 8 |"
+    )
+    literal_checkpoint = (
+        "项目 | 内容 |\n|---|---|\n"
+        "| 示例 | <img src=x> [文本](https://example.invalid/) |"
+    )
+    with sync_playwright() as pw:
+        browser = getattr(pw, engine).launch(
+            headless=True, args=["--no-sandbox"] if engine == "chromium" else [],
+        )
+        try:
+            page = browser.new_page(viewport={"width": 390, "height": 800})
+            attempted = []
+            def isolated_route(route):
+                if route.request.url == origin + "/fixture":
+                    route.fulfill(content_type="text/html", body=(
+                        '<meta charset="utf-8"><main class="message-body" '
+                        'id="host" style="max-width:760px;margin:16px auto"></main>'
+                    ))
+                else:
+                    attempted.append(route.request.url)
+                    route.abort()
+            page.route("**/*", isolated_route)
+            page.goto(origin + "/fixture")
+            page.add_style_tag(path=str(contents / "chat_client_v1.css"))
+            page.add_script_tag(path=str(contents / "chat_renderer_v2.js"))
+            # Evaluate the actual client render function inside a wholly local
+            # synthetic owner/message. No real login, request, or upstream media.
+            paint = """(source => {
+              const state={user:{user_id:"fixture-owner"},storageKey:"fixture-scope"};
+              const conversation={id:"fixture",messages:[]};
+              const assistant={role:"assistant",requestId:"req-fixture",pending:false,recoveryStatus:"error"};
+              conversation.messages.push(assistant);
+              const ownsFailedRecoveryPreview=(c,a,owner,scope,id)=>c===conversation&&a===assistant
+                &&owner==="fixture-owner"&&scope==="fixture-scope"&&id==="req-fixture";
+              const interruptedTextCache=(op)=>op==="read-worker"?source:"";
+              """ + render_function + """
+              const area=renderFailedRecoveryPreview(conversation,assistant);
+              const host=document.querySelector("#host");
+              host.replaceChildren(area);
+              return Array.from(area.children).some(node=>node.textContent===source);
+            })"""
+            for width in (390, 1280):
+                page.set_viewport_size({"width": width, "height": 800})
+                assert page.evaluate(paint, checkpoint)
+                table = page.locator("#host table")
+                assert table.count() == 1 and table.is_visible()
+                assert page.locator("#host th,#host td").all_inner_texts() == [
+                    "名称", "数量", "示例梨", "7", "示例桃", "8",
+                ]
+                assert page.get_by_text("表格文本预览（未验证原生内容）", exact=True).is_visible()
+                assert page.get_by_text("未完成正文原文", exact=True).is_visible()
+                assert table.bounding_box()["height"] > 0
+                assert table.bounding_box()["width"] <= page.locator("#host").bounding_box()["width"] + 1
+                assert page.evaluate(
+                    """source => Array.from(document.querySelector("#host aside").children)
+                      .some(node=>node.textContent===source)""", checkpoint
+                )
+            attempted.clear()
+            assert page.evaluate(paint, literal_checkpoint)
+            assert page.locator("#host td").nth(1).inner_text() == "<img src=x> [文本](https://example.invalid/)"
+            assert page.locator("#host a,#host img,#host button,#host iframe,#host audio,#host video").count() == 0
+            assert not attempted, "interrupted table cells must not start any external requests"
+            incomplete = "名称 | 数量 |\n|---|---|\n| 示例梨 |"
+            assert page.evaluate(paint, incomplete)
+            assert page.locator("#host table").count() == 0
+        finally:
+            browser.close()
