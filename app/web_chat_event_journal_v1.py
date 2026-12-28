@@ -667,7 +667,7 @@ class WebChatEventJournal:
                 """
                 UPDATE web_chat_event_state
                 SET last_sequence = ?, worker_text = ?, native_partial_text = ?, delivered_text = ?,
-                    worker_text_truncated = ?, delivered_text_truncated = ?
+                    worker_text_truncated = ?, delivered_text_truncated = ?,
                     terminal_status = ?, terminal_message = ?, references_json = ?,
                     updated_at = ?
                 WHERE request_id = ? AND owner_key_id = ?
