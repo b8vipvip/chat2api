@@ -37,6 +37,7 @@ expected = {
     ("GET", "/api/user/chat/requests/{request_id}/recovery"),
     ("POST", "/api/user/chat/completions"),
     ("GET", "/api/user/chat/requests/{request_id}/native-content"),
+    ("GET", "/api/user/chat/requests/{request_id}/native-content/recovery-preview"),
     ("GET", "/api/user/chat/requests/{request_id}/native-content/events"),
     ("POST", "/api/user/chat/requests/{request_id}/native-content/interactions"),
     ("POST", "/api/user/chat/requests/{request_id}/cancel"),
