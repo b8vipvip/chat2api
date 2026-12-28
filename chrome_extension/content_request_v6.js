@@ -1750,7 +1750,7 @@
     };
     const widgetSelector = "[data-client-defined-widget='code_block']";
     const blockSelector = "h1,h2,h3,h4,h5,h6,p,table,pre,blockquote,ul,ol,"+widgetSelector;
-    const unsupported = "img,picture,canvas,video,iframe,math,.katex,.cm-editor,.monaco-editor,a[href],dl,hr,em,i,s,del,strike,input,textarea,select,[contenteditable='true'],[role='table']";
+    const unsupported = "img,picture,canvas,video,iframe,.cm-editor,.monaco-editor,a[href],dl,hr,em,i,s,del,strike,input,textarea,select,[contenteditable='true'],[role='table']";
     if (!scope?.isConnected || !candidate?.isConnected
         || !(scope.contains(candidate) || candidate.contains(scope))) return rejectCoverage("structured-coverage-scope");
     // Exact native CodeMirror code widget. It is not an arbitrary editable
@@ -1783,6 +1783,51 @@
       return nodes.length===1 ? nodes[0] : null;
     };
     const tag = node => String(node?.tagName||"").toUpperCase();
+    const mathProofs = new Map();
+    const allowedMathTags = new Set(["MATH","SEMANTICS","ANNOTATION","MROW","MI","MN","MO","MSUP","MSUB",
+      "MSUBSUP","MFRAC","MSQRT","MROOT","MUNDER","MOVER","MUNDEROVER","MTABLE","MTR","MTD","MTEXT",
+      "MSPACE","MSTYLE","MFENCED","MENCLOSE","MPADDED","MPHANTOM","MMULTISCRIPTS","MPRESCRIPTS","NONE"]);
+    const safeKatexMath = wrapper => {
+      if (!wrapper?.isConnected || !wrapper.matches?.(".katex")
+          || wrapper.getAttribute("class")!=="katex"
+          || wrapper.getAttributeNames().some(name=>name!=="class")
+          || wrapper.children.length!==2) return null;
+      const [mathml,html]=[...wrapper.children];
+      if (tag(mathml)!=="SPAN" || mathml.getAttribute("class")!=="katex-mathml"
+          || mathml.getAttributeNames().some(name=>name!=="class")
+          || tag(html)!=="SPAN" || html.getAttribute("class")!=="katex-html"
+          || html.getAttribute("aria-hidden")!=="true"
+          || html.getAttributeNames().some(name=>!["class","aria-hidden"].includes(name))
+          || mathml.children.length!==1) return null;
+      const math=mathml.children[0];
+      if (tag(math)!=="MATH" || math.getAttribute("xmlns")!=="http://www.w3.org/1998/Math/MathML"
+          || math.getAttributeNames().some(name=>!["xmlns","display"].includes(name))
+          || math.children.length!==1 || math.querySelectorAll("math").length!==1) return null;
+      const semantics=math.children[0];
+      if (tag(semantics)!=="SEMANTICS" || semantics.getAttributeNames().length!==0
+          || semantics.children.length!==2 || tag(semantics.children[0])!=="MROW"
+          || tag(semantics.children[1])!=="ANNOTATION") return null;
+      const annotation=semantics.children[1];
+      if (annotation.getAttribute("encoding")!=="application/x-tex"
+          || annotation.getAttributeNames().length!==1 || annotation.children.length!==0) return null;
+      const nodes=[math,...math.querySelectorAll("*")];
+      if (nodes.length>96 || nodes.some(node=>!allowedMathTags.has(tag(node))
+          || [...node.getAttributeNames()].some(name=>/^on/i.test(name)))) return null;
+      const tex=String(annotation.textContent||"").trim();
+      if (!tex || tex.length>220 || /[\u0000-\u001f\u007f<>]/.test(tex)
+          || /\\(?:html|href|url|includegraphics|require|def|newcommand|renewcommand|gdef|global|write|input|include|openout|read|catcode|special|htmlId|htmlClass|htmlStyle|htmlData)\b/i.test(tex)) return null;
+      const display=math.getAttribute("display")==="block" || !!wrapper.closest?.(".katex-display");
+      return {tex,display,markdown:display ? "\\\\["+tex+"\\\\]" : "\\\\("+tex+"\\\\)"};
+    };
+    const katexWrappers=[...scope.querySelectorAll(".katex")];
+    const mathNodes=[...scope.querySelectorAll("math")];
+    if (katexWrappers.length!==mathNodes.length || katexWrappers.length>8)
+      return rejectCoverage("structured-coverage-math-identity");
+    for (const wrapper of katexWrappers) {
+      const proof=safeKatexMath(wrapper);
+      if (!proof) return rejectCoverage("structured-coverage-math-unsafe");
+      mathProofs.set(wrapper,proof);
+    }
     const namedControls = new Map([
       ["Enable word wrap","text-overflow-light-20"],["Copy code","square-on-square-light-20"],
       ["Run code","play-light-20"],["Scroll to bottom","arrow-down-lg-light-20"],
@@ -2226,7 +2271,8 @@
       editorExceptions.add(content);
     }
     if ([...scope.querySelectorAll(unsupported)].some(node=>!editorExceptions.has(node))
-        || [...scope.querySelectorAll("strong,b")].some(node => !node.closest("h1,h2,h3,h4,h5,h6"))) return rejectCoverage("structured-coverage-semantic-unsupported");
+        || [...scope.querySelectorAll("strong,b")].some(node => !node.closest("h1,h2,h3,h4,h5,h6")))
+      return rejectCoverage("structured-coverage-semantic-unsupported");
     const structural = [...scope.querySelectorAll(blockSelector)].filter(visible)
       .filter(node => !node.parentElement?.closest("pre,table,blockquote,ul,ol,"+widgetSelector));
     const listRoots=[...scope.querySelectorAll("ul,ol")].filter(node=>!node.parentElement?.closest("ul,ol"));
@@ -2290,14 +2336,28 @@
           && node.matches("button") && !localCodeChrome(node)) return rejectCoverage("structured-coverage-unowned-control");
       else if (node.childNodes) pending.push(...node.childNodes);
     }
-    const clean = node => String(node?.textContent || "").replace(/[\u200B-\u200D\uFEFF]/g, "")
-      .replace(/\u00a0/g, " ").replace(/[\t\f\v ]+/g, " ").trim();
+    const richInlineText = node => {
+      if (node?.nodeType===Node.TEXT_NODE)
+        return String(node.nodeValue||"").replace(/[\u200B-\u200D\uFEFF]/g,"");
+      if (node?.nodeType!==Node.ELEMENT_NODE) return "";
+      if (node.matches?.(".katex")) return mathProofs.get(node)?.markdown ?? null;
+      if (tag(node)==="MATH" || tag(node)==="SVG") return null;
+      const parts=[...node.childNodes].map(richInlineText);
+      return parts.some(part=>part===null) ? null : parts.join("");
+    };
+    const clean = node => {
+      const value=richInlineText(node);
+      return value===null ? null : String(value).replace(/\u00a0/g," ").replace(/[\t\f\v ]+/g," ").trim();
+    };
     const chunks = [];
     const anchors = [];
     const codeDocuments = [];
     const headingInline = node => {
       if (node.nodeType === Node.TEXT_NODE) return String(node.nodeValue || "")
         .replace(/[\u200B-\u200D\uFEFF]/g, "").replace(/\u00a0/g, " ").replace(/[\t\f\v ]+/g, " ");
+      if (node.nodeType===Node.ELEMENT_NODE && node.matches?.(".katex"))
+        return mathProofs.get(node)?.markdown ?? null;
+      if (node.nodeType===Node.ELEMENT_NODE && /^(MATH|SVG)$/.test(tag(node))) return null;
       if (node.nodeType !== Node.ELEMENT_NODE || !/^(SPAN|STRONG|B|H[1-6])$/.test(node.tagName)) return null;
       const parts = [...node.childNodes].map(headingInline);
       if (parts.some(part => part===null)) return null;
@@ -2327,7 +2387,14 @@
         return true;
       }
       if (node.nodeType!==Node.ELEMENT_NODE) return false;
+      if (node.matches?.(".katex")) {
+        const proof=mathProofs.get(node);
+        if (!proof) return false;
+        segments.push({kind:"text",value:proof.markdown});
+        return true;
+      }
       const name=tag(node);
+      if (/^(MATH|SVG)$/.test(name)) return false;
       if (/^(UL|OL)$/.test(name)) {
         if (/^(P|SPAN)$/.test(parentTag) || !listVisible(node)) return false;
         segments.push({kind:"list",node});
@@ -2410,10 +2477,13 @@
         const values = rows.map(row => row.map((cell, index) => {
           const align = String(cell.style?.textAlign || cell.getAttribute("align") || "").trim().toLowerCase();
           if (["left","center","right"].includes(align)) columns[index].add(align);
-          const value = clean(cell).replace(/\s*\n\s*/g, " ");
-          if (value) anchors.push(normalize(value));
-          return value.replace(/\|/g, "\\|");
+          const value = clean(cell);
+          if (value===null) return null;
+          const flattened=value.replace(/\s*\n\s*/g," ");
+          if (flattened) anchors.push(normalize(flattened));
+          return flattened.replace(/\|/g,"\\|");
         }));
+        if (values.some(row=>row.some(value=>value===null))) return rejectCoverage("structured-coverage-table-math-unsafe");
         const markers = columns.map(column => column.size === 1
           ? ({left:":---",center:":---:",right:"---:"})[[...column][0]] : "---");
         const rowText = row => "| " + row.join(" | ") + " |";
@@ -2421,6 +2491,7 @@
       } else {
         if (block.querySelector("br,pre,table,blockquote,ul,ol")) return rejectCoverage("structured-coverage-prose-shape");
         const value = clean(block);
+        if (value===null) return rejectCoverage("structured-coverage-math-unsafe");
         if (!value || /[\r\n]/.test(value)) return rejectCoverage("structured-coverage-prose-shape");
         anchors.push(normalize(value));
         if (tag === "BLOCKQUOTE") {
@@ -2456,7 +2527,12 @@
         || match[3] !== expected.codeDocuments[index].body)) return null;
       let cursor = 0;
       const parts = [];
-      const prose = text => {
+      const prose = value => {
+        const text=String(value||"")
+          .replace(/\\\[([\s\S]*?)\\\]/g,(_,tex)=>"\u0000math-block:"+normalize(tex)+"\u0000")
+          .replace(/\$\$([\s\S]*?)\$\$/g,(_,tex)=>"\u0000math-block:"+normalize(tex)+"\u0000")
+          .replace(/\\\(([\s\S]*?)\\\)/g,(_,tex)=>"\u0000math-inline:"+normalize(tex)+"\u0000")
+          .replace(/\$([^$\n]+)\$/g,(_,tex)=>"\u0000math-inline:"+normalize(tex)+"\u0000");
         const lines=text.split("\n");
         const listEntries=expected.hasLists ? lines.map(rawLine => {
           const match=rawLine.match(/^([ \t]*)([-+*]|\d{1,3}[.)])[ \t]+(.+)$/);
