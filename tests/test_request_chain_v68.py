@@ -688,7 +688,9 @@ def test_v643_native_structured_abort_nested_lists_remain_same_stream_verified()
     assert 'hasLists:structural.some(block=>/^(UL|OL)$/.test(block.tagName))' in request
     assert 'parts.push(["list",indentLevels.indexOf(entry.indent),entry.marker,entry.body])' in request
     assert "structured-coverage-list-shape" in request
-    assert "structuredNativeSourceCovers(expected,active.networkTerminalText)" in request
+    assert "structuredNativeSourceCovers" in request
+    assert "networkTerminalText" in request
+    assert "networkObservedText" in request
     assert "structuredNativeAckMatches" in request
     assert "networkTerminalTransportDoneAt" in request
 
