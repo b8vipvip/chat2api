@@ -129,6 +129,38 @@ def remember(app, request_id: str, user_key: str, **changes):
 
 
 
+def test_interrupted_native_recovery_preview_is_owner_scoped_inert_and_nonfinal(tmp_path):
+    app = make_app(tmp_path)
+    request_id = "req_interrupted_native_123"
+    with TestClient(app) as alice, TestClient(app) as bob:
+        alice_id = register(alice, "interrupted-native-alice@example.org")
+        bob_id = register(bob, "interrupted-native-bob@example.org")
+        app.state.user_accounts.attach_key(alice_id, "key_interrupted_native")
+        remember(app, request_id, "key_interrupted_native", status="error", web_chat_mode=True)
+        source = {
+            "version": 1, "revision": 7,
+            "root": {"tag": "div", "children": [
+                {"tag": "h1", "text": "Interrupted heading"},
+                {"tag": "a", "href": "https://example.org/private", "text": "external link"},
+                {"tag": "p", "text": "The response was interrupted."},
+            ]},
+        }
+        assert app.state.native_content.publish(request_id, "key_interrupted_native", source)
+        assert app.state.native_content.persist(request_id, "key_interrupted_native")
+        path = f"/api/user/chat/requests/{request_id}/native-content/recovery-preview"
+        preview = alice.get(path)
+        assert preview.status_code == 200, preview.text
+        data = preview.json()
+        assert data["finality"] == "live-provisional"
+        assert data["interrupted_preview"] is True
+        assert data["assets"] == [] and data["files"] == []
+        assert data["root"]["children"][0]["text"] == "Interrupted heading"
+        assert data["root"]["children"][1] == {"tag": "span", "text": "external link"}
+        assert "example.org" not in preview.text
+        assert bob.get(path).status_code == 404
+        assert "no-store" in preview.headers.get("cache-control", "")
+
+
 def test_completed_recovery_prefers_canonical_text_when_delivery_journal_was_truncated():
     canonical = "authoritative response " * 150_000
     truncated = canonical[:2_000_000]
