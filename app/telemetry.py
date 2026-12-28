@@ -57,11 +57,12 @@ def request_execution_mode_value(row: dict[str, Any] | None) -> str:
 
 
 def _restart_provisional_prefix(row: dict[str, Any], snapshot: dict[str, Any]) -> str:
-    """Extend only a compatible owner-bound partial; never splice evidence.
+    """Recover one bounded partial representation without splicing sources.
 
-    Prefer an already persisted forensic prefix, then delivered text over a
-    raw Worker observation. The journal can extend a proven prefix even if an
-    earlier delivery checkpoint is much shorter.
+    Existing forensic text and Worker/delivery prefixes retain their strict
+    prefix-extension rule. Native DOM text is a separate serialization, so it
+    may be selected as the longest candidate without matching Markdown bytes.
+    All returned candidates remain explicitly unverified.
     """
     result = row.get("response_text_provisional")
     result = result[:256_000] if isinstance(result, str) else ""
@@ -71,6 +72,11 @@ def _restart_provisional_prefix(row: dict[str, Any], snapshot: dict[str, Any]) -
         candidate = value[:256_000]
         if not result or (len(candidate) > len(result) and candidate.startswith(result)):
             result = candidate
+    native_candidate = snapshot.get("native_partial_text")
+    if isinstance(native_candidate, str):
+        native_candidate = native_candidate[:256_000]
+        if len(native_candidate) > len(result):
+            result = native_candidate
     return result
 
 
