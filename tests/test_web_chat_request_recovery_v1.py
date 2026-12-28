@@ -1303,3 +1303,10 @@ def test_recovery_partial_bound_keeps_longest_candidate_without_merging():
     assert fields["partial_text_unverified"] is True
     assert fields["fallback_text"] == "明确失败提示"
     assert fields["fallback_text_available"] is True
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is needed for Web Chat fallback reconciliation")
+def test_server_fallback_reconciles_exact_owner_terminal_without_redispatch():
+    subprocess.run(["node", str(ROOT / "tests" / "web_chat_fallback_terminal_reconciliation_v1.mjs")],
+                   cwd=ROOT, check=True, timeout=20)
+

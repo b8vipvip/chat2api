@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+const source=readFileSync(process.argv[2] || new URL('../app/chat_client_v1.js',import.meta.url),'utf8');
+const rid='req_0123456789abcdef0123456789abcdef';
+const fallback='Chat2API 服务暂时无法完成本次请求。';
+const partial='```python\nprint("代码验收-478")\n```';
+const terminal={request_id:rid,terminal:true,status:'stalled',partial_text_unverified:true,partial_text:partial,fallback_text_available:true,fallback_text:fallback};
+const exactFrame='data: '+JSON.stringify({choices:[{finish_reason:'stop',delta:{}}],chat2api:{request_id:rid,fallback:{server_generated:true}}});
+const extract=(a,b)=>{const start=source.indexOf(a),end=source.indexOf(b,start+1);assert(start>=0&&end>start);return source.slice(start,end);};
+const base=extract('  class StreamResponseError','  function recoveryStatusLabel');
+const plugin=extract('  function pluginSelectionStorageKey(','  function setPluginSelected(');
+const selection=extract('  function selectAvailableTextModel(','  async function loadModels(');
+const replies=extract('  function replyVariantGroups(','  function retryUserForMessage(');
+const send=extract('  async function sendMessage','  async function loadWebChatSession');
+const guard=extract('  function ownsFailedRecoveryPreview(','  function rememberFailedRecoveryPreview(');
+function setup(payload,scenario={}) {
+ const conversation={id:'conv-a',messages:[]}, notices=[], calls=[], previews=[];
+ let saves=0, renders=0;
+ const node={classList:{add(){},remove(){}},focus(){},setAttribute(){}};
+ const state={voiceActive:false,webChatKeyId:'key-a',webChatScopes:['chat','models'],user:{user_id:'user-a'},storageKey:'scope-a',conversations:[conversation],selectedModel:'model',models:[{id:'model',capabilities:['text']}],pendingImages:[],pendingImagesConversationId:'',pendingFiles:[],pendingFilesConversationId:''};
+ if(scenario.missingCollection)delete state.conversations;
+ const frames=[`data: ${JSON.stringify({choices:[{delta:{content:fallback}}]})}`, scenario.frame??exactFrame, 'data: [DONE]'];
+ const body=new ReadableStream({start(c){c.enqueue(new TextEncoder().encode(frames.join('\r\n\r\n')+'\r\n\r\n'));c.close();}});
+ const cx={state,currentConversation:()=>conversation,window:{Chat2APIStreamRecoveryV1:{createRequestId:()=>rid}},apiJson:async()=>({user:{user_id:'user-a'}}),
+  fetch:async(url,opts)=>{calls.push({url,method:opts?.method,credentials:opts?.credentials,cache:opts?.cache});if(url.endsWith('/completions'))return {ok:true,body};assert.equal(url,`/api/user/chat/requests/${rid}/recovery`);if(scenario.mutate)scenario.mutate(state,conversation);if(scenario.throwFetch)throw Error('offline');return {ok:scenario.ok!==false,json:async()=>payload};},
+  appendDelta:(msg,delta)=>{if(typeof delta==='string')msg.content+=delta;},limitAssistantText:x=>String(x),
+  streamNativeContent:()=>Promise.resolve(),makeRecoveryController:()=>null,selectedKeyId:()=> 'key-a',selectedKeyHasScope:()=>true,uploadPendingImages:async()=>{},uploadPendingFiles:async()=>{},renderPendingImages(){},renderPendingFiles(){},setConnection(){},recordClientDiagnostic(){},flushClientDiagnostics:async()=>{},recoverPendingMessage:async()=>{throw Error('should not replay or dispatch')},id:()=>String(conversation.messages.length),toast:m=>notices.push(m),$:()=>node,autoTitle(){},saveHistory(){saves++},resizeComposer(){},renderAll(){},renderMessages(){renders++},rememberFailedRecoveryPreview:(_c,msg,p,owner,scope)=>{previews.push({request:msg.requestId,owner,scope,partial:p.partial_text});return true;},AbortController,TextDecoder,setTimeout,clearTimeout};
+ return {conversation,state,calls,previews,notices,cx,run:async()=>{const fn=vm.runInNewContext(base+plugin+selection+replies+guard+send+'\nsendMessage',cx);await fn('question');await new Promise(resolve=>setImmediate(resolve));return {message:conversation.messages.at(-1),saves,renders};}};
+}
+const good=setup(terminal);const pass=await good.run();
+assert.equal(pass.message.pending,false);assert.equal(pass.message.recoveryStatus,'stalled','server fallback must reconcile canonical archived stall, not display generic error');
+assert.equal(pass.message.content,fallback);assert.equal(good.calls.length,2);assert.deepEqual(good.calls[1],{url:`/api/user/chat/requests/${rid}/recovery`,method:'GET',credentials:'same-origin',cache:'no-store'});
+assert.deepEqual(good.previews,[{request:rid,owner:'user-a',scope:'scope-a',partial}]);
+for(const status of ['error','cancelled']){const item=setup({...terminal,status});const r=await item.run();assert.equal(r.message.recoveryStatus,status);assert.equal(item.previews.length,1);assert.equal(item.calls.length,2);}
+for(const [name,change,scenario] of [
+ ['wrong request',{request_id:'req_other'},{}],['not terminal',{terminal:false},{}],['completed must not overwrite fallback',{status:'completed',response_text:'unproven'},{}],['unknown status',{status:'else'},{}],['http denial',{}, {ok:false}],['offline',{}, {throwFetch:true}],['owner changed',{}, {mutate:s=>{s.user={user_id:'different'}}}],['scope changed',{}, {mutate:s=>{s.storageKey='scope-b'}}],['message deleted',{}, {mutate:(_s,c)=>{c.messages.pop()}}],['identity changed',{}, {mutate:(_s,c)=>{c.messages.at(-1).requestId='req_new'}}],
+]){const item=setup({...terminal,...change},scenario);const r=await item.run();assert.equal(item.calls.length,2,name);assert.equal(item.previews.length,0,name);if(name!=='message deleted'){assert.equal(r.message.pending,false,name);assert.equal(r.message.recoveryStatus,'error',name);assert.equal(r.message.content,fallback,name);}}
+for(const [name,frame] of [['wrong request fallback',exactFrame.replace(rid,'req_other')],['no marker',`data: ${JSON.stringify({choices:[{finish_reason:'stop',delta:{}}]})}`]]){const item=setup(terminal,{frame});const r=await item.run();assert.equal(item.calls.length,1,name);assert.equal(item.previews.length,0,name);assert.equal(r.message.pending,false,name);}
+const missing=setup(terminal,{missingCollection:true});const missingResult=await missing.run();assert.equal(missing.calls.length,1,'uninitialized collection must not query the archive');assert.equal(missing.previews.length,0);assert.equal(missingResult.message.recoveryStatus,'error');
+console.log('fallback exact-owner canonical status and 13 negative paths passed');
