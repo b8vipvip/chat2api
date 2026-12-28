@@ -1,5 +1,12 @@
 # chat2api 版本契约
 
+## v0.22.470
+
+- Server runtime, Chrome Bridge and Worker Bundle are aligned at `0.22.470`; the Python package remains `0.7.4`.
+- Web Chat interrupted-stream recovery now supports bounded, visible ordered/unordered nested-list DOM. It compares nesting depth, marker kind/numbering, item order and exact item text against the same SSE response.
+- Hidden nodes, links, orphan list items, unsupported wrappers/inline semantics and source/DOM mismatches remain fail-closed. Clean EOF, native ACK and final-capture requirements are unchanged.
+- CI runs `tests/native_compact_structured_abort_v291.mjs` and enforces the runtime feature contract.
+
 ## v0.22.469
 
 - #1210：本地 Markdown 回退视图修复有序列表零起始、右括号标记、空行间兼容同级列表被拆开重置编号、不同标记被错误合并。统一块识别与列表解析使用同一 marker，保持普通段落、嵌套及列表围栏字面内容的现有边界，不新增 HTML、URL、媒体、权限、原生捕获或请求终态能力。准确旧源4组红、候选4组及全部8个 Node DOM harness 通过，未冒充真实 Worker 原生混合验收。
