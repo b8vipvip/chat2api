@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.479
+
+- #1210/#1445：Web Chat 在同一请求明确收到服务端生成 fallback 并以非成功流终态结束时，一次有界、同源、只读 owner 恢复查询；仅以同一已归档 error/stalled/cancelled 更新界面准确状态并恢复已有惰性未完成正文。用户、存储范围、消息成员、请求身份和非成功终态在读取前后核对；无集合、拒绝、断网、未知或 completed 保持已知失败，不重复发送、不重放、不新增远程操作。
+- .478 实机确认 watchdog cancel 正常返回，物理窗口较服务端终态仅4.671秒关闭，上一版约753秒；真实 owner 归档 stalled，而 SSE fallback 不代表完整原生回复。准确旧客户端回归展示 error 与归档不一致；新原完整29项与准确候选CI/Smoke通过。真实登录浏览器、完整原生可信终态仍须独立验收。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.479；Agent 0.3.20、Python package 0.7.4、服务端鉴权、Worker、协议、不可变发布/回滚以及原生可信最终性/ACK门禁不变。
+
 ## v0.22.478
 
 - #1210/#1443：现有正常 Worker exact cancel 在同一原请求活动租约仍有效时先行一次有界尝试，再重新检查请求身份与待终态状态并由原 Broker 发布错误。多个watchdog复用同一settled attempt，不在终态/释放后发送，不改变 Registry 的原Worker、原socket、活跃租约或终态拒绝规则、不新增远程动作。
