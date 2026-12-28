@@ -619,3 +619,111 @@ def test_interrupted_native_preview_sanitizer_removes_actions_links_and_media():
     assert "example.org" not in encoded
     assert "secret-action" not in encoded
     assert "/api/media/" not in encoded
+
+
+def test_interrupted_preview_route_is_owner_scoped_media_free_and_nonfinal(tmp_path: Path):
+    from app.control_plane_v1_patch import install_control_plane_v1
+    from app.user_commerce import USER_SESSION_COOKIE
+    from app.user_console_v104_patch import install_user_console_v104_patch
+    from app.web_chat_integration_v1 import install_web_chat_features_v1
+
+    app = create_app(Settings(
+        CHAT2API_API_KEY="test-key",
+        CHAT2API_DATA_DIR=tmp_path,
+    ))
+    install_control_plane_v1(app)
+    shared_key, _ = asyncio.run(app.state.api_keys.create("Interrupted native preview shared"))
+    app.state.control_plane.update_client({"api_key_id": shared_key["key_id"]})
+    install_user_console_v104_patch(app)
+    install_web_chat_features_v1(app)
+
+    with TestClient(app) as client:
+        headers = {"Origin": "http://testserver"}
+        alice = client.post("/api/user/register", headers=headers, json={
+            "email": "native-preview-alice@example.test",
+            "password": "native-preview-alice-password",
+        })
+        assert alice.status_code == 200, alice.text
+        alice_cookie = client.cookies.get(USER_SESSION_COOKIE)
+        assert alice_cookie
+        owner_session = client.get("/api/user/chat/session")
+        assert owner_session.status_code == 200, owner_session.text
+        owner_key = owner_session.json()["key_id"]
+
+        request_id = "req_native_preview123"
+        async def record_error():
+            await app.state.telemetry.upsert({
+                "request_id": request_id,
+                "api_key_id": owner_key,
+                "shared_api_key_id": shared_key["key_id"],
+                "web_chat_mode": True,
+                "status": "error",
+                "response_text": "partial response before interruption",
+            })
+        asyncio.run(record_error())
+
+        snapshot = {
+            "version": 1,
+            "revision": 7,
+            "root": {
+                "tag": "div",
+                "children": [
+                    {"tag": "p", "text": "Partial response before interruption"},
+                    {"tag": "a", "href": "https://example.org/private", "text": "Open link"},
+                ],
+            },
+        }
+        assert app.state.native_content.publish(request_id, owner_key, snapshot)
+        assert app.state.native_content.persist(request_id, owner_key)
+
+        route = f"/api/user/chat/requests/{request_id}/native-content/recovery-preview"
+        response = client.get(route)
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["finality"] == "live-provisional"
+        assert payload["interrupted_preview"] is True
+        assert payload["assets"] == []
+        assert payload["files"] == []
+        assert payload["root"]["children"][0]["text"] == "Partial response before interruption"
+        assert payload["root"]["children"][1] == {"tag": "span", "text": "Open link"}
+        assert "example.org" not in response.text
+        assert response.headers["cache-control"] == "private, no-store"
+        assert response.headers["x-content-type-options"] == "nosniff"
+
+        client.cookies.clear()
+        assert client.get(route).status_code == 401
+        bob = client.post("/api/user/register", headers=headers, json={
+            "email": "native-preview-bob@example.test",
+            "password": "native-preview-bob-password",
+        })
+        assert bob.status_code == 200, bob.text
+        bob_session = client.get("/api/user/chat/session")
+        assert bob_session.status_code == 200, bob_session.text
+        assert bob_session.json()["key_id"] != owner_key
+        assert client.get(route).status_code == 404
+
+        client.cookies.clear()
+        client.cookies.set(USER_SESSION_COOKIE, alice_cookie)
+        completed_id = "req_native_preview_done123"
+        async def record_completed():
+            await app.state.telemetry.upsert({
+                "request_id": completed_id,
+                "api_key_id": owner_key,
+                "shared_api_key_id": shared_key["key_id"],
+                "web_chat_mode": True,
+                "status": "completed",
+                "response_text": "authoritative completed response",
+            })
+        asyncio.run(record_completed())
+        completed_snapshot = {
+            "version": 1,
+            "revision": 1,
+            "root": {"tag": "p", "text": "authoritative completed response"},
+        }
+        assert app.state.native_content.publish(completed_id, owner_key, completed_snapshot)
+        assert app.state.native_content.persist(completed_id, owner_key)
+        completed_route = (
+            f"/api/user/chat/requests/{completed_id}/native-content/recovery-preview"
+        )
+        completed_preview = client.get(completed_route)
+        assert completed_preview.status_code == 404
