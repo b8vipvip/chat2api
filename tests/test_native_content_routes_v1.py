@@ -629,13 +629,12 @@ def test_interrupted_preview_route_is_owner_scoped_media_free_and_nonfinal(tmp_p
         CHAT2API_DATA_DIR=tmp_path,
     ))
     with TestClient(app) as client:
-        alice = client.post("/api/user/register", json={
-            "email": "native-preview-alice@example.org",
-            "password": "secure-password-123",
-        })
-        assert alice.status_code == 200, alice.text
-        alice_id = alice.json()["user"]["user_id"]
-        alice_cookie = client.cookies.get(USER_SESSION_COOKIE)
+        alice = app.state.user_accounts.register(
+            "native-preview-alice@example.org", "secure-password-123",
+        )
+        alice_id = alice["user_id"]
+        alice_cookie = app.state.user_accounts.create_session(alice_id)
+        client.cookies.set(USER_SESSION_COOKIE, alice_cookie)
         owner_key = "key_native_preview_alice"
         app.state.user_accounts.attach_key(alice_id, owner_key)
 
@@ -678,11 +677,11 @@ def test_interrupted_preview_route_is_owner_scoped_media_free_and_nonfinal(tmp_p
         assert response.headers["x-content-type-options"] == "nosniff"
 
         client.cookies.clear()
-        bob = client.post("/api/user/register", json={
-            "email": "native-preview-bob@example.org",
-            "password": "secure-password-123",
-        })
-        assert bob.status_code == 200, bob.text
+        bob = app.state.user_accounts.register(
+            "native-preview-bob@example.org", "secure-password-123",
+        )
+        bob_cookie = app.state.user_accounts.create_session(bob["user_id"])
+        client.cookies.set(USER_SESSION_COOKIE, bob_cookie)
         assert client.get(route).status_code == 404
 
         client.cookies.set(USER_SESSION_COOKIE, alice_cookie)
