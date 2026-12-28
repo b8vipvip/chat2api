@@ -64,6 +64,37 @@ def test_native_snapshot_is_persisted_before_broker_releases_completed_request()
     ]
 
 
+def test_failed_native_snapshot_is_persisted_before_error_broker_terminal():
+    request_id = "req_native_error_order123"
+    state = SimpleNamespace(diagnostics={}, terminal_event_type=None, completed_mono=None)
+    order = []
+
+    class Telemetry:
+        def get(self, rid):
+            assert rid == request_id
+            return {"api_key_id": "key_native_owner"}
+
+    class NativeContent:
+        def persist(self, rid, owner):
+            order.append(("persist", rid, owner))
+            return True
+
+    class Broker:
+        async def publish_worker_event(self, rid, message, **kwargs):
+            assert message["type"] == "chat.error"
+            assert state.diagnostics["native_interrupted_preview_persisted"] is True
+            assert "native_snapshot_persisted" not in state.diagnostics
+            order.append(("broker", rid))
+            return True
+
+    accepted = asyncio.run(_publish_worker_event_with_native_snapshot_persistence(
+        Broker(), NativeContent(), Telemetry(), request_id, state,
+        "chat.error", {"type": "chat.error", "error": "interrupted"},
+    ))
+    assert accepted is True
+    assert order == [("persist", request_id, "key_native_owner"), ("broker", request_id)]
+
+
 def test_native_sidecar_is_authenticated_and_independent_of_terminal(tmp_path: Path):
     app = create_app(Settings(CHAT2API_API_KEY="test-key",
         CHAT2API_PAIRING_CODE="test-pair", CHAT2API_DATA_DIR=tmp_path))
