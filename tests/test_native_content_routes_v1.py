@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app, _publish_worker_event_with_native_snapshot_persistence
+from app.web_chat_integration_v1 import _native_interrupted_preview_root
 
 def _publish_verified_native_fixture(app, request_id, owner, snapshot):
     """These route tests exercise authenticated display, not finality failure.
@@ -594,3 +595,27 @@ def test_verified_image_hash_reorders_public_and_admin_assets_even_same_size(tmp
         assert private.status_code==200
         assert private.json()["image_asset_candidates"]["status"]=="verified-sha256"
         assert private.json()["media_metadata"][0]["sha256"]==a
+
+
+
+def test_interrupted_native_preview_sanitizer_removes_actions_links_and_media():
+    root = {
+        "tag": "div",
+        "children": [
+            {"tag": "h1", "text": "Interrupted heading"},
+            {"tag": "a", "href": "https://example.org/private", "text": "external link"},
+            {"tag": "button", "interaction_id": "secret-action", "text": "Run"},
+            {"tag": "img", "src": "/api/media/private/image12345678", "alt": "preview image"},
+            {"tag": "p", "text": "The response was interrupted."},
+        ],
+    }
+    safe = _native_interrupted_preview_root(root)
+    assert safe["children"][0] == {"tag": "h1", "text": "Interrupted heading"}
+    assert safe["children"][1] == {"tag": "span", "text": "external link"}
+    assert safe["children"][2] == {"tag": "span", "text": "Run"}
+    assert safe["children"][3] == {"tag": "span", "text": "preview image"}
+    assert safe["children"][4]["text"] == "The response was interrupted."
+    encoded = repr(safe)
+    assert "example.org" not in encoded
+    assert "secret-action" not in encoded
+    assert "/api/media/" not in encoded
