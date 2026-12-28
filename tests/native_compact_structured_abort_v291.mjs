@@ -110,18 +110,16 @@ function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=fal
   const outerCopy=new El("button",{"aria-label":"Copy","data-testid":"copy-turn-action-button"});
   const quote=new El("blockquote",{},[new El("p",{},["Verified"])]);
   const tail=new El("p",{},["END-TEST-17"]);
+  const listTextItem=text=>new El("li",{},[
+    new El("div",{},[new El("div",{},[new El("p",{},[text])])])
+  ]);
   const list=new El("ol",{},[
-    new El("li",{},["Ordered parent",
-      new El("ul",{},[
-        new El("li",{},["nested bullet A"]),
-        new El("li",{},["nested bullet B"]),
-      ]),
-      new El("ol",{},[
-        new El("li",{},["nested ordered child"]),
-        new El("li",{},["nested ordered child two"]),
-      ]),
-    ]),
-    new El("li",{},["Second parent"]),
+    new El("li",{},[new El("div",{},[new El("div",{},[new El("div",{},[
+      new El("p",{},["Ordered parent"]),
+      new El("ul",{},[listTextItem("nested bullet A"),listTextItem("nested bullet B")]),
+      new El("ol",{},[listTextItem("nested ordered child"),listTextItem("nested ordered child two")]),
+    ])])])]),
+    listTextItem("Second parent"),
   ]);
   if(listUnsafe) list.children[0].append(new El("a",{href:"https://example.org/unsafe"},["unsafe link"]));
   if(tableOnly) for(const row of table.children) for(const cell of row.children) {
