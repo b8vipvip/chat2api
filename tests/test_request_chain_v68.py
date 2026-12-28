@@ -674,3 +674,27 @@ def test_unconfirmed_send_notice_is_evidence_only_and_preserves_submit_authority
     assert "duplicate send was suppressed" in wait
     for suite in ("submit_visible_notice_v1.mjs", "submit_click_match_v189.mjs"):
         subprocess.run(["node", "tests/" + suite], cwd=ROOT, check=True, timeout=30)
+
+
+def test_v643_native_structured_abort_nested_lists_remain_same_stream_verified():
+    request = read("chrome_extension/content_request_v6.js")
+    regression = read("tests/native_compact_structured_abort_v291.mjs")
+    workflow = read(".github/workflows/ci.yml")
+
+    # Lists are admitted only through bounded native-DOM traversal and
+    # same-stream semantic comparison; they do not become a second terminal owner.
+    assert "const collectListItemSegments = " in request
+    assert "const serializeList = " in request
+    assert 'hasLists:structural.some(block=>/^(UL|OL)$/.test(block.tagName))' in request
+    assert 'parts.push(["list",indentLevels.indexOf(entry.indent),entry.marker,entry.body])' in request
+    assert "structured-coverage-list-shape" in request
+    assert "structuredNativeSourceCovers(expected,active.networkTerminalText)" in request
+    assert "structuredNativeAckMatches" in request
+    assert "networkTerminalTransportDoneAt" in request
+
+    # The VM regression covers nested ordered/unordered lists and rejects
+    # source/DOM mismatch, unsafe links, and orphan list items.
+    assert "nestedListMarkdown" in regression
+    assert "listUnsafe" in regression
+    assert "listOrphan" in regression
+    assert "native_compact_structured_abort_v291.mjs" in workflow
