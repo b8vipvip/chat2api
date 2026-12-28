@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from app.web_chat_event_journal_v1 import WebChatEventJournal
+from app.telemetry import _restart_provisional_prefix
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -123,6 +124,28 @@ def test_journal_native_checkpoint_extends_only_compatible_owner_prefix(tmp_path
         assert late_snapshot["native_partial_text"] == ""
 
     asyncio.run(scenario())
+
+
+
+def test_restart_provisional_prefix_keeps_native_dom_text_independent():
+    row = {"response_text_provisional": "#"}
+    snapshot = {
+        "delivered_text": "",
+        "worker_partial_text": "#",
+        "native_partial_text": "Heading without the Markdown marker",
+    }
+    assert _restart_provisional_prefix(row, snapshot) == snapshot["native_partial_text"]
+
+    # A longer native representation can be selected, but is never appended
+    # to or merged with an incompatible Worker/delivery stream.
+    snapshot["native_partial_text"] = "A longer native-only provisional response."
+    assert _restart_provisional_prefix(row, snapshot) == snapshot["native_partial_text"]
+
+    # If the prior forensic candidate is longer, preserve it rather than
+    # replacing it with a shorter native checkpoint.
+    row["response_text_provisional"] = "Existing longer provisional candidate"
+    snapshot["native_partial_text"] = "Short native"
+    assert _restart_provisional_prefix(row, snapshot) == row["response_text_provisional"]
 
 
 def test_production_entry_native_checkpoint_remains_nonfinal_owner_recovery(tmp_path):
