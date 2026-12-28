@@ -1750,7 +1750,7 @@
     };
     const widgetSelector = "[data-client-defined-widget='code_block']";
     const blockSelector = "h1,h2,h3,h4,h5,h6,p,table,pre,blockquote,ul,ol,"+widgetSelector;
-    const unsupported = "img,picture,canvas,video,iframe,math,.katex,.cm-editor,.monaco-editor,a[href],dl,hr,em,i,s,del,strike,input,textarea,select,[contenteditable='true'],[role='table']";
+    const unsupported = "img,picture,canvas,video,iframe,.cm-editor,.monaco-editor,a[href],dl,hr,em,i,s,del,strike,input,textarea,select,[contenteditable='true'],[role='table']";
     if (!scope?.isConnected || !candidate?.isConnected
         || !(scope.contains(candidate) || candidate.contains(scope))) return rejectCoverage("structured-coverage-scope");
     // Exact native CodeMirror code widget. It is not an arbitrary editable
@@ -1783,6 +1783,51 @@
       return nodes.length===1 ? nodes[0] : null;
     };
     const tag = node => String(node?.tagName||"").toUpperCase();
+    const mathProofs = new Map();
+    const allowedMathTags = new Set(["MATH","SEMANTICS","ANNOTATION","MROW","MI","MN","MO","MSUP","MSUB",
+      "MSUBSUP","MFRAC","MSQRT","MROOT","MUNDER","MOVER","MUNDEROVER","MTABLE","MTR","MTD","MTEXT",
+      "MSPACE","MSTYLE","MFENCED","MENCLOSE","MPADDED","MPHANTOM","MMULTISCRIPTS","MPRESCRIPTS","NONE"]);
+    const safeKatexMath = wrapper => {
+      if (!wrapper?.isConnected || !visible(wrapper) || !wrapper.matches?.(".katex")
+          || wrapper.getAttribute("class")!=="katex"
+          || wrapper.getAttributeNames().some(name=>name!=="class")
+          || wrapper.children.length!==2) return null;
+      const [mathml,html]=[...wrapper.children];
+      if (tag(mathml)!=="SPAN" || mathml.getAttribute("class")!=="katex-mathml"
+          || mathml.getAttributeNames().some(name=>name!=="class")
+          || tag(html)!=="SPAN" || html.getAttribute("class")!=="katex-html"
+          || html.getAttribute("aria-hidden")!=="true"
+          || html.getAttributeNames().some(name=>!["class","aria-hidden"].includes(name))
+          || mathml.children.length!==1) return null;
+      const math=mathml.children[0];
+      if (tag(math)!=="MATH" || math.getAttribute("xmlns")!=="http://www.w3.org/1998/Math/MathML"
+          || math.getAttributeNames().some(name=>!["xmlns","display"].includes(name))
+          || math.children.length!==1 || math.querySelectorAll("math").length!==0) return null;
+      const semantics=math.children[0];
+      if (tag(semantics)!=="SEMANTICS" || semantics.getAttributeNames().length!==0
+          || semantics.children.length!==2 || tag(semantics.children[0])!=="MROW"
+          || tag(semantics.children[1])!=="ANNOTATION") return null;
+      const annotation=semantics.children[1];
+      if (annotation.getAttribute("encoding")!=="application/x-tex"
+          || annotation.getAttributeNames().length!==1 || annotation.children.length!==0) return null;
+      const nodes=[math,...math.querySelectorAll("*")];
+      if (nodes.length>96 || nodes.some(node=>!allowedMathTags.has(tag(node))
+          || [...node.getAttributeNames()].some(name=>/^on/i.test(name)))) return null;
+      const tex=String(annotation.textContent||"").trim();
+      if (!tex || tex.length>220 || /[\u0000-\u001f\u007f<>]/.test(tex)
+          || /\\(?:html|href|url|includegraphics|require|def|newcommand|renewcommand|gdef|global|write|input|include|openout|read|catcode|special|htmlId|htmlClass|htmlStyle|htmlData)\b/i.test(tex)) return null;
+      const display=math.getAttribute("display")==="block" || !!wrapper.closest?.(".katex-display");
+      return {tex,display,markdown:display ? "\\["+tex+"\\]" : "\\("+tex+"\\)"};
+    };
+    const katexWrappers=[...scope.querySelectorAll(".katex")];
+    const mathNodes=[...scope.querySelectorAll("math")];
+    if (katexWrappers.length!==mathNodes.length || katexWrappers.length>8)
+      return rejectCoverage("structured-coverage-math-identity");
+    for (const wrapper of katexWrappers) {
+      const proof=safeKatexMath(wrapper);
+      if (!proof) return rejectCoverage("structured-coverage-math-unsafe");
+      mathProofs.set(wrapper,proof);
+    }
     const namedControls = new Map([
       ["Enable word wrap","text-overflow-light-20"],["Copy code","square-on-square-light-20"],
       ["Run code","play-light-20"],["Scroll to bottom","arrow-down-lg-light-20"],
@@ -2226,7 +2271,8 @@
       editorExceptions.add(content);
     }
     if ([...scope.querySelectorAll(unsupported)].some(node=>!editorExceptions.has(node))
-        || [...scope.querySelectorAll("strong,b")].some(node => !node.closest("h1,h2,h3,h4,h5,h6"))) return rejectCoverage("structured-coverage-semantic-unsupported");
+        || [...scope.querySelectorAll("strong,b")].some(node => !node.closest("h1,h2,h3,h4,h5,h6")))
+      return rejectCoverage("structured-coverage-semantic-unsupported");
     const structural = [...scope.querySelectorAll(blockSelector)].filter(visible)
       .filter(node => !node.parentElement?.closest("pre,table,blockquote,ul,ol,"+widgetSelector));
     const listRoots=[...scope.querySelectorAll("ul,ol")].filter(node=>!node.parentElement?.closest("ul,ol"));
@@ -2236,9 +2282,16 @@
     if (listRoots.some(root=>!structural.includes(root)))
       return rejectCoverage("structured-coverage-list-scope");
     const listOnly=structural.length===1 && /^(UL|OL)$/.test(tag(structural[0])) && listItems.length>=3;
-    if ((structural.length < 2 && !listOnly) || structural.length > 24
+    const plainText=normalize(scope.innerText||scope.textContent||"");
+    const plainTags=[...scope.querySelectorAll("*")].map(tag);
+    const compactPlain=(structural.length===0 || (structural.length===1 && tag(structural[0])==="P"))
+      && !mathProofs.size && plainText.length>=3 && plainText.length<=180
+      && !/[\r\n]/.test(plainText)
+      && plainText===normalize(scope.textContent||"")
+      && plainTags.every(name=>["DIV","SPAN","P","STRONG","B","EM"].includes(name));
+    if ((structural.length < 2 && !listOnly && !compactPlain) || structural.length > 24
         || !structural.every(node => candidate.contains(node))
-        || !structural.some(node => widgets.has(node) || /^(H[1-6]|TABLE|PRE|BLOCKQUOTE|UL|OL)$/.test(node.tagName))) return rejectCoverage("structured-coverage-block-scope");
+        || (!compactPlain && !structural.some(node => widgets.has(node) || /^(H[1-6]|TABLE|PRE|BLOCKQUOTE|UL|OL)$/.test(node.tagName)))) return rejectCoverage("structured-coverage-block-scope");
     // Text outside a structural block can be an omitted answer component.
     // The only permitted visible exception is local code chrome inside a
     // wrapper that contains exactly one PRE and no other response blocks.
@@ -2285,19 +2338,39 @@
         const parent = node.parentElement;
         if (normalize(node.nodeValue) && parent && visible(parent)
             && !structural.some(block => block.contains(node))
-            && !localCodeChrome(parent)) return rejectCoverage("structured-coverage-uncovered-text");
+            && !localCodeChrome(parent) && !compactPlain) return rejectCoverage("structured-coverage-uncovered-text");
       } else if (node !== scope && node.nodeType === Node.ELEMENT_NODE
           && node.matches("button") && !localCodeChrome(node)) return rejectCoverage("structured-coverage-unowned-control");
       else if (node.childNodes) pending.push(...node.childNodes);
     }
-    const clean = node => String(node?.textContent || "").replace(/[\u200B-\u200D\uFEFF]/g, "")
-      .replace(/\u00a0/g, " ").replace(/[\t\f\v ]+/g, " ").trim();
+    const richInlineText = node => {
+      if (node?.nodeType===Node.TEXT_NODE)
+        return String(node.nodeValue||"").replace(/[\u200B-\u200D\uFEFF]/g,"");
+      if (node?.nodeType!==Node.ELEMENT_NODE) return "";
+      if (node.matches?.(".katex")) return mathProofs.get(node)?.markdown ?? null;
+      if (tag(node)==="MATH" || tag(node)==="SVG") return null;
+      const parts=[...node.childNodes].map(richInlineText);
+      return parts.some(part=>part===null) ? null : parts.join("");
+    };
+    const clean = node => {
+      const value=richInlineText(node);
+      return value===null ? null : String(value).replace(/\u00a0/g," ").replace(/[\t\f\v ]+/g," ").trim();
+    };
     const chunks = [];
     const anchors = [];
     const codeDocuments = [];
+    if (compactPlain && structural.length===0) {
+      const value=clean(scope);
+      if (value===null || value!==plainText || !value) return rejectCoverage("structured-coverage-plain-text");
+      chunks.push(value);
+      anchors.push(normalize(value));
+    }
     const headingInline = node => {
       if (node.nodeType === Node.TEXT_NODE) return String(node.nodeValue || "")
         .replace(/[\u200B-\u200D\uFEFF]/g, "").replace(/\u00a0/g, " ").replace(/[\t\f\v ]+/g, " ");
+      if (node.nodeType===Node.ELEMENT_NODE && node.matches?.(".katex"))
+        return mathProofs.get(node)?.markdown ?? null;
+      if (node.nodeType===Node.ELEMENT_NODE && /^(MATH|SVG)$/.test(tag(node))) return null;
       if (node.nodeType !== Node.ELEMENT_NODE || !/^(SPAN|STRONG|B|H[1-6])$/.test(node.tagName)) return null;
       const parts = [...node.childNodes].map(headingInline);
       if (parts.some(part => part===null)) return null;
@@ -2327,7 +2400,14 @@
         return true;
       }
       if (node.nodeType!==Node.ELEMENT_NODE) return false;
+      if (node.matches?.(".katex")) {
+        const proof=mathProofs.get(node);
+        if (!proof) return false;
+        segments.push({kind:"text",value:proof.markdown});
+        return true;
+      }
       const name=tag(node);
+      if (/^(MATH|SVG)$/.test(name)) return false;
       if (/^(UL|OL)$/.test(name)) {
         if (/^(P|SPAN)$/.test(parentTag) || !listVisible(node)) return false;
         segments.push({kind:"list",node});
@@ -2410,10 +2490,13 @@
         const values = rows.map(row => row.map((cell, index) => {
           const align = String(cell.style?.textAlign || cell.getAttribute("align") || "").trim().toLowerCase();
           if (["left","center","right"].includes(align)) columns[index].add(align);
-          const value = clean(cell).replace(/\s*\n\s*/g, " ");
-          if (value) anchors.push(normalize(value));
-          return value.replace(/\|/g, "\\|");
+          const value = clean(cell);
+          if (value===null) return null;
+          const flattened=value.replace(/\s*\n\s*/g," ");
+          if (flattened) anchors.push(normalize(flattened));
+          return flattened.replace(/\|/g,"\\|");
         }));
+        if (values.some(row=>row.some(value=>value===null))) return rejectCoverage("structured-coverage-table-math-unsafe");
         const markers = columns.map(column => column.size === 1
           ? ({left:":---",center:":---:",right:"---:"})[[...column][0]] : "---");
         const rowText = row => "| " + row.join(" | ") + " |";
@@ -2421,6 +2504,7 @@
       } else {
         if (block.querySelector("br,pre,table,blockquote,ul,ol")) return rejectCoverage("structured-coverage-prose-shape");
         const value = clean(block);
+        if (value===null) return rejectCoverage("structured-coverage-math-unsafe");
         if (!value || /[\r\n]/.test(value)) return rejectCoverage("structured-coverage-prose-shape");
         anchors.push(normalize(value));
         if (tag === "BLOCKQUOTE") {
@@ -2437,7 +2521,7 @@
       }
     }
     const markdown = chunks.join("\n\n");
-    return markdown.length <= 1024 && anchors.length >= 3 && anchors.every(Boolean)
+    return markdown.length <= 1024 && anchors.length >= (compactPlain ? 1 : 3) && anchors.every(Boolean)
       ? {markdown, anchors, codeDocuments, hasTable:structural.some(block=>block.tagName==="TABLE"),
         hasLists:structural.some(block=>/^(UL|OL)$/.test(block.tagName))}
       : rejectCoverage("structured-coverage-bounds",null);
@@ -2456,7 +2540,12 @@
         || match[3] !== expected.codeDocuments[index].body)) return null;
       let cursor = 0;
       const parts = [];
-      const prose = text => {
+      const prose = value => {
+        const text=String(value||"")
+          .replace(/\\\[([\s\S]*?)\\\]/g,(_,tex)=>"\u0000math-block:"+normalize(tex)+"\u0000")
+          .replace(/\$\$([\s\S]*?)\$\$/g,(_,tex)=>"\u0000math-block:"+normalize(tex)+"\u0000")
+          .replace(/\\\(([\s\S]*?)\\\)/g,(_,tex)=>"\u0000math-inline:"+normalize(tex)+"\u0000")
+          .replace(/\$([^$\n]+)\$/g,(_,tex)=>"\u0000math-inline:"+normalize(tex)+"\u0000");
         const lines=text.split("\n");
         const listEntries=expected.hasLists ? lines.map(rawLine => {
           const match=rawLine.match(/^([ \t]*)([-+*]|\d{1,3}[.)])[ \t]+(.+)$/);
@@ -3049,7 +3138,19 @@
       if (structured) rememberNativeStructuredAbortGate(active,streamId,reason,stage);
       return null;
     };
-    const scope=active?.nativeVerifiedReplyScope;
+    const rolelessProof = structured
+      ? verifiedRolelessRichAbortCandidate(active,current) : null;
+    // The current ChatGPT web renderer may omit selection Message IDs while
+    // still exposing a fresh user/assistant H4 pair, one immediate assistant
+    // DIV, and a new reply-level toolbar. That narrow roleless topology is an
+    // independent request-local identity lane; the structured serializer and
+    // same-stream source coverage below remain mandatory.
+    const rolelessIdentity = Boolean(rolelessProof?.rolelessRichVerified
+      && rolelessProof.node===current?.latest
+      && current?.latest===current?.rolelessHeading?.nextElementSibling
+      && current.latest.closest?.("main,[role='main'],#thread")===current.rolelessRoot);
+    const scope=active?.nativeVerifiedReplyScope?.isConnected
+      ? active.nativeVerifiedReplyScope : rolelessIdentity ? current.latest : null;
     const terminalAt=Number(active?.networkTerminalAt||0);
     const errorAt=Number(active?.networkTerminalTransportErrorAt||0);
     const error=String(active?.networkTerminalTransportErrorReason||"");
@@ -3061,8 +3162,9 @@
     ]);
     if(generating || upstreamStillWorking() || promptStillPresent(active))
       return reject("structured-request-active",1);
-    if(!active?.nativeMessageIdentityBound
+    if((!active?.nativeMessageIdentityBound
         || active.nativeMessageIdentityReason!=="verified-native-message-id")
+        && !rolelessIdentity)
       return reject("structured-identity-unverified",2);
     if(!scope?.isConnected
         || (!structured && current?.reason!=="fresh-roleless-short-answer-v245")
@@ -3085,9 +3187,10 @@
         || error!=="network-observer-read-AbortError"
         || Number(active.networkStreamResponseStatus||0)!==200)
       return reject("structured-transport-unverified",6);
+    const sourceTextLimit=structured ? 220 : 180;
     if(text.length<3 || text.length>220
-        || terminalText.length<3 || terminalText.length>180
-        || observed.length<3 || observed.length>180)
+        || terminalText.length<3 || terminalText.length>sourceTextLimit
+        || observed.length<3 || observed.length>sourceTextLimit)
       return reject("structured-text-bounds-unverified",7);
     if((!structured && !shortRolelessSourceOverlap(text,terminalText))
         || (!structured && !shortRolelessSourceOverlap(text,observed))
@@ -3095,11 +3198,12 @@
         || (active.promptNormalized && text.length>20
           && text.includes(active.promptNormalized.slice(0,100))))
       return reject("structured-text-integrity-unverified",8);
-    const identity=identityHelper?.resolveRequest?.(active,current.latest,document,visible);
-    if(!identity?.ok || identity.node!==scope || identity.candidate_count!==1
+    const identity=rolelessIdentity ? null
+      : identityHelper?.resolveRequest?.(active,current.latest,document,visible);
+    if (!rolelessIdentity && (!identity?.ok || identity.node!==scope || identity.candidate_count!==1
         || (projection && (identity.heading!==current.rolelessHeading
           || (current.latest.getAttribute("data-response-body")!==null
-            && identity.id!==current.latest.getAttribute("data-response-body")))))
+            && identity.id!==current.latest.getAttribute("data-response-body"))))))
       return reject("structured-live-identity-unverified",9);
     const scopeText=normalize(scope.innerText||scope.textContent||"");
     if(!scopeText || !scopeText.includes(text))
@@ -3119,7 +3223,9 @@
       proof.responseBodyId=identity.id;
     return {node:projection?scope:current.latest,scope,text,terminalText,observed,streamId,
       terminalSource,error,structured:proof,
-      reason:proof ? "verified-native-message-id-structured-aborted-sse-v291" : "verified-native-message-id-aborted-sse-v291"};
+      reason:proof ? (rolelessIdentity ? "verified-roleless-turn-structured-aborted-sse-v1"
+        : "verified-native-message-id-structured-aborted-sse-v291")
+        : "verified-native-message-id-aborted-sse-v291"};
   }
 
   // v246: The redesigned roleless page puts a COMPLETE rich assistant DIV

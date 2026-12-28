@@ -511,6 +511,29 @@ def test_v291_native_identity_aborted_sse_recovery_has_explicit_terminal_and_fin
     assert image_intent.rstrip().endswith("true);\n  }")
 
 
+def test_roleless_current_ui_structured_abort_uses_turn_boundary_and_same_stream_proof():
+    request = read("chrome_extension/content_request_v6.js")
+    regression = read("tests/native_compact_structured_abort_v291.mjs")
+    assert "const rolelessProof = structured" in request
+    assert "verifiedRolelessRichAbortCandidate(active,current)" in request
+    assert "rolelessProof?.rolelessRichVerified" in request
+    assert "&& !rolelessIdentity" in request
+    assert "const sourceTextLimit=structured ? 220 : 180" in request
+    assert "verified-roleless-turn-structured-aborted-sse-v1" in request
+    assert "structuredNativeSourceCovers(proof.expected,active.networkTerminalText)" in request
+    assert "structuredNativeSourceCovers(proof.expected,active.networkObservedText)" in request
+    assert "safeKatexMath" in request
+    assert 'annotation.getAttribute("encoding")!=="application/x-tex"' in request
+    assert "structured-coverage-math-unsafe" in request
+    assert "math-inline:" in request and "math-block:" in request
+    assert "math:true" in regression
+    assert "const compactPlain=" in request
+    assert "structured-coverage-plain-text" in request
+    assert "plainOnly:true" in regression
+    assert "rolelessIdentity:true" in regression
+    assert "without an external reply-level toolbar remains fail-closed" in regression
+
+
 def test_nonstream_worker_error_persists_terminal_with_original_prompt_mode():
     """8112: Broker released chat.error, but a NameError left history running."""
     import ast

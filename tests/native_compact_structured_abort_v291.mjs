@@ -9,9 +9,12 @@ const helperStart=source.indexOf("  function nativeCompactStructuredMarkdown(");
 const gateEnd=source.indexOf("  // v246:",gateStart);
 const boundaryStart=source.indexOf("  function replyScopeForFinishAction(");
 const boundaryEnd=source.indexOf("  // Request-scoped native reply binding",boundaryStart);
-assert.ok(gateStart>0 && gateEnd>gateStart);
+const rolelessStart=source.indexOf("  function verifiedRolelessRichAbortCandidate(");
+const rolelessEnd=source.indexOf("  // #554:",rolelessStart);
+assert.ok(gateStart>0 && gateEnd>gateStart && rolelessStart>0 && rolelessEnd>rolelessStart);
 const gateSource=source.slice(helperStart<0?gateStart:helperStart,gateEnd);
 const boundary=source.slice(boundaryStart,boundaryEnd);
+const roleless=source.slice(rolelessStart,rolelessEnd);
 
 class Text {
   constructor(value){this.nodeType=3;this.nodeValue=value;this.parentElement=null;}
@@ -95,7 +98,12 @@ function exactModernWidgetWithHiddenDecoration(){
 
 const markdown="# **Check**\n\n| Name | Value |\n| --- | --- |\n| A | 7 |\n\n```python\nprint(7)\n```\n\n> Verified\n\nEND-TEST-17";
 const nestedListMarkdown="1. Ordered parent\n   - nested bullet A\n   - nested bullet B\n   1. nested ordered child\n   2. nested ordered child two\n2. Second parent";
-function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=false,modernWidget=false,sharedOwner=false,nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={},scopeStyle={},outside=true,early=false,foreign=false,old=false,network=markdown,terminal=markdown,markAt=140,errorAt=150,extra=false,badgeLabel="Python",unrelatedInline=false}={}){
+const mathSlash=String.fromCharCode(92);
+const markdownWithMath=markdown.replace("| Name | Value |",
+  "Inline formula: $a^2+b^2=c^2$\n\nDisplay formula:\n\n"
+    +mathSlash+"[\n"+mathSlash+"sum_{i=1}^{n} i = "+mathSlash+"frac{n(n+1)}{2}\n"+mathSlash+"]"
+    +"\n\n| Name | Value |");
+function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=false,modernWidget=false,sharedOwner=false,rolelessIdentity=false,plainOnly=false,math=false,mathUnsafe=false,nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={},scopeStyle={},outside=true,early=false,foreign=false,old=false,network=markdown,terminal=markdown,markAt=140,errorAt=150,extra=false,badgeLabel="Python",unrelatedInline=false}={}){
   const id="2115ac8a-f0a0-4d81-a392-a8e02bbc9971";
   const user=new El("h4",{"data-conversation-role":"user"},["You said:"]);
   const heading=new El("h4",{"data-conversation-role":"assistant"},["ChatGPT said:"]);
@@ -121,6 +129,21 @@ function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=fal
     ])])])]),
     listTextItem("Second parent"),
   ]);
+  const katex=(tex,display=false,encoding="application/x-tex")=>{
+    const math=new El("math",{xmlns:"http://www.w3.org/1998/Math/MathML",...(display?{display:"block"}:{})},[
+      new El("semantics",{},[new El("mrow",{},[new El("mi",{},["x"])]),
+        new El("annotation",{encoding},[tex])])
+    ]);
+    return new El("span",{class:"katex"},[
+      new El("span",{class:"katex-mathml"},[math]),
+      new El("span",{class:"katex-html","aria-hidden":"true"},[new El("svg",{},[])])
+    ]);
+  };
+  const mathBlocks=math ? [
+    new El("p",{},["Inline formula: ",katex("a^2+b^2=c^2")]),
+    new El("p",{},["Display formula:"]),
+    new El("p",{},[new El("span",{class:"katex-display"},[katex("\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}",true,mathUnsafe?"text/plain":"application/x-tex")])])
+  ] : [];
   if(listUnsafe) list.children[0].append(new El("a",{href:"https://example.org/unsafe"},["unsafe link"]));
   if(tableOnly) for(const row of table.children) for(const cell of row.children) {
     const text=cell.textContent;
@@ -130,20 +153,23 @@ function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=fal
     ]));
   }
   const modern=modernWidget ? exactModernWidgetWithHiddenDecoration() : null;
-  const dilChildren=tableOnly ? [table,tail] : listOnly
+  const dilChildren=tableOnly ? [table,tail] : plainOnly
+    ? [new El("div",{},["OK."])] : listOnly
     ? [list,...(listOrphan?[new El("li",{},["orphan list item"])]:[])]
-    : [title,table,modern ? modern.widget : new El("div",{},[
+    : [title,...mathBlocks,table,modern ? modern.widget : new El("div",{},[
         new El("div",{},[new El("span",{},[badgeLabel]),innerCopy]),code,innerOther,
         ...(unrelatedInline?[new El("span",{},["unrelated inline text"])]:[])
       ]),quote,tail];
   const dil=new El("div",{"data-dil-message-id":id,...(modern?{"data-dil-response":""}:{})},dilChildren);
-  const scope=new El("div",{"data-chatgpt-selection-message-id":id},
+  const scope=new El("div",rolelessIdentity?{}:{"data-chatgpt-selection-message-id":id},
     [new El("div",{"data-markdown-text-style":"assistant-message"},[dil])]);
   scope.style=scopeStyle;
   const selected=nested?new El("div",wrapperAttrs,[scope,...(wrapperExtra?[wrapperExtra]:[])]):scope;
   if(nested)selected.style=wrapperStyle;
-  const wrap=new El("article",{"data-chatgpt-search-message-ids":id},
-    early?[heading,outerCopy,selected]:outside?[heading,selected,outerCopy]:[heading,selected]);
+  const wrap=new El(rolelessIdentity?"div":"article",
+    rolelessIdentity?{}:{"data-chatgpt-search-message-ids":id},
+    rolelessIdentity?[heading,selected]:early?[heading,outerCopy,selected]
+      :outside?[heading,selected,outerCopy]:[heading,selected]);
   let shared=null;
   if(sharedOwner) {
     // The real turn toolbar is outside the exact assistant selection but
@@ -151,6 +177,11 @@ function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=fal
     if(outside && !early) wrap.childNodes.splice(wrap.childNodes.indexOf(outerCopy),1);
     delete outerCopy.attrs["data-testid"];
     shared=new El("div",{"data-talvt-turn-state":"complete"},[user,wrap,...(outside&&!early?[outerCopy]:[])]);
+  } else if(rolelessIdentity) {
+    // Current roleless ChatGPT renderer: fresh user/assistant H4 pair, exact
+    // assistant DIV sibling, and external toolbar in one turn-state owner.
+    delete outerCopy.attrs["data-testid"];
+    shared=new El("div",{"data-talvt-turn-state":"complete"},[user,wrap,...(outside?[outerCopy]:[])]);
   }
   const main=new El("main",{},shared?[shared]:[new El("article",{},[user]),wrap]);
   if (extra) wrap.append(new El("p",{},["uncovered late block"]));
@@ -173,12 +204,23 @@ function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=fal
     transientText:()=>false,internalToolPayload:()=>false,
     turnFollows:(a,b)=>flatten().indexOf(a)<flatten().indexOf(b),
     responseFinishActions:()=>[...(tableOnly?[]:modern?modern.buttons:[innerCopy,innerOther]),...(outside||early?[outerCopy]:[])],
-    shortRolelessSourceOverlap:(a,b)=>a.includes(b),
+    shortRolelessSourceOverlap:(a,b)=>{
+      if(!rolelessIdentity)return a.includes(b);
+      const clean=value=>String(value||"")
+        .replace(/^\s*\d+[.)]\s+/gm,"")
+        .replace(/^\s*[-*+]\s+/gm,"")
+        .replace(/\s+/g," ").trim();
+      const left=clean(a).replace(/\s+/g,""),right=clean(b).replace(/\s+/g,"");
+      if(left.includes(right) || right.includes(left))return true;
+      const width=right.length>=12?8:right.length;
+      for(let i=0;i+width<=right.length;i+=1)if(left.includes(right.slice(i,i+width)))return true;
+      return false;
+    },
   };
   vm.runInNewContext(identitySource,ctx);
-  vm.runInNewContext(boundary+gateSource+"\nthis.verify=verifiedNativeIdentityAbortedShortCandidate;"+
+  vm.runInNewContext(boundary+gateSource+roleless+"\nthis.verify=verifiedNativeIdentityAbortedShortCandidate;"+
     (helperStart>=0?"this.capture=structuredNativeCaptureMatches;this.ack=structuredNativeAckMatches;this.rememberGate=typeof rememberNativeStructuredAbortGate==='function'?rememberNativeStructuredAbortGate:null;"+
-      "this.openSettlement=structuredAbortSettlementWindow;this.pendingSettlement=structuredAbortSettlementPending;":""),ctx);
+      "this.openSettlement=structuredAbortSettlementWindow;this.pendingSettlement=structuredAbortSettlementPending;":"" )+"this.roleless=verifiedRolelessRichAbortCandidate;",ctx);
   const active={requestId:"own-test",submitStartedAt:100,baselineCapturedAt:99,networkStreamSeen:true,
     networkObservedAt:130,networkTerminalText:terminal,networkObservedText:network,
     networkTerminalAt:markAt,networkTerminalTransportErrorAt:errorAt,
@@ -187,8 +229,9 @@ function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=fal
     networkTerminalStreamId:"stream",networkStreamResponseId:"stream",networkUnverifiedStreamId:"stream",
     baselineNativeMessageIds:new Set(old?[id]:[]),baselineNativeSelectionNodes:new Set(),
     baselineRolelessHeadings:new Set(),baselineFinishActions:new Set(),
-    nativeMessageIdentityBound:true,nativeMessageIdentityReason:"verified-native-message-id",
-    nativeVerifiedReplyScope:scope,options:{},promptNormalized:"an independent long request prompt"};
+    nativeMessageIdentityBound:!rolelessIdentity,
+    nativeMessageIdentityReason:rolelessIdentity?"no-new-assistant-id":"verified-native-message-id",
+    nativeVerifiedReplyScope:rolelessIdentity?null:scope,options:{},promptNormalized:"an independent long request prompt"};
   const current={reason:"fresh-roleless-compact-div-v248",latest:selected,isNew:true,text:selected.innerText,
     rolelessHeading:heading,rolelessUserHeading:user,rolelessRoot:main};
   return {ctx,active,current,outerCopy,scope,tail,shared,verify:()=>ctx.verify(active,current,false)};
@@ -218,6 +261,59 @@ const nestedListProof=nestedList.verify();
 assert.ok(nestedListProof?.structured,"a fully covered nested list can prove an aborted structured response");
 assert.equal(nestedListProof.structured.expected.markdown,nestedListMarkdown);
 assert.equal(nestedList.ctx.capture(nestedListProof.structured,nestedListMarkdown),true);
+// The deployed ChatGPT UI can omit selection Message IDs. A fresh user/assistant
+// heading pair, exact sibling reply DIV, external turn toolbar and complete
+// same-stream structural coverage provide a separate bounded identity lane.
+const rolelessNestedList=fixture({listOnly:true,rolelessIdentity:true,
+  network:nestedListMarkdown,terminal:nestedListMarkdown});
+const rolelessCandidate=rolelessNestedList.ctx.roleless(rolelessNestedList.active,rolelessNestedList.current);
+const rolelessFacts=(()=>{
+  const {active,current,ctx}=rolelessNestedList;
+  return {reason:current.reason,heading:current.rolelessHeading?.isConnected,
+    userHeading:current.rolelessUserHeading?.isConnected,latest:current.latest?.isConnected,
+    root:!!current.rolelessRoot,userBefore:ctx.turnFollows(current.rolelessUserHeading,current.rolelessHeading),
+    assistantBefore:ctx.turnFollows(current.rolelessHeading,current.latest),
+    immediateSibling:current.latest===current.rolelessHeading?.nextElementSibling,
+    latestRoot:current.latest.closest("main,[role='main'],#thread")===current.rolelessRoot,
+    baselineUser:active.baselineRolelessHeadings.has(current.rolelessUserHeading),
+    baselineAssistant:active.baselineRolelessHeadings.has(current.rolelessHeading),
+    finishActions:ctx.responseFinishActions().length,
+    overlap:ctx.shortRolelessSourceOverlap(current.text,active.networkObservedText),
+    prompt:ctx.promptStillPresent(active),upstream:ctx.upstreamStillWorking()};
+})();
+assert.ok(rolelessCandidate?.rolelessRichVerified,
+  "roleless current-UI candidate must have fresh headings, immediate reply DIV and new toolbar; facts="
+    +JSON.stringify(rolelessFacts));
+const rolelessNestedProof=rolelessNestedList.verify();
+assert.ok(rolelessNestedProof?.structured,
+  "roleless current-UI nested lists require fresh turn-boundary and same-stream structure proof; gate="
+    +String(rolelessNestedList.active.nativeStructuredAbortReason||"not-reached"));
+assert.equal(rolelessNestedProof.reason,"verified-roleless-turn-structured-aborted-sse-v1");
+assert.equal(rolelessNestedProof.structured.expected.markdown,nestedListMarkdown);
+assert.equal(rolelessNestedList.ctx.capture(rolelessNestedProof.structured,nestedListMarkdown),true);
+const rolelessPlain=fixture({plainOnly:true,rolelessIdentity:true,network:"OK.",terminal:"OK."});
+const rolelessPlainProof=rolelessPlain.verify();
+assert.ok(rolelessPlainProof?.structured,
+  "short plain roleless DIV replies with exact turn ownership and toolbar should recover");
+assert.equal(rolelessPlainProof.structured.expected.markdown,"OK.");
+assert.equal(rolelessPlain.ctx.capture(rolelessPlainProof.structured,"OK."),true);
+const rolelessMath=fixture({math:true,rolelessIdentity:true,network:markdownWithMath,terminal:markdownWithMath});
+const rolelessMathCandidate=rolelessMath.ctx.roleless(rolelessMath.active,rolelessMath.current);
+assert.ok(rolelessMathCandidate?.rolelessRichVerified,
+  "MathML reply must still have fresh roleless turn ownership and source overlap");
+const rolelessMathProof=rolelessMath.verify();
+assert.ok(rolelessMathProof?.structured,
+  "roleless replies with safe KaTeX MathML annotation and matching same-stream TeX should recover; gate="
+    +String(rolelessMath.active.nativeStructuredAbortReason||"not-reached"));
+assert.equal(rolelessMathProof.structured.expected.markdown.includes("a^2+b^2=c^2"),true);
+assert.equal(rolelessMathProof.structured.expected.markdown.includes("sum_{i=1}^{n} i"),true);
+assert.equal(rolelessMath.ctx.capture(rolelessMathProof.structured,rolelessMathProof.structured.expected.markdown),true);
+assert.equal(fixture({math:true,mathUnsafe:true,rolelessIdentity:true,
+  network:markdownWithMath,terminal:markdownWithMath}).verify(),null,
+  "MathML without the exact application/x-tex annotation remains fail-closed");
+assert.equal(fixture({listOnly:true,rolelessIdentity:true,outside:false,
+  network:nestedListMarkdown,terminal:nestedListMarkdown}).verify(),null,
+  "roleless identity without an external reply-level toolbar remains fail-closed");
 const nestedIndentEquivalent=nestedListMarkdown.replaceAll("   ","  ");
 assert.ok(fixture({listOnly:true,network:nestedIndentEquivalent,terminal:nestedIndentEquivalent}).verify()?.structured,
   "equivalent two-space Markdown indentation preserves nested list semantics");
