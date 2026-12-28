@@ -94,7 +94,8 @@ function exactModernWidgetWithHiddenDecoration(){
 }
 
 const markdown="# **Check**\n\n| Name | Value |\n| --- | --- |\n| A | 7 |\n\n```python\nprint(7)\n```\n\n> Verified\n\nEND-TEST-17";
-function fixture({tableOnly=false,modernWidget=false,sharedOwner=false,nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={},scopeStyle={},outside=true,early=false,foreign=false,old=false,network=markdown,terminal=markdown,markAt=140,errorAt=150,extra=false,badgeLabel="Python",unrelatedInline=false}={}){
+const nestedListMarkdown="1. Ordered parent\n   - nested bullet A\n   - nested bullet B\n   1. nested ordered child\n   2. nested ordered child two\n2. Second parent";
+function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=false,modernWidget=false,sharedOwner=false,nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={},scopeStyle={},outside=true,early=false,foreign=false,old=false,network=markdown,terminal=markdown,markAt=140,errorAt=150,extra=false,badgeLabel="Python",unrelatedInline=false}={}){
   const id="2115ac8a-f0a0-4d81-a392-a8e02bbc9971";
   const user=new El("h4",{"data-conversation-role":"user"},["You said:"]);
   const heading=new El("h4",{"data-conversation-role":"assistant"},["ChatGPT said:"]);
@@ -109,6 +110,20 @@ function fixture({tableOnly=false,modernWidget=false,sharedOwner=false,nested=fa
   const outerCopy=new El("button",{"aria-label":"Copy","data-testid":"copy-turn-action-button"});
   const quote=new El("blockquote",{},[new El("p",{},["Verified"])]);
   const tail=new El("p",{},["END-TEST-17"]);
+  const list=new El("ol",{},[
+    new El("li",{},["Ordered parent",
+      new El("ul",{},[
+        new El("li",{},["nested bullet A"]),
+        new El("li",{},["nested bullet B"]),
+      ]),
+      new El("ol",{},[
+        new El("li",{},["nested ordered child"]),
+        new El("li",{},["nested ordered child two"]),
+      ]),
+    ]),
+    new El("li",{},["Second parent"]),
+  ]);
+  if(listUnsafe) list.children[0].append(new El("a",{href:"https://example.org/unsafe"},["unsafe link"]));
   if(tableOnly) for(const row of table.children) for(const cell of row.children) {
     const text=cell.textContent;
     cell.childNodes=[];
@@ -117,9 +132,13 @@ function fixture({tableOnly=false,modernWidget=false,sharedOwner=false,nested=fa
     ]));
   }
   const modern=modernWidget ? exactModernWidgetWithHiddenDecoration() : null;
-  const dil=new El("div",{"data-dil-message-id":id,...(modern?{"data-dil-response":""}:{})},tableOnly?[table,tail]:[title, table,
-    modern ? modern.widget : new El("div",{},[new El("div",{},[new El("span",{},[badgeLabel]),innerCopy]),code,innerOther,
-      ...(unrelatedInline?[new El("span",{},["unrelated inline text"])]:[])]),quote,tail]);
+  const dilChildren=tableOnly ? [table,tail] : listOnly
+    ? [list,...(listOrphan?[new El("li",{},["orphan list item"])]:[])]
+    : [title,table,modern ? modern.widget : new El("div",{},[
+        new El("div",{},[new El("span",{},[badgeLabel]),innerCopy]),code,innerOther,
+        ...(unrelatedInline?[new El("span",{},["unrelated inline text"])]:[])
+      ]),quote,tail];
+  const dil=new El("div",{"data-dil-message-id":id,...(modern?{"data-dil-response":""}:{})},dilChildren);
   const scope=new El("div",{"data-chatgpt-selection-message-id":id},
     [new El("div",{"data-markdown-text-style":"assistant-message"},[dil])]);
   scope.style=scopeStyle;
@@ -195,6 +214,34 @@ assert.equal(mismatchedModernStream.verify(),null);
 const mismatchedModernIdentity=fixture({modernWidget:true});
 mismatchedModernIdentity.active.nativeMessageIdentityBound=false;
 assert.equal(mismatchedModernIdentity.verify(),null);
+
+const nestedList=fixture({listOnly:true,network:nestedListMarkdown,terminal:nestedListMarkdown});
+const nestedListProof=nestedList.verify();
+assert.ok(nestedListProof?.structured,"a fully covered nested list can prove an aborted structured response");
+assert.equal(nestedListProof.structured.expected.markdown,nestedListMarkdown);
+assert.equal(nestedList.ctx.capture(nestedListProof.structured,nestedListMarkdown),true);
+const nestedIndentEquivalent=nestedListMarkdown.replaceAll("   ","  ");
+assert.ok(fixture({listOnly:true,network:nestedIndentEquivalent,terminal:nestedIndentEquivalent}).verify()?.structured,
+  "equivalent two-space Markdown indentation preserves nested list semantics");
+const nestedMarkerEquivalent=nestedListMarkdown
+  .replace("   - nested bullet A","   * nested bullet A")
+  .replace("   - nested bullet B","   + nested bullet B")
+  .replace("   1. nested ordered child","   1) nested ordered child")
+  .replace("   2. nested ordered child two","   2) nested ordered child two");
+assert.ok(fixture({listOnly:true,network:nestedMarkerEquivalent,terminal:nestedMarkerEquivalent}).verify()?.structured,
+  "equivalent unordered and ordered Markdown markers preserve list semantics");
+for(const wrong of [
+  nestedListMarkdown.replace("   - nested bullet A","- nested bullet A"),
+  nestedListMarkdown.replace("nested bullet A","nested bullet X"),
+  nestedListMarkdown.replace("   - nested bullet A\n   - nested bullet B","   - nested bullet B\n   - nested bullet A"),
+  nestedListMarkdown.replace("   - nested bullet A","      - nested bullet A"),
+  nestedListMarkdown.replace("   - nested bullet A","   1. nested bullet A"),
+]) assert.equal(fixture({listOnly:true,network:wrong,terminal:wrong}).verify(),null,
+  "mismatched list nesting, order, marker type or text must not prove completion");
+assert.equal(fixture({listOnly:true,listUnsafe:true,network:nestedListMarkdown,terminal:nestedListMarkdown}).verify(),null,
+  "links inside a compact list are not accepted by the plain-text list proof");
+assert.equal(fixture({listOnly:true,listOrphan:true,network:nestedListMarkdown,terminal:nestedListMarkdown}).verify(),null,
+  "orphan list items outside a list container are rejected");
 
 const good=fixture();
 const proof=good.verify();
