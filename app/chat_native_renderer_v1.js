@@ -1882,7 +1882,7 @@
       label ||= part.label;
       toolbar ||= part.toolbar;
     }
-    if(label && (label.length>32 || /\s/.test(label) || !normalizeCodeLanguage(label)))return null;
+    if(label && (label.length>32 || !normalizeCodeLanguage(label)))return null;
     if(!plainWrapper && (pre || toolbar))return null;
     return {pre,label,toolbar,run};
   }
