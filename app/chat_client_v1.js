@@ -8624,10 +8624,13 @@
           (operation === "read-worker" ? item.source === "worker-journal" : item.source !== "worker-journal"));
         return requestId ? row?.text || "" : "";
       }
-      // The native sidecar must not overwrite a subsequently recovered Worker
-      // journal checkpoint for this exact request.
-      if (operation === "save" && rows.some(row => matches(row) && row.source === "worker-journal")) return "";
-      const keep = rows.filter(row => !matches(row));
+      // Keep these independent: a terminal Worker checkpoint may be only a
+      // fragment of the reply (e.g. "#"), while the interrupted sidecar has
+      // already displayed more text. Neither is verified final and neither
+      // should erase or masquerade as the other.
+      const keep = rows.filter(row => !matches(row) ||
+        (operation === "save" && row.source === "worker-journal") ||
+        (operation === "save-worker" && row.source !== "worker-journal"));
       if (operation === "save-worker" && requestId && typeof root === "string" && root) {
         const text = root.slice(0,32000);
         if (text) keep.push({owner,scope:state.storageKey,conversationId,requestId,text,
