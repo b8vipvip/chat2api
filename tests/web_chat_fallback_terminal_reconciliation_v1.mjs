@@ -19,6 +19,7 @@ function setup(payload,scenario={}) {
  let saves=0, renders=0;
  const node={classList:{add(){},remove(){}},focus(){},setAttribute(){}};
  const state={voiceActive:false,webChatKeyId:'key-a',webChatScopes:['chat','models'],user:{user_id:'user-a'},storageKey:'scope-a',conversations:[conversation],selectedModel:'model',models:[{id:'model',capabilities:['text']}],pendingImages:[],pendingImagesConversationId:'',pendingFiles:[],pendingFilesConversationId:''};
+ if(scenario.missingCollection)delete state.conversations;
  const frames=[`data: ${JSON.stringify({choices:[{delta:{content:fallback}}]})}`, scenario.frame??exactFrame, 'data: [DONE]'];
  const body=new ReadableStream({start(c){c.enqueue(new TextEncoder().encode(frames.join('\r\n\r\n')+'\r\n\r\n'));c.close();}});
  const cx={state,currentConversation:()=>conversation,window:{Chat2APIStreamRecoveryV1:{createRequestId:()=>rid}},apiJson:async()=>({user:{user_id:'user-a'}}),
@@ -36,4 +37,5 @@ for(const [name,change,scenario] of [
  ['wrong request',{request_id:'req_other'},{}],['not terminal',{terminal:false},{}],['completed must not overwrite fallback',{status:'completed',response_text:'unproven'},{}],['unknown status',{status:'else'},{}],['http denial',{}, {ok:false}],['offline',{}, {throwFetch:true}],['owner changed',{}, {mutate:s=>{s.user={user_id:'different'}}}],['scope changed',{}, {mutate:s=>{s.storageKey='scope-b'}}],['message deleted',{}, {mutate:(_s,c)=>{c.messages.pop()}}],['identity changed',{}, {mutate:(_s,c)=>{c.messages.at(-1).requestId='req_new'}}],
 ]){const item=setup({...terminal,...change},scenario);const r=await item.run();assert.equal(item.calls.length,2,name);assert.equal(item.previews.length,0,name);if(name!=='message deleted'){assert.equal(r.message.pending,false,name);assert.equal(r.message.recoveryStatus,'error',name);assert.equal(r.message.content,fallback,name);}}
 for(const [name,frame] of [['wrong request fallback',exactFrame.replace(rid,'req_other')],['no marker',`data: ${JSON.stringify({choices:[{finish_reason:'stop',delta:{}}]})}`]]){const item=setup(terminal,{frame});const r=await item.run();assert.equal(item.calls.length,1,name);assert.equal(item.previews.length,0,name);assert.equal(r.message.pending,false,name);}
-console.log('fallback exact-owner canonical status and 12 negative paths passed');
+const missing=setup(terminal,{missingCollection:true});const missingResult=await missing.run();assert.equal(missing.calls.length,1,'uninitialized collection must not query the archive');assert.equal(missing.previews.length,0);assert.equal(missingResult.message.recoveryStatus,'error');
+console.log('fallback exact-owner canonical status and 13 negative paths passed');

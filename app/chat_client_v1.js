@@ -7810,10 +7810,11 @@
     const requestId = assistant?.requestId;
     const sameFailure = () => ownsFailedRecoveryPreview(conversation, assistant, owner, storageKey, requestId)
       && assistant.pending === false && assistant.recoveryStatus === "error";
-    if (!sameFailure()) return;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000);
+    let timeout = null;
     try {
+      if (!sameFailure()) return;
+      const controller = new AbortController();
+      timeout = setTimeout(() => controller.abort(), 10000);
       const response = await fetch("/api/user/chat/requests/" + encodeURIComponent(requestId) + "/recovery",
         {method:"GET",credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"},signal:controller.signal});
       if (!response.ok || controller.signal.aborted || !sameFailure()) return;
@@ -7832,7 +7833,7 @@
         if (currentConversation()?.id === conversation.id) renderMessages();
       }
     } catch (_) { /* Keep the known failure; the user may explicitly recover later. */ }
-    finally { clearTimeout(timeout); }
+    finally { if (timeout !== null) clearTimeout(timeout); }
   }
 
   function recoveryStatusLabel(status) {
@@ -8725,7 +8726,8 @@
   function ownsFailedRecoveryPreview(conversation, assistant, owner, storageKey, requestId) {
     return Boolean(owner && storageKey && requestId && owner === state.user?.user_id &&
       storageKey === state.storageKey && assistant?.role === "assistant" && assistant.requestId === requestId &&
-      state.conversations.includes(conversation) && conversation.messages.includes(assistant));
+      Array.isArray(state.conversations) && state.conversations.includes(conversation) &&
+      Array.isArray(conversation?.messages) && conversation.messages.includes(assistant));
   }
 
   function rememberFailedRecoveryPreview(conversation, assistant, payload, owner, storageKey) {
