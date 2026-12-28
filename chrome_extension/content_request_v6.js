@@ -2282,9 +2282,16 @@
     if (listRoots.some(root=>!structural.includes(root)))
       return rejectCoverage("structured-coverage-list-scope");
     const listOnly=structural.length===1 && /^(UL|OL)$/.test(tag(structural[0])) && listItems.length>=3;
-    if ((structural.length < 2 && !listOnly) || structural.length > 24
+    const plainText=normalize(scope.innerText||scope.textContent||"");
+    const plainTags=[...scope.querySelectorAll("*")].map(tag);
+    const compactPlain=(structural.length===0 || (structural.length===1 && tag(structural[0])==="P"))
+      && !mathProofs.size && plainText.length>=3 && plainText.length<=180
+      && !/[\\r\\n]/.test(plainText)
+      && plainText===normalize(scope.textContent||"")
+      && plainTags.every(name=>["DIV","SPAN","P","STRONG","B","EM"].includes(name));
+    if ((structural.length < 2 && !listOnly && !compactPlain) || structural.length > 24
         || !structural.every(node => candidate.contains(node))
-        || !structural.some(node => widgets.has(node) || /^(H[1-6]|TABLE|PRE|BLOCKQUOTE|UL|OL)$/.test(node.tagName))) return rejectCoverage("structured-coverage-block-scope");
+        || (!compactPlain && !structural.some(node => widgets.has(node) || /^(H[1-6]|TABLE|PRE|BLOCKQUOTE|UL|OL)$/.test(node.tagName)))) return rejectCoverage("structured-coverage-block-scope");
     // Text outside a structural block can be an omitted answer component.
     // The only permitted visible exception is local code chrome inside a
     // wrapper that contains exactly one PRE and no other response blocks.
@@ -2331,7 +2338,7 @@
         const parent = node.parentElement;
         if (normalize(node.nodeValue) && parent && visible(parent)
             && !structural.some(block => block.contains(node))
-            && !localCodeChrome(parent)) return rejectCoverage("structured-coverage-uncovered-text");
+            && !localCodeChrome(parent) && !compactPlain) return rejectCoverage("structured-coverage-uncovered-text");
       } else if (node !== scope && node.nodeType === Node.ELEMENT_NODE
           && node.matches("button") && !localCodeChrome(node)) return rejectCoverage("structured-coverage-unowned-control");
       else if (node.childNodes) pending.push(...node.childNodes);
@@ -2352,6 +2359,12 @@
     const chunks = [];
     const anchors = [];
     const codeDocuments = [];
+    if (compactPlain && structural.length===0) {
+      const value=clean(scope);
+      if (value===null || value!==plainText || !value) return rejectCoverage("structured-coverage-plain-text");
+      chunks.push(value);
+      anchors.push(normalize(value));
+    }
     const headingInline = node => {
       if (node.nodeType === Node.TEXT_NODE) return String(node.nodeValue || "")
         .replace(/[\u200B-\u200D\uFEFF]/g, "").replace(/\u00a0/g, " ").replace(/[\t\f\v ]+/g, " ");
@@ -2508,7 +2521,7 @@
       }
     }
     const markdown = chunks.join("\n\n");
-    return markdown.length <= 1024 && anchors.length >= 3 && anchors.every(Boolean)
+    return markdown.length <= 1024 && anchors.length >= (compactPlain ? 1 : 3) && anchors.every(Boolean)
       ? {markdown, anchors, codeDocuments, hasTable:structural.some(block=>block.tagName==="TABLE"),
         hasLists:structural.some(block=>/^(UL|OL)$/.test(block.tagName))}
       : rejectCoverage("structured-coverage-bounds",null);
