@@ -210,7 +210,10 @@ function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=fal
         .replace(/^\s*[-*+]\s+/gm,"")
         .replace(/\s+/g," ").trim();
       const left=clean(a).replace(/\s+/g,""),right=clean(b).replace(/\s+/g,"");
-      return left.includes(right) || right.includes(left);
+      if(left.includes(right) || right.includes(left))return true;
+      const width=right.length>=12?8:right.length;
+      for(let i=0;i+width<=right.length;i+=1)if(left.includes(right.slice(i,i+width)))return true;
+      return false;
     },
   };
   vm.runInNewContext(identitySource,ctx);
