@@ -142,7 +142,7 @@ function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=fal
   const mathBlocks=math ? [
     new El("p",{},["Inline formula: ",katex("a^2+b^2=c^2")]),
     new El("p",{},["Display formula:"]),
-    new El("p",{},[new El("span",{class:"katex-display"},[katex("\\\\sum_{i=1}^{n} i = \\\\frac{n(n+1)}{2}",true,mathUnsafe?"text/plain":"application/x-tex")])])
+    new El("p",{},[new El("span",{class:"katex-display"},[katex("\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}",true,mathUnsafe?"text/plain":"application/x-tex")])])
   ] : [];
   if(listUnsafe) list.children[0].append(new El("a",{href:"https://example.org/unsafe"},["unsafe link"]));
   if(tableOnly) for(const row of table.children) for(const cell of row.children) {
