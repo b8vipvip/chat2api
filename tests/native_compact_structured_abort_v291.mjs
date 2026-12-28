@@ -189,7 +189,7 @@ function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=fal
         .replace(/^\s*\d+[.)]\s+/gm,"")
         .replace(/^\s*[-*+]\s+/gm,"")
         .replace(/\s+/g," ").trim();
-      const left=clean(a).replace(/\\s+/g,""),right=clean(b).replace(/\\s+/g,"");
+      const left=clean(a).replace(/\s+/g,""),right=clean(b).replace(/\s+/g,"");
       return left.includes(right) || right.includes(left);
     },
   };
