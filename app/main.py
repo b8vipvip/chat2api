@@ -176,7 +176,7 @@ async def _publish_worker_event_with_native_snapshot_persistence(
     disk-persistence proof is still pending.
     """
     if (
-        message_type == "chat.completed"
+        message_type in {"chat.completed", "chat.error"}
         and active_state is not None
         and getattr(active_state, "terminal_event_type", None) is None
         and getattr(active_state, "completed_mono", None) is None
@@ -185,9 +185,16 @@ async def _publish_worker_event_with_native_snapshot_persistence(
         owner = str(row.get("api_key_id") or "")
         diagnostics = getattr(active_state, "diagnostics", None)
         if isinstance(diagnostics, dict):
-            diagnostics["native_snapshot_persisted"] = _native_snapshot_persist_best_effort(
+            persisted = _native_snapshot_persist_best_effort(
                 native_content, request_id, owner, diagnostics,
             )
+            if message_type == "chat.completed":
+                diagnostics["native_snapshot_persisted"] = persisted
+            else:
+                # Failed requests may retain a request-owned DOM snapshot for
+                # an explicitly unverified, read-only recovery preview. This
+                # flag is deliberately NOT the completed native-finality ACK.
+                diagnostics["native_interrupted_preview_persisted"] = persisted
     return await broker.publish_worker_event(
         request_id, message, **publish_kwargs,
     )
