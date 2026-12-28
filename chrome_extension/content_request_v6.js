@@ -1749,8 +1749,8 @@
       return value;
     };
     const widgetSelector = "[data-client-defined-widget='code_block']";
-    const blockSelector = "h1,h2,h3,h4,h5,h6,p,table,pre,blockquote,"+widgetSelector;
-    const unsupported = "img,picture,canvas,video,iframe,math,.katex,.cm-editor,.monaco-editor,a[href],ul,ol,dl,hr,em,i,s,del,strike,input,textarea,select,[contenteditable='true'],[role='table']";
+    const blockSelector = "h1,h2,h3,h4,h5,h6,p,table,pre,blockquote,ul,ol,"+widgetSelector;
+    const unsupported = "img,picture,canvas,video,iframe,math,.katex,.cm-editor,.monaco-editor,a[href],dl,hr,em,i,s,del,strike,input,textarea,select,[contenteditable='true'],[role='table']";
     if (!scope?.isConnected || !candidate?.isConnected
         || !(scope.contains(candidate) || candidate.contains(scope))) return rejectCoverage("structured-coverage-scope");
     // Exact native CodeMirror code widget. It is not an arbitrary editable
@@ -2228,10 +2228,17 @@
     if ([...scope.querySelectorAll(unsupported)].some(node=>!editorExceptions.has(node))
         || [...scope.querySelectorAll("strong,b")].some(node => !node.closest("h1,h2,h3,h4,h5,h6"))) return rejectCoverage("structured-coverage-semantic-unsupported");
     const structural = [...scope.querySelectorAll(blockSelector)].filter(visible)
-      .filter(node => !node.parentElement?.closest("pre,table,blockquote,"+widgetSelector));
-    if (structural.length < 2 || structural.length > 24
+      .filter(node => !node.parentElement?.closest("pre,table,blockquote,ul,ol,"+widgetSelector));
+    const listRoots=[...scope.querySelectorAll("ul,ol")].filter(node=>!node.parentElement?.closest("ul,ol"));
+    const listItems=[...scope.querySelectorAll("li")];
+    if (listItems.some(item=>!["UL","OL"].includes(tag(item.parentElement))))
+      return rejectCoverage("structured-coverage-list-shape");
+    if (listRoots.some(root=>!structural.includes(root)))
+      return rejectCoverage("structured-coverage-list-scope");
+    const listOnly=structural.length===1 && /^(UL|OL)$/.test(tag(structural[0])) && listItems.length>=3;
+    if ((structural.length < 2 && !listOnly) || structural.length > 24
         || !structural.every(node => candidate.contains(node))
-        || !structural.some(node => widgets.has(node) || /^(H[1-6]|TABLE|PRE|BLOCKQUOTE)$/.test(node.tagName))) return rejectCoverage("structured-coverage-block-scope");
+        || !structural.some(node => widgets.has(node) || /^(H[1-6]|TABLE|PRE|BLOCKQUOTE|UL|OL)$/.test(node.tagName))) return rejectCoverage("structured-coverage-block-scope");
     // Text outside a structural block can be an omitted answer component.
     // The only permitted visible exception is local code chrome inside a
     // wrapper that contains exactly one PRE and no other response blocks.
@@ -2297,6 +2304,78 @@
       const text = parts.join("");
       return /^(STRONG|B)$/.test(node.tagName) ? (text.trim() ? "**"+text.trim()+"**" : "") : text;
     };
+    const listVisible = node => {
+      if (!node?.isConnected || !visible(node) || node.matches("[hidden],[aria-hidden='true']")) return false;
+      if (node.getAttributeNames().some(name=>name!=="class")) return false;
+      const className=String(node.getAttribute("class")||"");
+      if (/\b(?:hidden|sr-only|invisible|opacity-0|pointer-events-none)\b/i.test(className)) return false;
+      const rect=node.getBoundingClientRect();
+      if (!rect || !Number.isFinite(Number(rect.width)) || !Number.isFinite(Number(rect.height))
+          || Number(rect.width)<=0 || Number(rect.height)<=0) return false;
+      try {
+        const style=getComputedStyle(node);
+        return style.display!=="none" && style.visibility==="visible"
+          && style.contentVisibility!=="hidden" && Number(style.opacity)>0;
+      } catch (_) { return false; }
+    };
+    const listInlineText = (node,state) => {
+      if (++state.nodes>400) return null;
+      if (node.nodeType===Node.TEXT_NODE) {
+        const value=String(node.nodeValue||"");
+        return /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value) ? null : value;
+      }
+      if (node.nodeType!==Node.ELEMENT_NODE || !/^(SPAN|P|DIV)$/.test(tag(node)) || !listVisible(node)) return null;
+      const parts=[...node.childNodes].map(child=>listInlineText(child,state));
+      return parts.some(part=>part===null) ? null : parts.join("");
+    };
+    const serializeList = (list,depth=0,state={items:0,nodes:0,chars:0}) => {
+      if (++state.nodes>400 || depth>4 || !/^(UL|OL)$/.test(tag(list)) || !listVisible(list)) return null;
+      const children=[...list.children];
+      if (!children.length || children.length>32
+          || [...list.childNodes].some(child=>
+            (child.nodeType===Node.ELEMENT_NODE && tag(child)!=="LI")
+            || (child.nodeType===Node.TEXT_NODE && normalize(child.nodeValue))))
+        return null;
+      const lines=[];
+      for (let index=0;index<children.length;index++) {
+        const item=children[index];
+        if (++state.nodes>400 || tag(item)!=="LI" || item.parentElement!==list || !listVisible(item)) return null;
+        if (++state.items>32) return null;
+        const textParts=[],nestedLists=[];
+        let nestedStarted=false;
+        for (const child of item.childNodes) {
+          if (child.nodeType===Node.TEXT_NODE) {
+            const value=String(child.nodeValue||"");
+            if (normalize(value)) {
+              if (nestedStarted) return null;
+              textParts.push(value);
+            }
+          } else if (child.nodeType===Node.ELEMENT_NODE && /^(UL|OL)$/.test(tag(child))) {
+            nestedStarted=true;
+            nestedLists.push(child);
+          } else {
+            if (nestedStarted) return null;
+            const value=listInlineText(child,state);
+            if (value===null) return null;
+            if (normalize(value)) textParts.push(value);
+          }
+        }
+        const value=normalize(textParts.join(" "));
+        if (!value || value.length>220) return null;
+        state.chars+=value.length;
+        if (state.chars>1024) return null;
+        anchors.push(value);
+        const marker=tag(list)==="OL" ? String(index+1)+"." : "-";
+        lines.push("   ".repeat(depth)+marker+" "+value);
+        for (const nested of nestedLists) {
+          if (nested.parentElement!==item) return null;
+          const nestedMarkdown=serializeList(nested,depth+1,state);
+          if (!nestedMarkdown) return null;
+          lines.push(nestedMarkdown);
+        }
+      }
+      return lines.join("\n");
+    };
     for (const block of structural) {
       const tag = block.tagName;
       if (widgets.has(block)) {
@@ -2314,6 +2393,10 @@
         const ticks = "`".repeat(Math.max(3, ...[...body.matchAll(/`+/g)].map(hit => hit[0].length + 1)));
         chunks.push(ticks + language + "\n" + body + "\n" + ticks);
         anchors.push(normalize(body));
+      } else if (tag === "UL" || tag === "OL") {
+        const markdown=serializeList(block);
+        if (!markdown) return rejectCoverage("structured-coverage-list-shape");
+        chunks.push(markdown);
       } else if (tag === "TABLE") {
         if (block.querySelector("table,caption,[colspan],[rowspan]")) return rejectCoverage("structured-coverage-table-shape");
         const rows = [...block.querySelectorAll("tr")].map(row => [...row.querySelectorAll(":scope > th, :scope > td")]);
@@ -2332,7 +2415,7 @@
         const rowText = row => "| " + row.join(" | ") + " |";
         chunks.push([rowText(values[0]), rowText(markers), ...values.slice(1).map(rowText)].join("\n"));
       } else {
-        if (block.querySelector("br,pre,table,blockquote")) return rejectCoverage("structured-coverage-prose-shape");
+        if (block.querySelector("br,pre,table,blockquote,ul,ol")) return rejectCoverage("structured-coverage-prose-shape");
         const value = clean(block);
         if (!value || /[\r\n]/.test(value)) return rejectCoverage("structured-coverage-prose-shape");
         anchors.push(normalize(value));
@@ -2351,7 +2434,8 @@
     }
     const markdown = chunks.join("\n\n");
     return markdown.length <= 1024 && anchors.length >= 3 && anchors.every(Boolean)
-      ? {markdown, anchors, codeDocuments, hasTable:structural.some(block=>block.tagName==="TABLE")}
+      ? {markdown, anchors, codeDocuments, hasTable:structural.some(block=>block.tagName==="TABLE"),
+        hasLists:structural.some(block=>/^(UL|OL)$/.test(block.tagName))}
       : rejectCoverage("structured-coverage-bounds",null);
   }
 
@@ -2369,14 +2453,30 @@
       let cursor = 0;
       const parts = [];
       const prose = text => {
-        for (const rawLine of text.split("\n")) {
-          let line = normalize(rawLine);
+        const lines=text.split("\n");
+        const listEntries=expected.hasLists ? lines.map(rawLine => {
+          const match=rawLine.match(/^([ \t]*)([-+*]|\d{1,3}[.)])[ \t]+(.+)$/);
+          if (!match) return null;
+          return {
+            indent:match[1].replace(/\t/g,"   ").length,
+            marker:/^\d/.test(match[2]) ? "ol:"+String(Number.parseInt(match[2],10)) : "ul",
+            body:normalize(match[3]),
+          };
+        }) : lines.map(()=>null);
+        const indentLevels=[...new Set(listEntries.filter(Boolean).map(entry=>entry.indent))].sort((a,b)=>a-b);
+        for (let index=0;index<lines.length;index++) {
+          const entry=listEntries[index];
+          if (entry) {
+            parts.push(["list",indentLevels.indexOf(entry.indent),entry.marker,entry.body]);
+            continue;
+          }
+          let line=normalize(lines[index]);
           if (!line) continue;
           // Canonical Markdown table cells retain order, internal escaped
           // pipes and alignment markers; only delimiter spacing and an
           // optional leading/trailing delimiter are normalized.
           if (expected.hasTable && line.includes("|") && !/^[#>]/.test(line)) {
-            line = line.replace(/\s*(?<!\\)\|\s*/g,"|")
+            line=line.replace(/\s*(?<!\\)\|\s*/g,"|")
               .replace(/^\|/,"").replace(/(?<!\\)\|$/,"");
           }
           parts.push(["line",line]);
@@ -2453,7 +2553,8 @@
           "structured-coverage-widget-unsupported","structured-coverage-semantic-unsupported",
           "structured-coverage-block-scope","structured-coverage-uncovered-text",
           "structured-coverage-unowned-control","structured-coverage-legacy-code",
-          "structured-coverage-table-shape","structured-coverage-prose-shape"].includes(value)) return 5;
+          "structured-coverage-table-shape","structured-coverage-list-shape","structured-coverage-list-scope",
+          "structured-coverage-prose-shape"].includes(value)) return 5;
       return value.startsWith("structured-coverage-") ? 2 : 0;
     };
     if (sameRequestStream && stage===12 && previousStage===12
