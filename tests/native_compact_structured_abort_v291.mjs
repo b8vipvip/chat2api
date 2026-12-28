@@ -9,9 +9,12 @@ const helperStart=source.indexOf("  function nativeCompactStructuredMarkdown(");
 const gateEnd=source.indexOf("  // v246:",gateStart);
 const boundaryStart=source.indexOf("  function replyScopeForFinishAction(");
 const boundaryEnd=source.indexOf("  // Request-scoped native reply binding",boundaryStart);
-assert.ok(gateStart>0 && gateEnd>gateStart);
+const rolelessStart=source.indexOf("  function verifiedRolelessRichAbortCandidate(");
+const rolelessEnd=source.indexOf("  // #554:",rolelessStart);
+assert.ok(gateStart>0 && gateEnd>gateStart && rolelessStart>0 && rolelessEnd>rolelessStart);
 const gateSource=source.slice(helperStart<0?gateStart:helperStart,gateEnd);
 const boundary=source.slice(boundaryStart,boundaryEnd);
+const roleless=source.slice(rolelessStart,rolelessEnd);
 
 class Text {
   constructor(value){this.nodeType=3;this.nodeValue=value;this.parentElement=null;}
@@ -190,7 +193,7 @@ function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=fal
     },
   };
   vm.runInNewContext(identitySource,ctx);
-  vm.runInNewContext(boundary+gateSource+"\nthis.verify=verifiedNativeIdentityAbortedShortCandidate;"+
+  vm.runInNewContext(boundary+gateSource+roleless+"\nthis.verify=verifiedNativeIdentityAbortedShortCandidate;"+
     (helperStart>=0?"this.capture=structuredNativeCaptureMatches;this.ack=structuredNativeAckMatches;this.rememberGate=typeof rememberNativeStructuredAbortGate==='function'?rememberNativeStructuredAbortGate:null;"+
       "this.openSettlement=structuredAbortSettlementWindow;this.pendingSettlement=structuredAbortSettlementPending;":""),ctx);
   const active={requestId:"own-test",submitStartedAt:100,baselineCapturedAt:99,networkStreamSeen:true,
