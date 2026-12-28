@@ -2286,7 +2286,7 @@
     const plainTags=[...scope.querySelectorAll("*")].map(tag);
     const compactPlain=(structural.length===0 || (structural.length===1 && tag(structural[0])==="P"))
       && !mathProofs.size && plainText.length>=3 && plainText.length<=180
-      && !/[\\r\\n]/.test(plainText)
+      && !/[\r\n]/.test(plainText)
       && plainText===normalize(scope.textContent||"")
       && plainTags.every(name=>["DIV","SPAN","P","STRONG","B","EM"].includes(name));
     if ((structural.length < 2 && !listOnly && !compactPlain) || structural.length > 24
