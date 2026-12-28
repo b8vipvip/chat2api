@@ -1788,7 +1788,7 @@
       "MSUBSUP","MFRAC","MSQRT","MROOT","MUNDER","MOVER","MUNDEROVER","MTABLE","MTR","MTD","MTEXT",
       "MSPACE","MSTYLE","MFENCED","MENCLOSE","MPADDED","MPHANTOM","MMULTISCRIPTS","MPRESCRIPTS","NONE"]);
     const safeKatexMath = wrapper => {
-      if (!wrapper?.isConnected || !wrapper.matches?.(".katex")
+      if (!wrapper?.isConnected || !visible(wrapper) || !wrapper.matches?.(".katex")
           || wrapper.getAttribute("class")!=="katex"
           || wrapper.getAttributeNames().some(name=>name!=="class")
           || wrapper.children.length!==2) return null;
