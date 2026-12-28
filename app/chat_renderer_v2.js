@@ -549,6 +549,53 @@
     return {headers, alignment};
   }
 
+  // A failed-request Worker checkpoint is not a verified native snapshot.
+  // Format only a bounded, unambiguous table of literal text cells. Never
+  // invoke the ordinary inline/link/media renderer or infer missing cells.
+  function renderInertTablePreview(host, text) {
+    if (!host || typeof text !== "string" || text.length > 4096) return false;
+    const lines = text.trim().split(/\r?\n/);
+    if (lines.length < 3 || lines.length > 34 || lines.some(line => !line.trim())) return false;
+    const header = lines[0].trim(), delimiter = lines[1].trim();
+    if (!header.endsWith("|") || !delimiter.endsWith("|") ||
+        atxHeading(header) || blockquoteContent(header) !== null ||
+        listMarker(header) || codeFence(header)) return false;
+    const layout = markdownTableLayout(header, delimiter);
+    if (!layout || layout.headers.length < 2 || layout.headers.length > 12) return false;
+    const {headers, alignment} = layout;
+    const rows = [];
+    for (const line of lines.slice(2)) {
+      const row = line.trim();
+      if (!row.startsWith("|") || !row.endsWith("|")) return false;
+      const cells = tableCells(line);
+      if (cells.length !== headers.length) return false;
+      rows.push(cells);
+    }
+    const table = node("table");
+    const thead = node("thead"), headerRow = node("tr");
+    headers.forEach((value,index) => {
+      const th = node("th","",value);
+      th.setAttribute("scope","col");
+      if (alignment[index]) th.style.textAlign = alignment[index];
+      headerRow.appendChild(th);
+    });
+    thead.appendChild(headerRow);
+    table.appendChild(thead);
+    const tbody = node("tbody");
+    for (const values of rows) {
+      const tr = node("tr");
+      values.forEach((value,index) => {
+        const td = node("td","",value);
+        if (alignment[index]) td.style.textAlign = alignment[index];
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    host.appendChild(table);
+    return true;
+  }
+
   function normalizeCodeLanguageLabel(value) {
     const raw = String(value || "").trim().toLowerCase().replace(/^language-/, "");
     const aliases = {
@@ -1087,7 +1134,7 @@
   }
 
   Object.defineProperty(window, "Chat2APISafeRenderer", {
-    value: Object.freeze({renderMarkdown, renderRichBlocks}),
+    value: Object.freeze({renderMarkdown, renderRichBlocks, renderInertTablePreview}),
     writable: false, configurable: false,
   });
 })();
