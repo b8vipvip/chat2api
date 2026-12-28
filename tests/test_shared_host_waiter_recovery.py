@@ -130,6 +130,13 @@ class SharedHostWaitTests(unittest.TestCase):
             ("server-timeout", "leader-server-timeout-result-unknown", 2),
             ("fresh-progress", "leader-progress-reported", 0),
             ("terminal-proof", "leader-completion-verified-child-pending", 0),
+            ("reported-complete-stale-current", "leader-completion-reported-verification-pending", 2),
+            ("reported-complete-stale-heartbeat", "leader-completion-reported-verification-pending", 2),
+            ("reported-complete-wrong-version", "leader-result-unverified", 2),
+            ("reported-complete-prior-attempt", "leader-result-unverified", 2),
+            ("reported-complete-inconsistent-time", "leader-result-unverified", 2),
+            ("reported-complete-incomplete-percent", "leader-result-unverified", 2),
+            ("reported-complete-missing-start", "leader-result-unverified", 2),
             ("wrong-target", "leader-result-unverified", 2),
             ("wrong-host", "leader-authority-unverified", 2),
             ("offline-leader", "leader-authority-unverified", 2),
@@ -144,6 +151,24 @@ class SharedHostWaitTests(unittest.TestCase):
                 elif variant == "fresh-progress":
                     sync.update(state="scheduled", attempts=1, last_synced_commit=PREVIOUS)
                     upgrade.update(state="running", stage="scheduled", percent=2)
+                elif variant.startswith("reported-complete-"):
+                    sync.update(state="running", attempts=1, last_synced_commit=PREVIOUS)
+                    if variant == "reported-complete-stale-current":
+                        leader["chrome_bridge_version"] = "0.0.1"
+                        leader["metadata"]["bridge"]["extension_version"] = "0.0.1"
+                    elif variant == "reported-complete-stale-heartbeat":
+                        leader["last_seen_at"] = iso(utcnow() - timedelta(seconds=60))
+                        leader["metadata"]["bridge"]["heartbeat_at"] = leader["last_seen_at"]
+                    elif variant == "reported-complete-wrong-version":
+                        upgrade["target_chrome_bridge_version"] = "0.0.1"
+                    elif variant == "reported-complete-prior-attempt":
+                        sync["attempt_started_at"] = iso(utcnow() - timedelta(seconds=5))
+                    elif variant == "reported-complete-inconsistent-time":
+                        upgrade["completed_at"] = iso(utcnow() - timedelta(seconds=60))
+                    elif variant == "reported-complete-incomplete-percent":
+                        upgrade["percent"] = 99
+                    elif variant == "reported-complete-missing-start":
+                        upgrade.pop("started_at")
                 elif variant == "wrong-target":
                     sync.update(target_commit=PREVIOUS, scheduled_commit=PREVIOUS)
                 elif variant == "wrong-host":
