@@ -176,7 +176,7 @@ async def _publish_worker_event_with_native_snapshot_persistence(
     disk-persistence proof is still pending.
     """
     if (
-        message_type in {"chat.completed", "chat.error"}
+        message_type in {"chat.completed", "chat.error", "chat.cancelled"}
         and active_state is not None
         and getattr(active_state, "terminal_event_type", None) is None
         and getattr(active_state, "completed_mono", None) is None
