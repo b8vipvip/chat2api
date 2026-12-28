@@ -99,7 +99,15 @@ function exactModernWidgetWithHiddenDecoration(){
 const markdown="# **Check**\n\n| Name | Value |\n| --- | --- |\n| A | 7 |\n\n```python\nprint(7)\n```\n\n> Verified\n\nEND-TEST-17";
 const nestedListMarkdown="1. Ordered parent\n   - nested bullet A\n   - nested bullet B\n   1. nested ordered child\n   2. nested ordered child two\n2. Second parent";
 const markdownWithMath=markdown.replace("| Name | Value |",
-  "Inline formula: $a^2+b^2=c^2$\\n\\nDisplay formula:\\n\\n$\\n\\\\sum_{i=1}^{n} i = \\\\frac{n(n+1)}{2}\\n$\\n\\n| Name | Value |");
+  \`Inline formula: $a^2+b^2=c^2$
+
+Display formula:
+
+$
+\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}
+$
+
+| Name | Value |\`);
 function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=false,modernWidget=false,sharedOwner=false,rolelessIdentity=false,math=false,mathUnsafe=false,nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={},scopeStyle={},outside=true,early=false,foreign=false,old=false,network=markdown,terminal=markdown,markAt=140,errorAt=150,extra=false,badgeLabel="Python",unrelatedInline=false}={}){
   const id="2115ac8a-f0a0-4d81-a392-a8e02bbc9971";
   const user=new El("h4",{"data-conversation-role":"user"},["You said:"]);
@@ -288,7 +296,7 @@ const rolelessMath=fixture({math:true,rolelessIdentity:true,network:markdownWith
 const rolelessMathProof=rolelessMath.verify();
 assert.ok(rolelessMathProof?.structured,
   "roleless replies with safe KaTeX MathML annotation and matching same-stream TeX should recover");
-assert.equal(rolelessMathProof.structured.expected.markdown.includes("\\\\(a^2+b^2=c^2\\\\)"),true);
+assert.equal(rolelessMathProof.structured.expected.markdown.includes("\\(a^2+b^2=c^2\\)"),true);
 assert.equal(rolelessMath.ctx.capture(rolelessMathProof.structured,markdownWithMath),true);
 assert.equal(fixture({math:true,mathUnsafe:true,rolelessIdentity:true,
   network:markdownWithMath,terminal:markdownWithMath}).verify(),null,
