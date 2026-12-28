@@ -7778,6 +7778,7 @@
         event?.chat2api?.fallback?.server_generated === true &&
         assistant.requestId && event.chat2api.request_id === assistant.requestId) {
       assistant.replayTerminalStatus = "error";
+      assistant.serverFallbackTerminal = true;
     }
     const eventCursor = choice?.delta?.chat2api_event_id
       ?? choice?.delta?.chat2api_tool?.chat2api_event_id
@@ -7799,6 +7800,39 @@
       applyMessageReferences(assistant, choice.delta.chat2api_references.references);
     }
     return false;
+  }
+
+  // The fallback envelope closes delivery but does not encode the archived
+  // terminal status. Reconcile the exact owner record once, without replay or
+  // redispatch, so a watchdog stall is not presented as a generic failure.
+  async function reconcileServerFallbackTerminal(conversation, assistant) {
+    const owner = state.user?.user_id, storageKey = state.storageKey;
+    const requestId = assistant?.requestId;
+    const sameFailure = () => ownsFailedRecoveryPreview(conversation, assistant, owner, storageKey, requestId)
+      && assistant.pending === false && assistant.recoveryStatus === "error";
+    if (!sameFailure()) return;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    try {
+      const response = await fetch("/api/user/chat/requests/" + encodeURIComponent(requestId) + "/recovery",
+        {method:"GET",credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"},signal:controller.signal});
+      if (!response.ok || controller.signal.aborted || !sameFailure()) return;
+      const payload = await response.json();
+      if (controller.signal.aborted || !sameFailure() || payload?.request_id !== requestId ||
+          payload.terminal !== true || !["error","stalled","cancelled"].includes(payload.status)) return;
+      const previousStatus = assistant.recoveryStatus, previousText = assistant.content;
+      const preview = rememberFailedRecoveryPreview(conversation, assistant, payload, owner, storageKey);
+      assistant.recoveryStatus = payload.status;
+      assistant.provisionalRecoveryText = false;
+      if (payload.fallback_text_available === true && typeof payload.fallback_text === "string" && payload.fallback_text) {
+        assistant.content = limitAssistantText(payload.fallback_text);
+      }
+      if (preview || previousStatus !== assistant.recoveryStatus || previousText !== assistant.content) {
+        saveHistory();
+        if (currentConversation()?.id === conversation.id) renderMessages();
+      }
+    } catch (_) { /* Keep the known failure; the user may explicitly recover later. */ }
+    finally { clearTimeout(timeout); }
   }
 
   function recoveryStatusLabel(status) {
@@ -9675,6 +9709,10 @@
         assistant.pending = false;
         assistant.finishedAt=new Date().toISOString();
         assistant.recoveryStatus = status;
+        if (assistant.serverFallbackTerminal === true) {
+          delete assistant.serverFallbackTerminal;
+          if (status === "error") void reconcileServerFallbackTerminal(conversation, assistant);
+        }
         if (status === "completed" && !assistant.content.trim() && !assistant.toolEvents?.length) {
           // Native-only answers may finish before their snapshot arrives.
           // Retain the request-bound message so SSE/GET can hydrate its
