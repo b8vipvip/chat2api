@@ -98,7 +98,9 @@ function exactModernWidgetWithHiddenDecoration(){
 
 const markdown="# **Check**\n\n| Name | Value |\n| --- | --- |\n| A | 7 |\n\n```python\nprint(7)\n```\n\n> Verified\n\nEND-TEST-17";
 const nestedListMarkdown="1. Ordered parent\n   - nested bullet A\n   - nested bullet B\n   1. nested ordered child\n   2. nested ordered child two\n2. Second parent";
-function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=false,modernWidget=false,sharedOwner=false,rolelessIdentity=false,nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={},scopeStyle={},outside=true,early=false,foreign=false,old=false,network=markdown,terminal=markdown,markAt=140,errorAt=150,extra=false,badgeLabel="Python",unrelatedInline=false}={}){
+const markdownWithMath=markdown.replace("| Name | Value |",
+  "Inline formula: $a^2+b^2=c^2$\\n\\nDisplay formula:\\n\\n$\\n\\\\sum_{i=1}^{n} i = \\\\frac{n(n+1)}{2}\\n$\\n\\n| Name | Value |");
+function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=false,modernWidget=false,sharedOwner=false,rolelessIdentity=false,math=false,mathUnsafe=false,nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={},scopeStyle={},outside=true,early=false,foreign=false,old=false,network=markdown,terminal=markdown,markAt=140,errorAt=150,extra=false,badgeLabel="Python",unrelatedInline=false}={}){
   const id="2115ac8a-f0a0-4d81-a392-a8e02bbc9971";
   const user=new El("h4",{"data-conversation-role":"user"},["You said:"]);
   const heading=new El("h4",{"data-conversation-role":"assistant"},["ChatGPT said:"]);
@@ -124,6 +126,21 @@ function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=fal
     ])])])]),
     listTextItem("Second parent"),
   ]);
+  const katex=(tex,display=false,encoding="application/x-tex")=>{
+    const math=new El("math",{xmlns:"http://www.w3.org/1998/Math/MathML",...(display?{display:"block"}:{})},[
+      new El("semantics",{},[new El("mrow",{},[new El("mi",{},["x"])]),
+        new El("annotation",{encoding},[tex])])
+    ]);
+    return new El("span",{class:"katex"},[
+      new El("span",{class:"katex-mathml"},[math]),
+      new El("span",{class:"katex-html","aria-hidden":"true"},[new El("svg",{},[])])
+    ]);
+  };
+  const mathBlocks=math ? [
+    new El("p",{},["Inline formula: ",katex("a^2+b^2=c^2")]),
+    new El("p",{},["Display formula:"]),
+    new El("p",{},[new El("span",{class:"katex-display"},[katex("\\\\sum_{i=1}^{n} i = \\\\frac{n(n+1)}{2}",true,mathUnsafe?"text/plain":"application/x-tex")])])
+  ] : [];
   if(listUnsafe) list.children[0].append(new El("a",{href:"https://example.org/unsafe"},["unsafe link"]));
   if(tableOnly) for(const row of table.children) for(const cell of row.children) {
     const text=cell.textContent;
@@ -135,7 +152,7 @@ function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=fal
   const modern=modernWidget ? exactModernWidgetWithHiddenDecoration() : null;
   const dilChildren=tableOnly ? [table,tail] : listOnly
     ? [list,...(listOrphan?[new El("li",{},["orphan list item"])]:[])]
-    : [title,table,modern ? modern.widget : new El("div",{},[
+    : [title,...mathBlocks,table,modern ? modern.widget : new El("div",{},[
         new El("div",{},[new El("span",{},[badgeLabel]),innerCopy]),code,innerOther,
         ...(unrelatedInline?[new El("span",{},["unrelated inline text"])]:[])
       ]),quote,tail];
@@ -267,6 +284,15 @@ assert.ok(rolelessNestedProof?.structured,
 assert.equal(rolelessNestedProof.reason,"verified-roleless-turn-structured-aborted-sse-v1");
 assert.equal(rolelessNestedProof.structured.expected.markdown,nestedListMarkdown);
 assert.equal(rolelessNestedList.ctx.capture(rolelessNestedProof.structured,nestedListMarkdown),true);
+const rolelessMath=fixture({math:true,rolelessIdentity:true,network:markdownWithMath,terminal:markdownWithMath});
+const rolelessMathProof=rolelessMath.verify();
+assert.ok(rolelessMathProof?.structured,
+  "roleless replies with safe KaTeX MathML annotation and matching same-stream TeX should recover");
+assert.equal(rolelessMathProof.structured.expected.markdown.includes("\\\\(a^2+b^2=c^2\\\\)"),true);
+assert.equal(rolelessMath.ctx.capture(rolelessMathProof.structured,markdownWithMath),true);
+assert.equal(fixture({math:true,mathUnsafe:true,rolelessIdentity:true,
+  network:markdownWithMath,terminal:markdownWithMath}).verify(),null,
+  "MathML without the exact application/x-tex annotation remains fail-closed");
 assert.equal(fixture({listOnly:true,rolelessIdentity:true,outside:false,
   network:nestedListMarkdown,terminal:nestedListMarkdown}).verify(),null,
   "roleless identity without an external reply-level toolbar remains fail-closed");
