@@ -522,6 +522,11 @@ def test_roleless_current_ui_structured_abort_uses_turn_boundary_and_same_stream
     assert "verified-roleless-turn-structured-aborted-sse-v1" in request
     assert "structuredNativeSourceCovers(proof.expected,active.networkTerminalText)" in request
     assert "structuredNativeSourceCovers(proof.expected,active.networkObservedText)" in request
+    assert "safeKatexMath" in request
+    assert 'annotation.getAttribute("encoding")!=="application/x-tex"' in request
+    assert "structured-coverage-math-unsafe" in request
+    assert "math-inline:" in request and "math-block:" in request
+    assert "math:true" in regression
     assert "rolelessIdentity:true" in regression
     assert "without an external reply-level toolbar remains fail-closed" in regression
 
