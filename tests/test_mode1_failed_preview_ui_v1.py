@@ -65,6 +65,25 @@ const api=vm.runInNewContext(extract('  const previewCacheKey =','  function con
   // Native interruption arriving late must not replace the Worker checkpoint.
   api.interruptedTextCache("save",conversation.id,rid,{tag:"div",text:"late DOM"});
   assert.equal(api.interruptedTextCache("read-worker",conversation.id,rid),partial.slice(0,32000));
+  assert.equal(api.interruptedTextCache("read",conversation.id,rid),"late DOM");
+  // 471-A: both arrival orders preserve independently sourced, unverified
+  // text when the Worker checkpoint contains only the opening Markdown '#'.
+  for (const workerFirst of [true,false]) {
+    api.interruptedTextCache("delete",conversation.id);
+    const native={tag:"div",children:[{tag:"h1",text:"验收记录"},
+      {tag:"p",text:"验收结束 471-A"}]};
+    const saveNative=()=>api.interruptedTextCache("save",conversation.id,rid,native);
+    const saveWorker=()=>api.rememberFailedRecoveryPreview(conversation,assistant,
+      {...payload,partial_text:"#"},owner,scope);
+    if(workerFirst){saveWorker();saveNative();}else{saveNative();saveWorker();}
+    assert.equal(api.interruptedTextCache("read-worker",conversation.id,rid),"#");
+    assert.match(api.interruptedTextCache("read",conversation.id,rid),/验收结束 471-A/);
+    // A second GET after reload must not erase the separately retained text.
+    saveWorker();
+    assert.match(api.interruptedTextCache("read",conversation.id,rid),/验收结束 471-A/);
+    assert.equal(assistant.content,fallback);
+  }
+  api.rememberFailedRecoveryPreview(conversation,assistant,payload,owner,scope);
   // Rich copy body excludes the separately appended preview.
   assert.ok(source.includes("content.append(header, body);"));
   assert.ok(source.includes("content.appendChild(preview);"));
