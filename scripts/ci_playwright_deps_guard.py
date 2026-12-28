@@ -11,6 +11,7 @@ import errno
 import fcntl
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -68,23 +69,51 @@ def wait_for_locks(paths=APT_LOCKS, *, max_wait=30, poll=1,
         sleep(min(poll, remaining))
 
 
+def ci_apt_environment():
+    """Use a private per-attempt APT config; never edit system apt sources.
+
+    Hosted CI does not consume localized package descriptions. Fetch every
+    package index and dependency as before, but avoid their Translation
+    indices. An explicit caller APT_CONFIG remains authoritative.
+    """
+    env = os.environ.copy()
+    if env.get("APT_CONFIG"):
+        return env, None
+    fd, path = tempfile.mkstemp(prefix="chat2api-ci-apt-", suffix=".conf", dir="/tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as config:
+            config.write('Acquire::Languages "none";\n')
+    except BaseException:
+        Path(path).unlink(missing_ok=True)
+        raise
+    env["APT_CONFIG"] = path
+    return env, Path(path)
+
+
 def main():
     if os.geteuid() != 0:
         print("Playwright OS dependency guard requires noninteractive root elevation",
               file=sys.stderr, flush=True)
         return 1
+    apt_config = None
     try:
         if not wait_for_locks():
             # Retryable failure; the wrapping shell has a finite attempt budget.
             return 75
         command = [sys.executable, "-I", "-m", "playwright", "install-deps",
                    "chromium", "firefox", "webkit"]
+        env, apt_config = ci_apt_environment()
         # Already root, so Playwright does not create another sudo session.
         # exec keeps the same PID/process group controlled by privileged timeout.
-        os.execv(sys.executable, command)
+        # A successful exec retains one private, tiny config until the hosted
+        # runner is discarded. A failed exec removes it in finally.
+        os.execve(sys.executable, command, env)
     except (OSError, ValueError) as exc:
         print(f"Playwright apt dependency guard failed: {exc}", file=sys.stderr, flush=True)
         return 1
+    finally:
+        if apt_config is not None:
+            apt_config.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
