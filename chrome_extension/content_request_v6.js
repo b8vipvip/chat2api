@@ -1802,7 +1802,7 @@
       const math=mathml.children[0];
       if (tag(math)!=="MATH" || math.getAttribute("xmlns")!=="http://www.w3.org/1998/Math/MathML"
           || math.getAttributeNames().some(name=>!["xmlns","display"].includes(name))
-          || math.children.length!==1 || math.querySelectorAll("math").length!==1) return null;
+          || math.children.length!==1 || math.querySelectorAll("math").length!==0) return null;
       const semantics=math.children[0];
       if (tag(semantics)!=="SEMANTICS" || semantics.getAttributeNames().length!==0
           || semantics.children.length!==2 || tag(semantics.children[0])!=="MROW"
