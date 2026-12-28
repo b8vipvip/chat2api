@@ -1882,7 +1882,9 @@
       label ||= part.label;
       toolbar ||= part.toolbar;
     }
-    if(label && (label.length>32 || /\s/.test(label) || !normalizeCodeLanguage(label)))return null;
+    if(label && (label.length>32 ||
+      (/\s/.test(label) && !/^plain\s+text$/i.test(label)) ||
+      !normalizeCodeLanguage(label)))return null;
     if(!plainWrapper && (pre || toolbar))return null;
     return {pre,label,toolbar,run};
   }
@@ -2082,6 +2084,16 @@
     if (!text || text.length > 32) return "";
     return normalizeCodeLanguage(text);
   }
+  function preferredNativeCodeLanguage(primary,inherited) {
+    const first=normalizeCodeLanguage(primary || "");
+    const fallback=normalizeCodeLanguage(inherited || "");
+    // ChatGPT sometimes nests a generic "Plain text" toolbar chip inside a
+    // code block that already has a more specific outer language label.
+    // The specific label wins; otherwise the inner chip creates a duplicate
+    // "Python" + "Plain text" toolbar and can downgrade syntax highlighting.
+    if(first==="plain" && fallback && fallback!=="plain")return inherited;
+    return primary || inherited || "";
+  }
   function cHintMatchesAmbiguousInclude(source,hint,detected) {
     // #include alone is ambiguous between C and C++. Retain a captured C
     // label only without independent C++ syntax evidence.
@@ -2158,7 +2170,7 @@
     if(card?.pre && card.pre!==value){
       return createNode(card.pre,snapshot,depth+1,{...context,
         codeRunAction:card.run,
-        codeLanguageHint:card.label || context.codeLanguageHint});
+        codeLanguageHint:preferredNativeCodeLanguage(card.label,context.codeLanguageHint)});
     }
     // A source pill contains nested flex wrappers. The first matching
     // ancestor owns the whole chip; descendants must not attach a second,
@@ -2629,9 +2641,17 @@
         let child=children[childIndex];
         if(context.layouts.get(value)?.tableShell && context.layouts.get(child)?.empty)continue;
         let nextContext=childContext;
-        const languageHint=context.layouts.get(child)?.code?.label && nativeLanguageLabel(child);
+        const rawLanguageHint=context.layouts.get(child)?.code?.label && nativeLanguageLabel(child);
+        const languageHint=rawLanguageHint
+          ? preferredNativeCodeLanguage(rawLanguageHint,context.codeLanguageHint) : "";
         const next=children[childIndex+1];
-        if(languageHint && next && nativePreCount(next)===1 && !nativeTextOutsidePre(next).trim()){
+        const outsideText=next ? nativeTextOutsidePre(next).trim() : "";
+        const outsideHint=outsideText && outsideText.length<=32
+          ? normalizeCodeLanguage(outsideText) : "";
+        const nestedLabelOnly=Boolean(outsideHint &&
+          (outsideHint==="plain" || outsideHint===normalizeCodeLanguage(languageHint)));
+        if(languageHint && next && nativePreCount(next)===1 &&
+           (!outsideText || nestedLabelOnly)){
           const detected=nativeCodeLanguageForNode(next,languageHint);
           if(!detected || detected==="plain" || detected===languageHint){
             child=next;

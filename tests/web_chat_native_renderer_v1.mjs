@@ -1497,6 +1497,32 @@ assert.match(stylesheet,/native-code-toolbar\{display:flex;flex-direction:row/);
 assert.match(stylesheet,/native-code-actions\{display:flex;flex:0 1 auto;flex-direction:row;flex-wrap:wrap;max-width:100%/);
 assert.match(stylesheet,/native-code-pre\.native-code-wrap/);
 
+
+// A generic nested "Plain text" chip must not duplicate or override the
+// specific language label already captured immediately before its wrapper.
+{
+  const duplicateLabelHost=new FakeElement("div");
+  const duplicateLabelSnapshot={version:1,revision:23,finality:"verified-final",assets:[],files:[],root:{tag:"div",children:[
+    {tag:"p",text:"Python"},
+    {tag:"div",style:{display:"flex",flexDirection:"column"},children:[
+      {tag:"div",style:{display:"flex",flexDirection:"column"},children:[
+        {tag:"p",text:"Plain text"},
+        {tag:"pre",children:[{tag:"code",text:"x = 1"}]}
+      ]}
+    ]},
+    {tag:"p",text:"After code"}
+  ]}};
+  assert(renderer.renderNativeSnapshot(duplicateLabelHost,duplicateLabelSnapshot));
+  assert.deepEqual(findAll(duplicateLabelHost,node=>node.tagName==="p").map(exactText),["After code"]);
+  const cards=findAll(duplicateLabelHost,node=>node.className==="native-code-block");
+  assert.equal(cards.length,1);
+  const toolbars=findAll(duplicateLabelHost,node=>node.className==="native-code-toolbar");
+  assert.equal(toolbars.length,1);
+  assert.equal(findAll(toolbars[0],node=>node.className==="native-code-language")[0].textContent,"Python");
+  assert.equal(findAll(duplicateLabelHost,node=>node.textContent==="Plain text").length,0);
+  assert.equal(findAll(duplicateLabelHost,node=>node.className==="native-code-language").length,1);
+}
+
 const extendedLanguageHost=new FakeElement("div");
 const extendedLanguageSnapshot={version:1,revision:20,finality:"verified-final",assets:[],files:[],root:{tag:"div",children:[
   {tag:"pre",children:[{tag:"code",text:"interface User { id: number }\nconst user: User = { id: 1 };"}]},
