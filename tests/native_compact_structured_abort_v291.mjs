@@ -195,7 +195,7 @@ function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=fal
   vm.runInNewContext(identitySource,ctx);
   vm.runInNewContext(boundary+gateSource+roleless+"\nthis.verify=verifiedNativeIdentityAbortedShortCandidate;"+
     (helperStart>=0?"this.capture=structuredNativeCaptureMatches;this.ack=structuredNativeAckMatches;this.rememberGate=typeof rememberNativeStructuredAbortGate==='function'?rememberNativeStructuredAbortGate:null;"+
-      "this.openSettlement=structuredAbortSettlementWindow;this.pendingSettlement=structuredAbortSettlementPending;":""),ctx);
+      "this.openSettlement=structuredAbortSettlementWindow;this.pendingSettlement=structuredAbortSettlementPending;":"" )+"this.roleless=verifiedRolelessRichAbortCandidate;",ctx);
   const active={requestId:"own-test",submitStartedAt:100,baselineCapturedAt:99,networkStreamSeen:true,
     networkObservedAt:130,networkTerminalText:terminal,networkObservedText:network,
     networkTerminalAt:markAt,networkTerminalTransportErrorAt:errorAt,
@@ -241,9 +241,13 @@ assert.equal(nestedList.ctx.capture(nestedListProof.structured,nestedListMarkdow
 // same-stream structural coverage provide a separate bounded identity lane.
 const rolelessNestedList=fixture({listOnly:true,rolelessIdentity:true,
   network:nestedListMarkdown,terminal:nestedListMarkdown});
+const rolelessCandidate=rolelessNestedList.ctx.roleless(rolelessNestedList.active,rolelessNestedList.current);
+assert.ok(rolelessCandidate?.rolelessRichVerified,
+  "roleless current-UI candidate must have fresh headings, immediate reply DIV and new toolbar");
 const rolelessNestedProof=rolelessNestedList.verify();
 assert.ok(rolelessNestedProof?.structured,
-  "roleless current-UI nested lists can complete only with fresh turn-boundary and same-stream structure proof");
+  "roleless current-UI nested lists require fresh turn-boundary and same-stream structure proof; gate="
+    +String(rolelessNestedList.active.nativeStructuredAbortReason||"not-reached"));
 assert.equal(rolelessNestedProof.reason,"verified-roleless-turn-structured-aborted-sse-v1");
 assert.equal(rolelessNestedProof.structured.expected.markdown,nestedListMarkdown);
 assert.equal(rolelessNestedList.ctx.capture(rolelessNestedProof.structured,nestedListMarkdown),true);
