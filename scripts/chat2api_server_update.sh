@@ -395,11 +395,28 @@ normalize_legacy_updater_mode() {
 run_compose_build() {
   local service="${1:-}"
   local renderer_base="${2:-}"
+  local release_version
   local -a args=()
   if [[ "$USE_BUILD_CACHE" == "false" ]]; then
     args+=(--no-cache)
   fi
   args+=(--build-arg "CHAT2API_BUILD_COMMIT=$TARGET_COMMIT")
+  # OCI metadata follows the checked-out runtime contract; never publish a stale fallback.
+  release_version="$(python3 - "$APP_DIR/app/runtime_contract.py" <<'PY'
+import re
+import sys
+from pathlib import Path
+source = Path(sys.argv[1]).read_text(encoding="utf-8")
+match = re.search(r'^SERVER_RUNTIME_VERSION\s*=\s*"([^"]+)"\s*$', source, re.M)
+if not match or not re.fullmatch(r"0\.22\.\d+", match.group(1)):
+    raise SystemExit("invalid SERVER_RUNTIME_VERSION for image metadata")
+print(match.group(1))
+PY
+)" || {
+    log "refusing local image build: target release version could not be resolved"
+    return 1
+  }
+  args+=(--build-arg "CHAT2API_RELEASE_VERSION=$release_version")
   if [[ -n "$renderer_base" ]]; then
     args+=(--build-arg "VIDEO_RENDERER_BASE_IMAGE=$renderer_base")
   fi
