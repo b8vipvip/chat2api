@@ -180,24 +180,35 @@ child.wait()
 @pytest.mark.skipif(os.name != "posix", reason="Linux root dependency guard")
 def test_root_guard_never_executes_apt_while_busy_and_execs_exact_engines(monkeypatch):
     guard = load_deps_guard()
+    original_apt_environment = guard.ci_apt_environment
     monkeypatch.setattr(guard.os, "geteuid", lambda: 0)
     monkeypatch.setattr(guard, "wait_for_locks", lambda: False)
-    monkeypatch.setattr(guard.os, "execv", lambda *_: pytest.fail("must not execute while apt locks are held"))
+    monkeypatch.setattr(guard.os, "execve", lambda *_: pytest.fail("must not execute while apt locks are held"))
+    monkeypatch.setattr(guard, "ci_apt_environment", lambda: pytest.fail("must not configure apt while locks are held"))
     assert guard.main() == 75
     monkeypatch.setattr(guard, "wait_for_locks", lambda: True)
+    monkeypatch.setattr(guard, "ci_apt_environment", original_apt_environment)
+    monkeypatch.delenv("APT_CONFIG", raising=False)
 
     class ExecCalled(Exception):
         pass
 
-    def execv(path, argv):
+    configs = []
+
+    def execve(path, argv, env):
         assert path == sys.executable
         assert argv == [sys.executable, "-I", "-m", "playwright", "install-deps",
                         "chromium", "firefox", "webkit"]
+        config = Path(env["APT_CONFIG"])
+        assert config.read_text() == 'Acquire::Languages "none";\n'
+        assert config.stat().st_mode & 0o777 == 0o600
+        configs.append(config)
         raise ExecCalled
 
-    monkeypatch.setattr(guard.os, "execv", execv)
+    monkeypatch.setattr(guard.os, "execve", execve)
     with pytest.raises(ExecCalled):
         guard.main()
+    assert len(configs) == 1 and not configs[0].exists()
 
 
 @pytest.mark.skipif(shutil.which("bash") is None or os.name == "nt", reason="Linux CI bash")
@@ -224,3 +235,32 @@ def test_progressing_four_minute_dependency_install_has_bounded_headroom(tmp_pat
     assert result.returncode == 0, result.stderr
     assert "setup attempt 1/2 (limit 5m)" in result.stdout
     assert "setup attempt 2/2" not in result.stdout
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Linux CI apt config")
+def test_ci_apt_environment_preserves_explicit_config(monkeypatch, tmp_path):
+    guard = load_deps_guard()
+    caller = tmp_path / "caller.conf"
+    caller.write_text('Acquire::Languages "en";\n')
+    monkeypatch.setenv("APT_CONFIG", str(caller))
+    env, generated = guard.ci_apt_environment()
+    assert env["APT_CONFIG"] == str(caller)
+    assert generated is None
+    assert caller.read_text() == 'Acquire::Languages "en";\n'
+
+
+@pytest.mark.skipif(os.name != "posix" or not shutil.which("apt-config"),
+                    reason="APT local configuration inspection")
+def test_ci_apt_config_disables_only_translation_metadata(monkeypatch):
+    guard = load_deps_guard()
+    monkeypatch.delenv("APT_CONFIG", raising=False)
+    env, config = guard.ci_apt_environment()
+    try:
+        assert config.read_text() == 'Acquire::Languages "none";\n'
+        assert config.stat().st_mode & 0o777 == 0o600
+        output = subprocess.run(["apt-config", "dump"], env=env, text=True,
+                                capture_output=True, timeout=5, check=True)
+        assert 'Acquire::Languages "none";' in output.stdout or 'Acquire::Languages:: "none";' in output.stdout
+        assert "APT_CONFIG" not in os.environ
+    finally:
+        config.unlink(missing_ok=True)
