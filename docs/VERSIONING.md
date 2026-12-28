@@ -3,7 +3,7 @@
 ## v0.22.471
 
 - #1210：修复 ChatGPT 在请求终止/中断后缺少可用原生消息 ID 时的正文恢复。仅接受当前请求新出现的用户/助手角色边界、准确助手响应容器、请求期间新出现的回复工具栏，以及同一 SSE 流文本交叉验证；支持严格白名单校验的 KaTeX/MathML 行内与块级公式、嵌套列表和短纯文本回复。结构异常、来源不匹配、缺少新回复工具栏或正文不完整时继续 fail-closed。
-- Server runtime、Chrome Bridge、Worker Bundle/manifest 统一为 `0.22.471`；Python package `0.7.4`、Agent、认证、协议和更新回滚流程不变。
+- Linux Worker：服务端重启后，已认证的设备总控 Agent 在首个 `extension.hello` / `extension.status` 上自动触发持久化待授权任务恢复，不再依赖管理员页面轮询；沿用设备锁、幂等任务合并、实时状态复核和 Agent 版本门禁。Python package `0.7.4`、Agent、认证协议和更新回滚流程不变。
 
 
 ## v0.22.471
