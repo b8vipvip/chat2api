@@ -175,7 +175,7 @@ async def _publish_worker_event_with_native_snapshot_persistence(
     never counts as completed native finality.
     """
     if (
-        message_type in {"chat.completed", "chat.error", "chat.cancelled"}
+        message_type in {"chat.completed", "chat.error"}
         and active_state is not None
         and getattr(active_state, "terminal_event_type", None) is None
         and getattr(active_state, "completed_mono", None) is None
