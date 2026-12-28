@@ -134,7 +134,12 @@ def test_native_interrupted_preview_client_fallback_is_explicit_and_nonfinal():
     assert '"/native-content/recovery-preview"' in source
     assert "snapshot.interrupted_preview === true" in source
     assert "state.nativeInterruptedSnapshots.add(accepted)" in source
-    assert 'message.recoveryStatus !== "error"' in source
+    # Error and a retired terminal stall share the same inert preview lane.
+    # Neither may supply the native interaction callback or playback options.
+    assert 'message.requestId && !["error","stalled"].includes(message.recoveryStatus)' in source
+    assert '["error","stalled"].includes(message.recoveryStatus)\n              ? (!message.pending && nativeSnapshot.finality !== "verified-final"' in source
+    assert '{interruptedPreview:true} : null' in source
+    assert 'return !message.pending && ["error","stalled"].includes(message.recoveryStatus)' in source
     assert 'assets: [], files: []' in source or 'assets:[],files:[]' in source
 
 def test_completed_recovery_prefers_canonical_text_when_delivery_journal_was_truncated():
