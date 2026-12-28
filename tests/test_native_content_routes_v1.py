@@ -678,7 +678,6 @@ def test_interrupted_preview_route_is_owner_scoped_media_free_and_nonfinal(tmp_p
         assert response.headers["cache-control"] == "private, no-store"
         assert response.headers["x-content-type-options"] == "nosniff"
 
-        # A second signed-in account must not learn that this request exists.
         client.cookies.clear()
         bob = client.post("/api/user/register", json={
             "email": "native-preview-bob@example.org",
@@ -687,7 +686,6 @@ def test_interrupted_preview_route_is_owner_scoped_media_free_and_nonfinal(tmp_p
         assert bob.status_code == 200, bob.text
         assert client.get(route).status_code == 404
 
-        # The same endpoint is deliberately unavailable for completed requests.
         client.cookies.set(USER_SESSION_COOKIE, alice_cookie)
         completed_id = "req_native_preview_done123"
         async def record_completed():
