@@ -416,8 +416,12 @@ def test_host_updater_build_fallback_is_narrow_and_preserves_no_cache(
     scripts.mkdir()
     helper = scripts / "chat2api_image_receipt.py"
     helper.write_bytes((ROOT / "scripts" / helper.name).read_bytes())
+    # The local-image build now requires the target checkout's real version contract.
+    runtime = tmp_path / "app" / "runtime_contract.py"
+    runtime.parent.mkdir()
+    runtime.write_text('SERVER_RUNTIME_VERSION = "0.22.901"\n', encoding="utf-8")
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "add", "scripts/chat2api_image_receipt.py"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "scripts/chat2api_image_receipt.py", "app/runtime_contract.py"], cwd=tmp_path, check=True)
     subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                     "commit", "-qm", "image receipt helper"], cwd=tmp_path, check=True)
     target = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
@@ -483,12 +487,14 @@ exit 0
     recorded = calls.read_text(encoding="utf-8").splitlines()
     assert recorded[0] == "compose config -q"
     assert "--no-cache" in recorded[1]
+    assert "CHAT2API_RELEASE_VERSION=0.22.901" in recorded[1]
     if expect_fallback:
         assert result.returncode == 0, result.stderr
         assert len(recorded) == 5
         assert recorded[3:] == ["compose config --format json", "image inspect --format {{.Id}} chat2api:local"]
         assert "prepared_source=local-build-renderer-mirror-no-cache" in result.stdout
         assert "--no-cache" in recorded[2]
+        assert "CHAT2API_RELEASE_VERSION=0.22.901" in recorded[2]
         assert "VIDEO_RENDERER_BASE_IMAGE=public.ecr.aws/docker/library/ubuntu:24.04" in recorded[2]
     else:
         assert result.returncode == 17

@@ -66,7 +66,7 @@ def test_verified_image_handoff(tmp_path, manual, scenario, expected):
     (tools / "smart_update.py").write_text(
         """print('{"mode":"runtime-hotfix","required_checks":["CI"]}')"""
     )
-    (work / "app" / "runtime_contract.py").write_text('SERVER_RUNTIME_VERSION = "1.0.1"\n')
+    (work / "app" / "runtime_contract.py").write_text('SERVER_RUNTIME_VERSION = "0.22.901"\n')
     compose = work / "docker-compose.yml"
     compose_source = "services:\n  chat2api:\n    image: chat2api:old\n"
     compose.write_text(compose_source)
@@ -157,7 +157,7 @@ printf 200
     if not manual:
         request.write_text(json.dumps(dict(
             request_id="upd_" + "a"*18, repository="b8vipvip/chat2api",
-            action="update", use_build_cache=True, version="1.0.1",
+            action="update", use_build_cache=True, version="0.22.901",
         )))
     env = dict(os.environ, APP_DIR=str(work), PATH=str(binary)+":"+os.environ["PATH"],
                SCENARIO=scenario, TARGET=target, REAL_GIT=shutil.which("git"), TRACE=str(trace), LIVE=str(live), OLD=old)
