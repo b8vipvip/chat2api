@@ -463,3 +463,65 @@ def test_broker_release_marks_unreported_expired_request_as_timeout():
         assert saved["diagnostics"]["broker_failure_status_reconciled"] is True
 
     asyncio.run(scenario())
+
+
+def test_duplicate_divergent_worker_snapshots_do_not_refresh_generation_activity(monkeypatch):
+    async def scenario() -> None:
+        monkeypatch.setattr(request_stall_patch, "DISPATCH_ACK_TIMEOUT_SECONDS", 1.0)
+        monkeypatch.setattr(request_stall_patch, "SUBMIT_ACK_TIMEOUT_SECONDS", 1.0)
+        monkeypatch.setattr(request_stall_patch, "POST_SUBMIT_START_TIMEOUT_SECONDS", 1.0)
+        monkeypatch.setattr(request_stall_patch, "GENERATION_ACTIVITY_TIMEOUT_SECONDS", 1.0)
+        _app, broker, _registry = make_app()
+        state = await broker.create("req_replayed_snapshot", "ext_replayed_snapshot")
+        try:
+            await broker.publish(state.request_id, {"type": "chat.delta", "delta": "accepted prefix"})
+            await broker.publish(state.request_id, {"type": "chat.snapshot", "text": "divergent preview"})
+            first = state._chat2api_last_generation_activity_mono
+            assert state.text == "accepted prefix"
+            assert state.diagnostics["snapshot_text_source"] == "divergent-ignored"
+            for _ in range(5):
+                await broker.publish(state.request_id, {"type": "chat.snapshot", "text": "divergent preview"})
+                assert state._chat2api_last_generation_activity_mono == first
+            await broker.publish(state.request_id, {"type": "chat.snapshot", "text": "divergent preview grows"})
+            assert state._chat2api_last_generation_activity_mono > first
+            assert state.text == "accepted prefix"
+            previous = state._chat2api_last_generation_activity_mono
+            await broker.publish(state.request_id, {"type": "chat.snapshot", "text": "accepted prefix grows"})
+            assert state._chat2api_last_generation_activity_mono > previous
+            assert state.text == "accepted prefix grows"
+            previous = state._chat2api_last_generation_activity_mono
+            await broker.publish(state.request_id, {"type": "chat.snapshot", "text": "accepted prefix grows"})
+            assert state._chat2api_last_generation_activity_mono == previous
+            await broker.publish(state.request_id, {"type": "chat.snapshot", "text": ""})
+            assert state._chat2api_last_generation_activity_mono == previous
+            assert not state.final_future.done()
+        finally:
+            await broker.release(state.request_id)
+    asyncio.run(scenario())
+
+
+def test_repeated_divergent_snapshot_cannot_hold_stalled_capacity(monkeypatch):
+    async def scenario() -> None:
+        monkeypatch.setattr(request_stall_patch, "DISPATCH_ACK_TIMEOUT_SECONDS", 1.0)
+        monkeypatch.setattr(request_stall_patch, "SUBMIT_ACK_TIMEOUT_SECONDS", 1.0)
+        monkeypatch.setattr(request_stall_patch, "POST_SUBMIT_START_TIMEOUT_SECONDS", 1.0)
+        monkeypatch.setattr(request_stall_patch, "GENERATION_ACTIVITY_TIMEOUT_SECONDS", 0.06)
+        monkeypatch.setattr(request_stall_patch, "ORPHAN_RELEASE_GRACE_SECONDS", 0.02)
+        _app, broker, registry = make_app()
+        state = await broker.create("req_snapshot_stall", "ext_snapshot_stall")
+        await broker.publish(state.request_id, {"type": "chat.delta", "delta": "accepted prefix"})
+        async def replay() -> None:
+            while not state.final_future.done():
+                await broker.publish(state.request_id, {"type": "chat.snapshot", "text": "same divergent preview"})
+                await asyncio.sleep(0.005)
+        task = asyncio.create_task(replay())
+        try:
+            with pytest.raises(RuntimeError, match="stopped making observable progress"):
+                await asyncio.wait_for(asyncio.shield(state.final_future), timeout=1.0)
+            assert state.diagnostics["generation_activity_watchdog_fired"] is True
+            assert any(payload.get("type") == "chat.cancel" for _client, payload in registry.sent)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await broker.release(state.request_id)
+    asyncio.run(scenario())

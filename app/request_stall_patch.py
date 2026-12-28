@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import hashlib
 import logging
 import time
 from typing import Any
@@ -352,7 +353,18 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
             elif event_type == "chat.delta" and bool(str((event or {}).get("delta") or "")):
                 activity = True
             elif event_type == "chat.snapshot":
-                activity = str((event or {}).get("text") or "") != str(getattr(state, "text", "") or "")
+                snapshot_text = str((event or {}).get("text") or "")
+                if snapshot_text:
+                    # An ignored stale/divergent provisional snapshot may
+                    # differ forever from the Broker's monotonic text. Count
+                    # the first distinct nonempty observation, not each replay
+                    # of the same bytes (or an empty snapshot between replays).
+                    # Retain only a fixed-size per-request fingerprint; this
+                    # never changes text, finality or the deadline authority.
+                    marker = hashlib.sha256(snapshot_text.encode("utf-8", errors="surrogatepass")).digest()
+                    previous = getattr(state, "_chat2api_observed_snapshot_digest", None)
+                    state._chat2api_observed_snapshot_digest = marker
+                    activity = marker != previous and snapshot_text != str(getattr(state, "text", "") or "")
             elif event_type == "chat.diagnostics" and isinstance(diagnostics, dict):
                 for name in (
                     "generation_progress",
