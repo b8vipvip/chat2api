@@ -1817,7 +1817,7 @@
       if (!tex || tex.length>220 || /[\u0000-\u001f\u007f<>]/.test(tex)
           || /\\(?:html|href|url|includegraphics|require|def|newcommand|renewcommand|gdef|global|write|input|include|openout|read|catcode|special|htmlId|htmlClass|htmlStyle|htmlData)\b/i.test(tex)) return null;
       const display=math.getAttribute("display")==="block" || !!wrapper.closest?.(".katex-display");
-      return {tex,display,markdown:display ? "\\\\["+tex+"\\\\]" : "\\\\("+tex+"\\\\)"};
+      return {tex,display,markdown:display ? "\\["+tex+"\\]" : "\\("+tex+"\\)"};
     };
     const katexWrappers=[...scope.querySelectorAll(".katex")];
     const mathNodes=[...scope.querySelectorAll("math")];
