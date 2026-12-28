@@ -242,8 +242,23 @@ assert.equal(nestedList.ctx.capture(nestedListProof.structured,nestedListMarkdow
 const rolelessNestedList=fixture({listOnly:true,rolelessIdentity:true,
   network:nestedListMarkdown,terminal:nestedListMarkdown});
 const rolelessCandidate=rolelessNestedList.ctx.roleless(rolelessNestedList.active,rolelessNestedList.current);
+const rolelessFacts=(()=>{
+  const {active,current,ctx}=rolelessNestedList;
+  return {reason:current.reason,heading:current.rolelessHeading?.isConnected,
+    userHeading:current.rolelessUserHeading?.isConnected,latest:current.latest?.isConnected,
+    root:!!current.rolelessRoot,userBefore:ctx.turnFollows(current.rolelessUserHeading,current.rolelessHeading),
+    assistantBefore:ctx.turnFollows(current.rolelessHeading,current.latest),
+    immediateSibling:current.latest===current.rolelessHeading?.nextElementSibling,
+    latestRoot:current.latest.closest("main,[role='main'],#thread")===current.rolelessRoot,
+    baselineUser:active.baselineRolelessHeadings.has(current.rolelessUserHeading),
+    baselineAssistant:active.baselineRolelessHeadings.has(current.rolelessHeading),
+    finishActions:ctx.responseFinishActions().length,
+    overlap:ctx.shortRolelessSourceOverlap(current.text,active.networkObservedText),
+    prompt:ctx.promptStillPresent(active),upstream:ctx.upstreamStillWorking()};
+})();
 assert.ok(rolelessCandidate?.rolelessRichVerified,
-  "roleless current-UI candidate must have fresh headings, immediate reply DIV and new toolbar");
+  "roleless current-UI candidate must have fresh headings, immediate reply DIV and new toolbar; facts="
+    +JSON.stringify(rolelessFacts));
 const rolelessNestedProof=rolelessNestedList.verify();
 assert.ok(rolelessNestedProof?.structured,
   "roleless current-UI nested lists require fresh turn-boundary and same-stream structure proof; gate="
