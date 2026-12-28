@@ -7,14 +7,15 @@
   const POLL_TIMEOUT_MS=3000;
   let authReloadScheduled=false;
 
-  function isServerUpdateStatusRequest(input){
+  function isServerUpdateStatusRequest(input,init={}){
     let raw="";
     if(typeof input==="string")raw=input;
     else if(input&&typeof input.url==="string")raw=input.url;
     if(!raw)return false;
     try{
       const url=new URL(raw,window.location.href);
-      return url.origin===window.location.origin&&url.pathname==="/api/admin/server-update/status";
+      const method=String(init?.method||input?.method||"GET").toUpperCase();
+      return method==="GET"&&url.origin===window.location.origin&&url.pathname==="/api/admin/server-update/status";
     }catch(_error){
       return false;
     }
@@ -32,14 +33,22 @@
   }
 
   window.fetch=function chat2apiFetchWithUpdatePollTimeout(input,init){
-    if(!isServerUpdateStatusRequest(input))return nativeFetch(input,init);
+    if(!isServerUpdateStatusRequest(input,init))return nativeFetch(input,init);
     const options=init?{...init}:{};
     if(options.signal)return nativeFetch(input,options);
 
     const controller=new AbortController();
     const timer=window.setTimeout(()=>controller.abort(),POLL_TIMEOUT_MS);
     options.signal=controller.signal;
-    return nativeFetch(input,options).finally(()=>window.clearTimeout(timer));
+    // Fetch resolves at response headers. Keep the same deadline through
+    // completion of this small, read-only JSON status body; return the untouched
+    // original Response so existing callers can still consume it normally.
+    return nativeFetch(input,options)
+      .then(async response=>{
+        await response.clone().arrayBuffer();
+        return response;
+      })
+      .finally(()=>window.clearTimeout(timer));
   };
 
   // admin_v17 captures the browser's native fetch before this guard is injected,
@@ -48,7 +57,7 @@
   // the status endpoint through the guarded cookie-authenticated fetch above.
   if(baseApi&&!baseApi.__chat2apiServerUpdatePollGuard){
     const guardedApi=async function chat2apiApiWithUpdatePollGuard(path,opt={}){
-      if(!isServerUpdateStatusRequest(path))return baseApi(path,opt);
+      if(!isServerUpdateStatusRequest(path,opt))return baseApi(path,opt);
 
       const headers=opt.body===undefined?{}:{"Content-Type":"application/json"};
       const response=await window.fetch(path,{
