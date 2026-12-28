@@ -818,7 +818,7 @@ def install_web_chat_features_v1(app: Any) -> Any:
         _, _, owner = await owned_request(request_id, request)
         telemetry = request.app.state.telemetry
         row = await asyncio.to_thread(telemetry.get_archived, request_id)
-        if not isinstance(row, dict) or row.get("status") not in {"error", "cancelled", "stalled"}:
+        if not isinstance(row, dict) or row.get("status") != "error":
             raise HTTPException(status_code=404, detail="interrupted preview unavailable",
                                 headers=_PRIVATE_HEADERS)
         store = getattr(request.app.state, "native_content", None)
