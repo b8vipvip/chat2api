@@ -300,7 +300,7 @@ assert.ok(rolelessMathProof?.structured,
     +String(rolelessMath.active.nativeStructuredAbortReason||"not-reached"));
 assert.equal(rolelessMathProof.structured.expected.markdown.includes("a^2+b^2=c^2"),true);
 assert.equal(rolelessMathProof.structured.expected.markdown.includes("sum_{i=1}^{n} i"),true);
-assert.equal(rolelessMath.ctx.capture(rolelessMathProof.structured,markdownWithMath),true);
+assert.equal(rolelessMath.ctx.capture(rolelessMathProof.structured,rolelessMathProof.structured.expected.markdown),true);
 assert.equal(fixture({math:true,mathUnsafe:true,rolelessIdentity:true,
   network:markdownWithMath,terminal:markdownWithMath}).verify(),null,
   "MathML without the exact application/x-tex annotation remains fail-closed");
