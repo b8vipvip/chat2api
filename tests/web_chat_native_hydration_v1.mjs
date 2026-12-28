@@ -213,6 +213,8 @@ assert.equal(applyNativeSnapshot("native-race",v2WithMedia),false,"same-revision
 assert.equal(JSON.stringify(raceState.nativeSnapshots.get("native-race")),JSON.stringify(v2Final));
 
 // A failed request can hydrate its separately persisted inert recovery tree.
+raceState.user = {user_id:"preview-owner"};
+raceState.storageKey = "preview-storage";
 const interruptedSnapshot = {...snapshot(3),interrupted_preview:true};
 fallbackResponse = {ok:true,status:200,json:async()=>interruptedSnapshot};
 hydration = refreshNativeSnapshot("native-interrupted");
@@ -222,6 +224,73 @@ const interruptedAccepted = raceState.nativeSnapshots.get("native-interrupted");
 assert.equal(interruptedAccepted.interrupted_preview,true);
 assert.equal(raceState.nativeInterruptedSnapshots.has(interruptedAccepted),true,
   "recovery preview must enter the interrupted, read-only rendering lane");
+
+// The recovery endpoint is a different, inert projection of the same revision.
+// The ordinary same-revision DOM invariant must remain strict on the normal lane.
+raceState.user = {user_id:"preview-owner"};
+raceState.storageKey = "preview-storage";
+const interruptedTarget = {role:"assistant",requestId:"native-preview-race",pending:false,recoveryStatus:"error"};
+targetConversation.messages.push(interruptedTarget);
+const livePreview = {...snapshot(4,"live-provisional",["prior-media"]),
+  root:{tag:"div",children:[{tag:"p",text:"reply"},{tag:"button",text:"copy"}]}};
+const inertPreview = {...snapshot(4),interrupted_preview:true,
+  root:{tag:"div",children:[{tag:"p",text:"reply"}]}};
+assert.equal(applyNativeSnapshot(interruptedTarget.requestId,livePreview),true);
+assert.equal(applyNativeSnapshot(interruptedTarget.requestId,inertPreview),false,
+  "ordinary native snapshots cannot replace a same-revision tree");
+fallbackResponse = {ok:true,status:200,json:async()=>inertPreview};
+hydration = refreshNativeSnapshot(interruptedTarget.requestId);
+finishFetch({ok:false,status:404});
+assert.equal(await hydration,true,"authoritative interrupted recovery must use its own inert projection");
+const recovered = raceState.nativeSnapshots.get(interruptedTarget.requestId);
+assert.equal(recovered.root.children.length,1);
+assert.equal(recovered.assets.length,0);
+assert.equal(recovered.files.length,0);
+assert.equal(raceState.nativeInterruptedSnapshots.has(recovered),true);
+assert.equal(nativeSnapshotForMessage(interruptedTarget).root.children.length,1);
+assert.equal(applyNativeSnapshot(interruptedTarget.requestId,livePreview),false,
+  "the original live replay cannot replace the inert projection");
+
+assert.equal(applyNativeSnapshot(interruptedTarget.requestId,snapshot(6)),false,
+  "a later live-only replay cannot reactivate an already interrupted preview");
+const envelopeTarget={role:"assistant",requestId:"native-preview-envelope",pending:false,recoveryStatus:"error"};
+targetConversation.messages.push(envelopeTarget);
+const mediaEnvelope = snapshot(4,"live-provisional",["old-media"]);
+mediaEnvelope.files=[{filename:"report.pdf",status:"processing"}];
+assert.equal(applyNativeSnapshot(envelopeTarget.requestId,mediaEnvelope),true);
+const sameTreeProjection={...snapshot(4),interrupted_preview:true};
+fallbackResponse={ok:true,status:200,json:async()=>sameTreeProjection};
+hydration=refreshNativeSnapshot(envelopeTarget.requestId);
+finishFetch({ok:false,status:404});
+assert.equal(await hydration,true);
+assert.equal(raceState.nativeSnapshots.get(envelopeTarget.requestId).assets.length,0);
+assert.equal(raceState.nativeSnapshots.get(envelopeTarget.requestId).files.length,0,
+  "a recovery projection must not inherit previous live file envelopes");
+
+// A verified final snapshot and a newer live revision are not downgraded by a
+// delayed recovery response.
+fallbackResponse = {ok:true,status:200,json:async()=>({...snapshot(2),interrupted_preview:true})};
+hydration = refreshNativeSnapshot("native-race");
+finishFetch({ok:false,status:404});
+assert.equal(await hydration,false);
+assert.equal(raceState.nativeSnapshots.get("native-race").finality,"verified-final");
+const newerTarget={role:"assistant",requestId:"native-preview-newer",pending:false,recoveryStatus:"error"};
+targetConversation.messages.push(newerTarget);
+assert.equal(applyNativeSnapshot(newerTarget.requestId,snapshot(5)),true);
+fallbackResponse={ok:true,status:200,json:async()=>inertPreview};
+hydration=refreshNativeSnapshot(newerTarget.requestId);
+finishFetch({ok:false,status:404});
+assert.equal(await hydration,false);
+assert.equal(raceState.nativeSnapshots.get(newerTarget.requestId).revision,5);
+
+// A malformed recovery response must not replace any previous native tree.
+for(const payload of [{...inertPreview,interrupted_preview:false},{...inertPreview,assets:["nonempty"]},{...inertPreview,files:[{status:"ready"}]},{...inertPreview,finality:"verified-final"}]){
+  fallbackResponse={ok:true,status:200,json:async()=>payload};
+  hydration=refreshNativeSnapshot(interruptedTarget.requestId);
+  finishFetch({ok:false,status:404});
+  assert.equal(await hydration,false);
+  assert.equal(raceState.nativeSnapshots.get(interruptedTarget.requestId),recovered);
+}
 
 // A fetch from the old account must not populate the new account's cache.
 raceState.user = {user_id:"old-owner"};
