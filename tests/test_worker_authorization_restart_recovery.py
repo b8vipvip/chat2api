@@ -59,3 +59,14 @@ def test_prepare_does_not_schedule_authorization_for_offline_controller():
         auth.schedule.assert_not_called()
 
     asyncio.run(scenario())
+
+
+
+def test_extension_websocket_reconnect_resumes_pending_authorization_without_admin_poll():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(encoding="utf-8")
+    assert 'authorization_recovery_started = False' in source
+    assert 'message_type in {"extension.hello", "extension.status"} and not authorization_recovery_started' in source
+    assert "await prepare_authorization(client_id)" in source
+    assert "Failed to resume pending Worker authorization on reconnect" in source

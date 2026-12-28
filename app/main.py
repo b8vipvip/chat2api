@@ -5048,6 +5048,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # are pushed exactly once after this connection advertises control readiness.
             # The browser persistent pool remains the sole physical-window authority.
             window_target_synced = False
+            authorization_recovery_started = False
             await websocket.send_json({
                 "type": "server.hello",
                 "client_id": client_id,
@@ -5066,6 +5067,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     close_code = "replaced"
                     break
                 if message_type in {"heartbeat", "extension.hello", "extension.status"}:
+                    # A controller WebSocket reconnect is the durable recovery
+                    # trigger for pending Linux Worker authorizations. Do not
+                    # depend on an administrator page polling /api/admin/linux-devices
+                    # after a server restart; prepare() coalesces provisioning
+                    # and schedules it outside this receive loop.
+                    if message_type in {"extension.hello", "extension.status"} and not authorization_recovery_started:
+                        authorization = getattr(app.state, "worker_authorizations", None)
+                        prepare_authorization = getattr(authorization, "prepare", None)
+                        if callable(prepare_authorization):
+                            try:
+                                await prepare_authorization(client_id)
+                                authorization_recovery_started = True
+                            except Exception:
+                                logger.exception("Failed to resume pending Worker authorization on reconnect: %s", client_id)
                     if message_type in {"extension.hello", "extension.status"} and not window_target_synced:
                         window_runtime = getattr(app.state, "worker_window_limits", {})
                         sync_online = window_runtime.get("sync_online") if isinstance(window_runtime, dict) else None
