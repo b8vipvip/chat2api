@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.478
+
+- #1210/#1443：现有正常 Worker exact cancel 在同一原请求活动租约仍有效时先行一次有界尝试，再重新检查请求身份与待终态状态并由原 Broker 发布错误。多个watchdog复用同一settled attempt，不在终态/释放后发送，不改变 Registry 的原Worker、原socket、活跃租约或终态拒绝规则、不新增远程动作。
+- .477 实机 confirmed 初始timer pending/event-set/dispatch初始化及约159秒服务器idle终态、原生代码中断预览保持；但 cancel 在终态后被正确拒绝、物理窗口延迟。新增原 Registry 真实夹具验证活跃原socket取消、重连/终态仍拒绝及无后续替代状态取消。固定取消状态仅是发送结果，不是物理ACK；实际新请求仍须验收。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.478；Agent 0.3.20、Python package 0.7.4、认证、协议、不可变发布/回滚与可信正文终态/ACK规则不变。
+
 ## v0.22.477
 
 - #1210/#1441：最终 v58 admission 直接构造请求状态，因此在实际匹配 request/client 的 chat.request 调度边界幂等补齐缺失的原四个 watchdog 与事件；正常历史 create 路径不重置已有进展、任务或身份。保留原 FIFO、活动/绝对时限和最终性保护。
