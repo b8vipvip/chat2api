@@ -291,9 +291,13 @@ assert.equal(rolelessNestedProof.reason,"verified-roleless-turn-structured-abort
 assert.equal(rolelessNestedProof.structured.expected.markdown,nestedListMarkdown);
 assert.equal(rolelessNestedList.ctx.capture(rolelessNestedProof.structured,nestedListMarkdown),true);
 const rolelessMath=fixture({math:true,rolelessIdentity:true,network:markdownWithMath,terminal:markdownWithMath});
+const rolelessMathCandidate=rolelessMath.ctx.roleless(rolelessMath.active,rolelessMath.current);
+assert.ok(rolelessMathCandidate?.rolelessRichVerified,
+  "MathML reply must still have fresh roleless turn ownership and source overlap");
 const rolelessMathProof=rolelessMath.verify();
 assert.ok(rolelessMathProof?.structured,
-  "roleless replies with safe KaTeX MathML annotation and matching same-stream TeX should recover");
+  "roleless replies with safe KaTeX MathML annotation and matching same-stream TeX should recover; gate="
+    +String(rolelessMath.active.nativeStructuredAbortReason||"not-reached"));
 assert.equal(rolelessMathProof.structured.expected.markdown.includes("\\(a^2+b^2=c^2\\)"),true);
 assert.equal(rolelessMath.ctx.capture(rolelessMathProof.structured,markdownWithMath),true);
 assert.equal(fixture({math:true,mathUnsafe:true,rolelessIdentity:true,
