@@ -3127,10 +3127,10 @@
         nativeRendered = Boolean(nativeRenderer && typeof nativeRenderer.renderNativeSnapshot === "function" &&
           nativeSnapshot && nativeRenderer.renderNativeSnapshot(
             body,nativeSnapshot,messageReferences,
-            message.requestId && message.recoveryStatus !== "error"
+            message.requestId && !["error","stalled"].includes(message.recoveryStatus)
               ? interaction => submitNativeInteraction(message.requestId,interaction)
               : null,
-            message.recoveryStatus === "error"
+            ["error","stalled"].includes(message.recoveryStatus)
               ? (!message.pending && nativeSnapshot.finality !== "verified-final"
                 ? {interruptedPreview:true} : null)
               : nativePlaybackOptions(conversation,message),
@@ -3148,7 +3148,7 @@
             renderer.renderMarkdown(body,message.content,messageReferences);
           }
           else body.textContent = message.content;
-          if (!message.pending && message.recoveryStatus === "error" && message.requestId &&
+          if (!message.pending && ["error","stalled"].includes(message.recoveryStatus) && message.requestId &&
               typeof interruptedTextCache === "function") {
             const text=interruptedTextCache("read",conversation.id,message.requestId);
             if (text) {
@@ -8056,7 +8056,7 @@
       // The session-bound sidecar ended in an error. The previous tree can
       // explain the interruption, but cannot replace a successful reply or
       // start new media downloads, file actions or remote interactions.
-      return !message.pending && message.recoveryStatus === "error"
+      return !message.pending && ["error","stalled"].includes(message.recoveryStatus)
         ? {...snapshot, assets: [], files: []}
         : null;
     }

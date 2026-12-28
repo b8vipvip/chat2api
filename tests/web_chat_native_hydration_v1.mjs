@@ -248,6 +248,17 @@ assert.equal(recovered.assets.length,0);
 assert.equal(recovered.files.length,0);
 assert.equal(raceState.nativeInterruptedSnapshots.has(recovered),true);
 assert.equal(nativeSnapshotForMessage(interruptedTarget).root.children.length,1);
+interruptedTarget.recoveryStatus="stalled";
+assert.equal(nativeSnapshotForMessage(interruptedTarget).root.children.length,1,
+  "authoritative stalled recovery preview must render through the existing inert lane");
+assert.equal(nativeSnapshotForMessage(interruptedTarget).assets.length,0);
+assert.equal(nativeSnapshotForMessage(interruptedTarget).files.length,0);
+interruptedTarget.pending=true;
+assert.equal(nativeSnapshotForMessage(interruptedTarget),null);
+interruptedTarget.pending=false;
+interruptedTarget.recoveryStatus="completed";
+assert.equal(nativeSnapshotForMessage(interruptedTarget),null);
+interruptedTarget.recoveryStatus="error";
 assert.equal(applyNativeSnapshot(interruptedTarget.requestId,livePreview),false,
   "the original live replay cannot replace the inert projection");
 
