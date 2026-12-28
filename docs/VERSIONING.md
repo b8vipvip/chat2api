@@ -1,8 +1,14 @@
 # chat2api 版本契约
 
-## v0.22.470
+## v0.22.471
 
-- Server runtime, Chrome Bridge and Worker Bundle are aligned at `0.22.470`; the Python package remains `0.7.4`.
+- #1210：修复 ChatGPT 在请求终止/中断后缺少可用原生消息 ID 时的正文恢复。仅接受当前请求新出现的用户/助手角色边界、准确助手响应容器、请求期间新出现的回复工具栏，以及同一 SSE 流文本交叉验证；支持严格白名单校验的 KaTeX/MathML 行内与块级公式、嵌套列表和短纯文本回复。结构异常、来源不匹配、缺少新回复工具栏或正文不完整时继续 fail-closed。
+- Server runtime、Chrome Bridge、Worker Bundle/manifest 统一为 `0.22.471`；Python package `0.7.4`、Agent、认证、协议和更新回滚流程不变。
+
+
+## v0.22.471
+
+- Server runtime, Chrome Bridge and Worker Bundle are aligned at `0.22.471`; the Python package remains `0.7.4`.
 - Web Chat interrupted-stream recovery now supports bounded, visible ordered/unordered nested-list DOM. It compares nesting depth, marker kind/numbering, item order and exact item text against the same SSE response.
 - Hidden nodes, links, orphan list items, unsupported wrappers/inline semantics and source/DOM mismatches remain fail-closed. Clean EOF, native ACK and final-capture requirements are unchanged.
 - CI runs `tests/native_compact_structured_abort_v291.mjs` and enforces the runtime feature contract.
