@@ -8719,7 +8719,17 @@
       preview.style.whiteSpace = "pre-wrap";
       preview.style.overflowWrap = "anywhere";
       preview.textContent = text;
-      area.append(label,preview);
+      area.appendChild(label);
+      const formatted = document.createElement("div");
+      formatted.style.overflowX = "auto";
+      if (window.Chat2APISafeRenderer?.renderInertTablePreview?.(formatted,text)) {
+        const formatLabel = document.createElement("div");
+        formatLabel.textContent = "表格文本预览（未验证原生内容）";
+        const originalLabel = document.createElement("div");
+        originalLabel.textContent = "未完成正文原文";
+        area.append(formatLabel,formatted,originalLabel);
+      }
+      area.appendChild(preview);
     } else {
       const load = document.createElement("button");
       load.type = "button";

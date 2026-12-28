@@ -1125,3 +1125,62 @@ if(which==="all"||which==="literal"){
 """
     result = subprocess.run(["node", "-e", harness, str(RENDERER)], capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is needed for the renderer DOM harness")
+def test_interrupted_worker_table_preview_is_inert_and_preserves_original_checkpoint():
+    harness = r"""
+const fs=require("fs"), vm=require("vm"), assert=require("assert/strict");
+class Element {
+  constructor(tag){this.tag=tag;this._value="";this.children=[];this.style={};}
+  set textContent(value){this._value=String(value);this.children=[];}
+  get textContent(){return this._value+this.children.map(x=>x.textContent).join("");}
+  appendChild(child){this.children.push(child);return child;}
+  append(...children){children.forEach(x=>this.appendChild(x));}
+  setAttribute(name,value){this[name]=String(value);}
+  addEventListener(name,handler){(this.handlers ||= {})[name]=handler;}
+}
+const document={createElement:tag=>new Element(tag),createTextNode:text=>{const t=new Element("#text");t.textContent=text;return t;}};
+const window={};
+vm.runInNewContext(fs.readFileSync(process.argv[1],"utf8"),{window,document,URL,navigator:{}});
+const client=fs.readFileSync(process.argv[2],"utf8");
+const start=client.indexOf("  function renderFailedRecoveryPreview("),end=client.indexOf("  function consumeNativeSseFrame(",start);
+assert(start>=0&&end>start);
+const state={user:{user_id:"owner"},storageKey:"owner-scope"};
+const conversation={id:"one",messages:[]};
+const assistant={role:"assistant",requestId:"req-own",pending:false,recoveryStatus:"error"};
+conversation.messages.push(assistant);
+let checkpoint="名称 | 数量 |\n|---| ---|\n| 测试梨 | 7 |\n| 测试桃 | 8 |";
+let ownerMatches=true;
+const render=vm.runInNewContext(client.slice(start,end)+"\nrenderFailedRecoveryPreview",{
+ state,document,window,
+ ownsFailedRecoveryPreview:(c,a,owner,scope,id)=>ownerMatches&&c===conversation&&a===assistant&&owner==="owner"&&scope==="owner-scope"&&id==="req-own",
+ interruptedTextCache:(op)=>op==="read-worker"?checkpoint:"",
+});
+const all=n=>[n,...n.children.flatMap(all)];
+let area=render(conversation,assistant);
+assert(area.textContent.includes("未确认完整"));
+assert.equal(all(area).filter(n=>n.tag==="table").length,1,"format the independently recovered pipe-table checkpoint without claiming native finality");
+assert.deepEqual(all(area).filter(n=>n.tag==="th"||n.tag==="td").map(n=>n.textContent),["名称","数量","测试梨","7","测试桃","8"]);
+assert(all(area).some(n=>n.textContent===checkpoint),"keep the exact unverified source visible");
+checkpoint="名称 | 内容 |\n|---|---|\n| 测试 | <img src=x> [链接](https://example.invalid) |";
+area=render(conversation,assistant);
+assert.equal(all(area).filter(n=>n.tag==="table").length,1);
+assert(all(area).some(n=>n.tag==="td"&&n.textContent.includes("<img src=x>")));
+assert(!all(area).some(n=>["img","a","button","iframe","script"].includes(n.tag)||n.handlers||n.src||n.href),"no link, media, action, or HTML interpretation in interrupted text formatting");
+for(const invalid of ["名称 | 数量 |\n|---|---|\n| 测试梨 |",
+  "intro\n名称 | 数量 |\n|---|---|\n| a | b |",
+  "名称 | 数量 |\n|---|---|\n| a | b | trailing",
+  "名称 | 数量 |\n|---|---|\n| a | b |\n\nend",
+  "名称 | 数量 |\n|---|---|\n"+("| a | b |\n".repeat(33)),
+  "名称 | 数量 |\n|---|---|\n| a | "+"x".repeat(5000)+" |"]){
+ checkpoint=invalid;area=render(conversation,assistant);
+ assert.equal(all(area).filter(n=>n.tag==="table").length,0,"ambiguous, incomplete or oversized source stays plain text");
+ assert(all(area).some(n=>n.textContent===invalid));
+}
+assistant.recoveryStatus="completed";assert.equal(render(conversation,assistant),null);
+assistant.recoveryStatus="error";assistant.pending=true;assert.equal(render(conversation,assistant),null);
+assistant.pending=false;ownerMatches=false;assert.equal(render(conversation,assistant),null);
+"""
+    result = subprocess.run(["node", "-e", harness, str(RENDERER), str(ROOT / "app" / "chat_client_v1.js")], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
