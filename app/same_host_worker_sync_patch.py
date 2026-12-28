@@ -118,6 +118,20 @@ def shared_host_wait_evidence(coordinator: Any, worker_id: str, worker: dict[str
     same_attempt = bool(leader_sync.get("target_commit") == target_commit
                         and leader_sync.get("scheduled_commit") == target_commit
                         and attempt and started and attempt <= started)
+    completed = _timestamp(upgrade.get("completed_at"))
+    if (same_attempt and completed and started <= completed
+            and leader_sync.get("state") in {"scheduled", "running", "synced"}
+            and upgrade.get("state") == "succeeded"
+            and upgrade.get("stage") in {"complete", "completed"}
+            and upgrade.get("percent") == 100
+            and upgrade.get("target_server_runtime") == SERVER_RUNTIME_VERSION
+            and upgrade.get("target_agent_version") == TARGET_AGENT_VERSION
+            and upgrade.get("target_chrome_bridge_version") == CHROME_BRIDGE_BUNDLE_VERSION):
+        # A matching terminal report is useful diagnostic evidence, but
+        # _leader_completion above still did not verify all synchronization,
+        # current-version and fresh heartbeat conditions. Keep this in the
+        # unverified bucket; it cannot authorize reconciliation or dispatch.
+        return "leader-completion-reported-verification-pending"
     if same_attempt and leader_sync.get("state") == "failed" and upgrade.get("stage") == "stale-timeout":
         # This is a server receipt timeout, not an observed physical exit.
         return "leader-server-timeout-result-unknown"
