@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.480
+
+- #1220/#1447：后台版本状态 GET 原3秒 deadline 覆盖正文读取完成，而非仅响应头；仅同源只读状态请求使用原有超时，读取 clone 后保持原 Response；显式 caller signal、非GET、其它 URL 和既有鉴权恢复不变，不改变更新器、Worker、重试或发布门禁。
+- 准确 .479 原代码确定性 delayed-body 回归红、候选平台 Response/ReadableStream 中断与后续状态恢复、本地9项相关 pytest、完整候选 CI/Smoke/Observer 通过。真实 .479 管理连接恢复后正常登录、健康、状态读取及专用 Worker 就绪；未注入生产慢体，不宣称原生富内容最终性或登录浏览器验收通过。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.480；Agent 0.3.20、Python package 0.7.4 不变。
+
 ## v0.22.479
 
 - #1210/#1445：Web Chat 在同一请求明确收到服务端生成 fallback 并以非成功流终态结束时，一次有界、同源、只读 owner 恢复查询；仅以同一已归档 error/stalled/cancelled 更新界面准确状态并恢复已有惰性未完成正文。用户、存储范围、消息成员、请求身份和非成功终态在读取前后核对；无集合、拒绝、断网、未知或 completed 保持已知失败，不重复发送、不重放、不新增远程操作。
