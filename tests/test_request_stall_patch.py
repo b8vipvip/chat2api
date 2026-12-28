@@ -565,3 +565,62 @@ def test_watchdog_persists_only_existing_mode1_owner_native_preview_before_failu
         (False, "owner-key", True, False),
     ):
         asyncio.run(scenario(mode1, owner, persisted, raises))
+
+
+@pytest.mark.parametrize("alternate", ["accepted prefix", "different preview"])
+def test_two_alternating_snapshot_texts_cannot_keep_stalled_capacity(monkeypatch, alternate):
+    """Real request evidence showed two equal-length hashes alternating 1411 times."""
+    async def scenario() -> None:
+        monkeypatch.setattr(request_stall_patch, "DISPATCH_ACK_TIMEOUT_SECONDS", 1.0)
+        monkeypatch.setattr(request_stall_patch, "SUBMIT_ACK_TIMEOUT_SECONDS", 1.0)
+        monkeypatch.setattr(request_stall_patch, "POST_SUBMIT_START_TIMEOUT_SECONDS", 1.0)
+        monkeypatch.setattr(request_stall_patch, "GENERATION_ACTIVITY_TIMEOUT_SECONDS", 0.06)
+        monkeypatch.setattr(request_stall_patch, "ORPHAN_RELEASE_GRACE_SECONDS", 0.02)
+        _app, broker, registry = make_app()
+        state = await broker.create("req_alternating_snapshot_stall", "ext_snapshot_stall")
+        await broker.publish(state.request_id, {"type": "chat.delta", "delta": "accepted prefix"})
+        async def replay() -> None:
+            while not state.final_future.done():
+                for candidate in ("divergent preview", alternate, ""):
+                    if state.final_future.done():
+                        break
+                    await broker.publish(state.request_id, {"type": "chat.snapshot", "text": candidate})
+                    await asyncio.sleep(0.005)
+        task = asyncio.create_task(replay())
+        try:
+            with pytest.raises(RuntimeError, match="stopped making observable progress"):
+                await asyncio.wait_for(asyncio.shield(state.final_future), timeout=1.0)
+            assert state.diagnostics["generation_activity_watchdog_fired"] is True
+            assert any(payload.get("type") == "chat.cancel" for _client, payload in registry.sent)
+            assert state.text == "accepted prefix"
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await broker.release(state.request_id)
+    asyncio.run(scenario())
+
+
+def test_snapshot_activity_history_is_bounded_and_new_observations_progress(monkeypatch):
+    async def scenario() -> None:
+        monkeypatch.setattr(request_stall_patch, "DISPATCH_ACK_TIMEOUT_SECONDS", 2.0)
+        monkeypatch.setattr(request_stall_patch, "SUBMIT_ACK_TIMEOUT_SECONDS", 2.0)
+        monkeypatch.setattr(request_stall_patch, "GENERATION_ACTIVITY_TIMEOUT_SECONDS", 2.0)
+        _app, broker, _registry = make_app()
+        state = await broker.create("req_snapshot_history_bound", "ext_snapshot_history")
+        try:
+            await broker.publish(state.request_id, {"type": "chat.delta", "delta": "accepted prefix"})
+            limit = request_stall_patch.SNAPSHOT_ACTIVITY_DIGEST_LIMIT
+            for i in range(limit + 5):
+                await broker.publish(state.request_id, {"type": "chat.snapshot", "text": f"distinct preview {i}"})
+            assert len(state._chat2api_observed_snapshot_digests) <= limit
+            previous = state._chat2api_last_generation_activity_mono
+            for repeat in (limit + 2, limit + 3, limit + 2, limit + 4, limit + 3):
+                await broker.publish(state.request_id, {"type": "chat.snapshot", "text": f"distinct preview {repeat}"})
+                assert state._chat2api_last_generation_activity_mono == previous
+            await broker.publish(state.request_id, {"type": "chat.snapshot", "text": "accepted prefix grows"})
+            assert state._chat2api_last_generation_activity_mono > previous
+            assert state.text == "accepted prefix grows"
+            assert not state.final_future.done()
+        finally:
+            await broker.release(state.request_id)
+    asyncio.run(scenario())

@@ -16,6 +16,7 @@ DISPATCH_ACK_TIMEOUT_SECONDS = 45.0
 SUBMIT_ACK_TIMEOUT_SECONDS = 120.0
 POST_SUBMIT_START_TIMEOUT_SECONDS = 75.0
 GENERATION_ACTIVITY_TIMEOUT_SECONDS = 150.0
+SNAPSHOT_ACTIVITY_DIGEST_LIMIT = 128
 ABSOLUTE_REQUEST_TIMEOUT_GRACE_SECONDS = 15.0
 ORPHAN_RELEASE_GRACE_SECONDS = 2.0
 PATCH_ID = "request-stall-v38"
@@ -281,6 +282,7 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
                     state.diagnostics["request_stall_guard"] = PATCH_ID
                     return True
 
+        snapshot_before = None
         if state:
             now = time.perf_counter()
             state._chat2api_last_browser_event_mono = now
@@ -370,17 +372,25 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
                 activity = True
             elif event_type == "chat.snapshot":
                 snapshot_text = str((event or {}).get("text") or "")
+                snapshot_before = str(getattr(state, "text", "") or "")
                 if snapshot_text:
-                    # An ignored stale/divergent provisional snapshot may
-                    # differ forever from the Broker's monotonic text. Count
-                    # the first distinct nonempty observation, not each replay
-                    # of the same bytes (or an empty snapshot between replays).
-                    # Retain only a fixed-size per-request fingerprint; this
-                    # never changes text, finality or the deadline authority.
+                    # A divergent preview can remain different from the
+                    # monotonic Broker text forever. Alternating a canonical
+                    # and divergent snapshot (or multiple old revisions) is
+                    # not renewed progress. Keep only a bounded recent digest
+                    # history per request; empty snapshots do not reset it.
                     marker = hashlib.sha256(snapshot_text.encode("utf-8", errors="surrogatepass")).digest()
-                    previous = getattr(state, "_chat2api_observed_snapshot_digest", None)
-                    state._chat2api_observed_snapshot_digest = marker
-                    activity = marker != previous and snapshot_text != str(getattr(state, "text", "") or "")
+                    history = getattr(state, "_chat2api_observed_snapshot_digests", None)
+                    if history is None:
+                        history = {}
+                        state._chat2api_observed_snapshot_digests = history
+                    seen = marker in history
+                    if seen:
+                        history.pop(marker)
+                    history[marker] = None
+                    if len(history) > SNAPSHOT_ACTIVITY_DIGEST_LIMIT:
+                        history.pop(next(iter(history)))
+                    activity = not seen and snapshot_text != snapshot_before
             elif event_type == "chat.diagnostics" and isinstance(diagnostics, dict):
                 for name in (
                     "generation_progress",
@@ -427,7 +437,19 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
                     extra={"request_id": state.request_id, "client_id": state.client_id, "event_type": event_type},
                 )
 
-        return await base_publish(request_id, event)
+        accepted = await base_publish(request_id, event)
+        # Never suppress actual monotonic text growth accepted by the Broker,
+        # even if an earlier provisional observation used an identical digest.
+        # This is still activity only, not finality or new terminal authority.
+        if (accepted and snapshot_before is not None and not activity
+                and broker.requests.get(str(request_id)) is state
+                and not getattr(state, "completed_mono", None)
+                and getattr(state, "_chat2api_generation_started", False)):
+            current = str(getattr(state, "text", "") or "")
+            if len(current) > len(snapshot_before) and current.startswith(snapshot_before):
+                state._chat2api_last_generation_activity_mono = time.perf_counter()
+                state._chat2api_last_generation_activity_type = "chat.snapshot"
+        return accepted
 
     broker.publish = publish_guarded
 
