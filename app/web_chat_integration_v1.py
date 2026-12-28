@@ -818,7 +818,19 @@ def install_web_chat_features_v1(app: Any) -> Any:
         _, _, owner = await owned_request(request_id, request)
         telemetry = request.app.state.telemetry
         row = await asyncio.to_thread(telemetry.get_archived, request_id)
-        if not isinstance(row, dict) or row.get("status") != "error":
+        broker = getattr(request.app.state, "broker", None)
+        active_requests = getattr(broker, "requests", None)
+        stalled = (
+            isinstance(row, dict)
+            and row.get("status") == "stalled"
+            and row.get("web_chat_mode") is True
+            and isinstance(row.get("finished_at"), str)
+            and bool(row["finished_at"].strip())
+            and isinstance(active_requests, dict)
+            and request_id not in active_requests
+        )
+        if (not isinstance(row, dict) or str(row.get("api_key_id") or "") != owner
+                or (row.get("status") != "error" and not stalled)):
             raise HTTPException(status_code=404, detail="interrupted preview unavailable",
                                 headers=_PRIVATE_HEADERS)
         store = getattr(request.app.state, "native_content", None)

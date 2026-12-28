@@ -202,6 +202,22 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
                 "stage": _stage(state),
             },
         )
+        # Server-generated watchdog errors do not pass through the Worker
+        # terminal persistence wrapper. Preserve an existing Mode 1 sidecar
+        # using the authoritative request-bound owner before publication wakes
+        # the waiter. This is explicitly unverified recovery evidence, not
+        # native finality or a new snapshot. Persistence is best effort.
+        owner = str(getattr(state, "mode1_owner_key_id", "") or "")
+        native_store = getattr(app.state, "native_content", None)
+        if getattr(state, "mode1_web_chat", False) is True and owner and native_store is not None:
+            try:
+                state.diagnostics["native_interrupted_preview_persisted"] = bool(
+                    native_store.persist(state.request_id, owner)
+                )
+            except Exception:
+                state.diagnostics["native_interrupted_preview_persisted"] = False
+                state.diagnostics["native_snapshot_persist_error"] = "persistence-failed"
+                logger.exception("Watchdog native preview persistence failed request_id=%s", state.request_id)
         # Publish through the final installed Broker chain. A concurrent browser
         # completion wins if it committed first; watchdogs never override it.
         accepted = await broker.publish(

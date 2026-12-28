@@ -1,4 +1,5 @@
 import asyncio
+import pytest
 from pathlib import Path
 from types import SimpleNamespace
 from fastapi.testclient import TestClient
@@ -621,7 +622,8 @@ def test_interrupted_native_preview_sanitizer_removes_actions_links_and_media():
     assert "/api/media/" not in encoded
 
 
-def test_interrupted_preview_route_is_owner_scoped_media_free_and_nonfinal(tmp_path: Path):
+@pytest.mark.parametrize("terminal_status", ["error", "stalled"])
+def test_interrupted_preview_route_is_owner_scoped_media_free_and_nonfinal(tmp_path: Path, terminal_status):
     from app.control_plane_v1_patch import install_control_plane_v1
     from app.user_commerce import USER_SESSION_COOKIE
     from app.user_console_v104_patch import install_user_console_v104_patch
@@ -657,7 +659,8 @@ def test_interrupted_preview_route_is_owner_scoped_media_free_and_nonfinal(tmp_p
                 "api_key_id": owner_key,
                 "shared_api_key_id": shared_key["key_id"],
                 "web_chat_mode": True,
-                "status": "error",
+                "status": terminal_status,
+                "finished_at": "2026-01-01T00:01:00Z",
                 "response_text": "partial response before interruption",
             })
         asyncio.run(record_error())
@@ -677,7 +680,16 @@ def test_interrupted_preview_route_is_owner_scoped_media_free_and_nonfinal(tmp_p
         assert app.state.native_content.persist(request_id, owner_key)
 
         route = f"/api/user/chat/requests/{request_id}/native-content/recovery-preview"
+        if terminal_status == "stalled":
+            # A terminal archive racing a still-live Broker lease must not
+            # open the stalled recovery projection until the lease retires.
+            app.state.broker.requests[request_id] = object()
+            try:
+                assert client.get(route).status_code == 404
+            finally:
+                app.state.broker.requests.pop(request_id, None)
         response = client.get(route)
+        assert client.get(f"/api/user/chat/requests/{request_id}/native-content").status_code == 404
         assert response.status_code == 200, response.text
         payload = response.json()
         assert payload["finality"] == "live-provisional"

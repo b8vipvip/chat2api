@@ -525,3 +525,43 @@ def test_repeated_divergent_snapshot_cannot_hold_stalled_capacity(monkeypatch):
             await asyncio.gather(task, return_exceptions=True)
             await broker.release(state.request_id)
     asyncio.run(scenario())
+
+
+def test_watchdog_persists_only_existing_mode1_owner_native_preview_before_failure(monkeypatch):
+    async def scenario(mode1, owner, persisted, raises=False):
+        monkeypatch.setattr(request_stall_patch, "DISPATCH_ACK_TIMEOUT_SECONDS", 0.02)
+        monkeypatch.setattr(request_stall_patch, "SUBMIT_ACK_TIMEOUT_SECONDS", 1.0)
+        monkeypatch.setattr(request_stall_patch, "ORPHAN_RELEASE_GRACE_SECONDS", 0.02)
+        app, broker, registry = make_app()
+        state = await broker.create("req_native_timeout_preview", "ext_test")
+        state.mode1_web_chat = mode1
+        state.mode1_owner_key_id = owner
+        state.diagnostics["native_snapshot_persisted"] = False
+        calls = []
+        class Store:
+            def persist(self, request_id, owner_key):
+                calls.append((request_id, owner_key, state.final_future.done()))
+                if raises:
+                    raise OSError("local archive failure")
+                return persisted
+        app.state.native_content = Store()
+        try:
+            with pytest.raises(RuntimeError, match="did not acknowledge browser dispatch"):
+                await asyncio.wait_for(state.final_future, timeout=0.5)
+            if mode1 and owner:
+                assert calls == [(state.request_id, owner, False)]
+                assert state.diagnostics["native_interrupted_preview_persisted"] is (persisted and not raises)
+            else:
+                assert calls == []
+                assert "native_interrupted_preview_persisted" not in state.diagnostics
+            assert state.diagnostics["native_snapshot_persisted"] is False
+            assert state.terminal_event_type == "chat.error"
+            assert any(payload.get("type") == "chat.cancel" for _, payload in registry.sent)
+        finally:
+            await broker.release(state.request_id)
+    for mode1, owner, persisted, raises in (
+        (True, "owner-key", True, False), (True, "owner-key", False, False),
+        (True, "owner-key", True, True), (True, "", True, False),
+        (False, "owner-key", True, False),
+    ):
+        asyncio.run(scenario(mode1, owner, persisted, raises))
