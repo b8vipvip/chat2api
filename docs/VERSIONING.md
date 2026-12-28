@@ -6,9 +6,9 @@
 - Linux Worker：服务端重启后，已认证的设备总控 Agent 在首个 `extension.hello` / `extension.status` 上自动触发持久化待授权任务恢复，不再依赖管理员页面轮询；沿用设备锁、幂等任务合并、实时状态复核和 Agent 版本门禁。Python package `0.7.4`、Agent、认证协议和更新回滚流程不变。
 
 
-## v0.22.471
+## v0.22.470
 
-- Server runtime, Chrome Bridge and Worker Bundle are aligned at `0.22.471`; the Python package remains `0.7.4`.
+- Server runtime, Chrome Bridge and Worker Bundle are aligned at `0.22.470`; the Python package remains `0.7.4`.
 - Web Chat interrupted-stream recovery now supports bounded, visible ordered/unordered nested-list DOM. It compares nesting depth, marker kind/numbering, item order and exact item text against the same SSE response.
 - Hidden nodes, links, orphan list items, unsupported wrappers/inline semantics and source/DOM mismatches remain fail-closed. Clean EOF, native ACK and final-capture requirements are unchanged.
 - CI runs `tests/native_compact_structured_abort_v291.mjs` and enforces the runtime feature contract.
