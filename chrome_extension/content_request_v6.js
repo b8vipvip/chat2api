@@ -2318,15 +2318,26 @@
           && style.contentVisibility!=="hidden" && Number(style.opacity)>0;
       } catch (_) { return false; }
     };
-    const listInlineText = (node,state) => {
-      if (++state.nodes>400) return null;
+    const collectListItemSegments = (node,state,segments,parentTag="LI") => {
+      if (++state.nodes>400) return false;
       if (node.nodeType===Node.TEXT_NODE) {
         const value=String(node.nodeValue||"");
-        return /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value) ? null : value;
+        if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)) return false;
+        if (normalize(value)) segments.push({kind:"text",value});
+        return true;
       }
-      if (node.nodeType!==Node.ELEMENT_NODE || !/^(SPAN|P|DIV)$/.test(tag(node)) || !listVisible(node)) return null;
-      const parts=[...node.childNodes].map(child=>listInlineText(child,state));
-      return parts.some(part=>part===null) ? null : parts.join("");
+      if (node.nodeType!==Node.ELEMENT_NODE) return false;
+      const name=tag(node);
+      if (/^(UL|OL)$/.test(name)) {
+        if (/^(P|SPAN)$/.test(parentTag) || !listVisible(node)) return false;
+        segments.push({kind:"list",node});
+        return true;
+      }
+      if (!/^(SPAN|P|DIV)$/.test(name) || !listVisible(node)) return false;
+      for (const child of node.childNodes) {
+        if (!collectListItemSegments(child,state,segments,name)) return false;
+      }
+      return true;
     };
     const serializeList = (list,depth=0,state={items:0,nodes:0,chars:0}) => {
       if (++state.nodes>400 || depth>4 || !/^(UL|OL)$/.test(tag(list)) || !listVisible(list)) return null;
@@ -2341,24 +2352,17 @@
         const item=children[index];
         if (++state.nodes>400 || tag(item)!=="LI" || item.parentElement!==list || !listVisible(item)) return null;
         if (++state.items>32) return null;
-        const textParts=[],nestedLists=[];
+        const textParts=[],nestedLists=[],segments=[];
+        if ([...item.childNodes].some(child=>!collectListItemSegments(child,state,segments,"LI"))) return null;
         let nestedStarted=false;
-        for (const child of item.childNodes) {
-          if (child.nodeType===Node.TEXT_NODE) {
-            const value=String(child.nodeValue||"");
-            if (normalize(value)) {
-              if (nestedStarted) return null;
-              textParts.push(value);
-            }
-          } else if (child.nodeType===Node.ELEMENT_NODE && /^(UL|OL)$/.test(tag(child))) {
-            nestedStarted=true;
-            nestedLists.push(child);
-          } else {
+        for (const segment of segments) {
+          if (segment.kind==="text") {
             if (nestedStarted) return null;
-            const value=listInlineText(child,state);
-            if (value===null) return null;
-            if (normalize(value)) textParts.push(value);
-          }
+            textParts.push(segment.value);
+          } else if (segment.kind==="list") {
+            nestedStarted=true;
+            nestedLists.push(segment.node);
+          } else return null;
         }
         const value=normalize(textParts.join(" "));
         if (!value || value.length>220) return null;
@@ -2368,7 +2372,7 @@
         const marker=tag(list)==="OL" ? String(index+1)+"." : "-";
         lines.push("   ".repeat(depth)+marker+" "+value);
         for (const nested of nestedLists) {
-          if (nested.parentElement!==item) return null;
+          if (nested.closest("li")!==item || !item.contains(nested)) return null;
           const nestedMarkdown=serializeList(nested,depth+1,state);
           if (!nestedMarkdown) return null;
           lines.push(nestedMarkdown);
