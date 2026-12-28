@@ -125,9 +125,8 @@ const snapshotEnd = source.indexOf("  function consumeNativeSseFrame(",snapshotS
 assert.ok(snapshotStart >= 0 && snapshotEnd > snapshotStart);
 const target = {role:"assistant",requestId:"native-race"};
 const targetConversation = {id:"race-conversation",messages:[target]};
-const raceState = {conversations:[targetConversation],nativeSnapshots:new Map(),nativeSnapshotNotFound:new Set(),nativeInterruptedSnapshots:new WeakSet()};
+const raceState = {conversations:[targetConversation],nativeSnapshots:new Map(),nativeSnapshotNotFound:new Set()};
 let finishFetch;
-let fallbackResponse = {ok:false,status:404};
 let raceRenders = 0;
 const {applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage,pruneInactiveNativeSnapshots} = vm.runInNewContext(
   source.slice(byteSizeStart,byteSizeEnd) + "\n" + source.slice(snapshotStart,snapshotEnd) + "\n({applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage,pruneInactiveNativeSnapshots})",
@@ -137,9 +136,7 @@ const {applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage,pruneI
     window:{Chat2APINativeRendererV1:{validateSnapshot:s=>Boolean(s && Number.isInteger(s.revision))}},
     currentConversation:()=>targetConversation,
     renderMessages:()=>{raceRenders+=1;},
-    fetch:url=>String(url).endsWith("/native-content/recovery-preview")
-      ? Promise.resolve(fallbackResponse)
-      : new Promise(resolve=>{finishFetch=resolve;}),
+    fetch:()=>new Promise(resolve=>{finishFetch=resolve;}),
   },
 );
 const snapshot = (revision,finality="live-provisional",assets=[])=>({
@@ -211,17 +208,6 @@ assert.equal(await hydration,true,"a current GET can promote the same revision t
 assert.equal(target.nativeFinality,"verified-final");
 assert.equal(applyNativeSnapshot("native-race",v2WithMedia),false,"same-revision provisional replay cannot downgrade finality");
 assert.equal(JSON.stringify(raceState.nativeSnapshots.get("native-race")),JSON.stringify(v2Final));
-
-// A failed request can hydrate its separately persisted inert recovery tree.
-const interruptedSnapshot = {...snapshot(3),interrupted_preview:true};
-fallbackResponse = {ok:true,status:200,json:async()=>interruptedSnapshot};
-hydration = refreshNativeSnapshot("native-interrupted");
-finishFetch({ok:false,status:404});
-assert.equal(await hydration,true);
-const interruptedAccepted = raceState.nativeSnapshots.get("native-interrupted");
-assert.equal(interruptedAccepted.interrupted_preview,true);
-assert.equal(raceState.nativeInterruptedSnapshots.has(interruptedAccepted),true,
-  "recovery preview must enter the interrupted, read-only rendering lane");
 
 // A fetch from the old account must not populate the new account's cache.
 raceState.user = {user_id:"old-owner"};

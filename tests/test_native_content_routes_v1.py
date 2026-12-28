@@ -619,3 +619,94 @@ def test_interrupted_native_preview_sanitizer_removes_actions_links_and_media():
     assert "example.org" not in encoded
     assert "secret-action" not in encoded
     assert "/api/media/" not in encoded
+
+
+def test_interrupted_preview_route_is_owner_scoped_media_free_and_nonfinal(tmp_path: Path):
+    from app.user_commerce import USER_SESSION_COOKIE
+
+    app = create_app(Settings(
+        CHAT2API_API_KEY="test-key",
+        CHAT2API_PAIRING_CODE="test-pair",
+        CHAT2API_DATA_DIR=tmp_path,
+    ))
+    with TestClient(app) as client:
+        alice = client.post("/api/user/register", json={
+            "email": "native-preview-alice@example.org",
+            "password": "secure-password-123",
+        })
+        assert alice.status_code == 200, alice.text
+        alice_id = alice.json()["user"]["user_id"]
+        alice_cookie = client.cookies.get(USER_SESSION_COOKIE)
+        owner_key = "key_native_preview_alice"
+        app.state.user_accounts.attach_key(alice_id, owner_key)
+
+        request_id = "req_native_preview123"
+        async def record_error():
+            await app.state.telemetry.upsert({
+                "request_id": request_id,
+                "api_key_id": owner_key,
+                "status": "error",
+                "response_text": "partial response before interruption",
+            })
+        asyncio.run(record_error())
+
+        snapshot = {
+            "version": 1,
+            "revision": 7,
+            "root": {
+                "tag": "div",
+                "children": [
+                    {"tag": "p", "text": "Partial response before interruption"},
+                    {"tag": "a", "href": "https://example.org/private", "text": "Open link"},
+                ],
+            },
+        }
+        assert app.state.native_content.publish(request_id, owner_key, snapshot)
+        assert app.state.native_content.persist(request_id, owner_key)
+
+        route = f"/api/user/chat/requests/{request_id}/native-content/recovery-preview"
+        response = client.get(route)
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["finality"] == "live-provisional"
+        assert payload["interrupted_preview"] is True
+        assert payload["assets"] == []
+        assert payload["files"] == []
+        assert payload["root"]["children"][0]["text"] == "Partial response before interruption"
+        assert payload["root"]["children"][1] == {"tag": "span", "text": "Open link"}
+        assert "example.org" not in response.text
+        assert response.headers["cache-control"] == "private, no-store"
+        assert response.headers["x-content-type-options"] == "nosniff"
+
+        # A second signed-in account must not learn that this request exists.
+        client.cookies.clear()
+        bob = client.post("/api/user/register", json={
+            "email": "native-preview-bob@example.org",
+            "password": "secure-password-123",
+        })
+        assert bob.status_code == 200, bob.text
+        assert client.get(route).status_code == 404
+
+        # The same endpoint is deliberately unavailable for completed requests.
+        client.cookies.set(USER_SESSION_COOKIE, alice_cookie)
+        completed_id = "req_native_preview_done123"
+        async def record_completed():
+            await app.state.telemetry.upsert({
+                "request_id": completed_id,
+                "api_key_id": owner_key,
+                "status": "completed",
+                "response_text": "authoritative completed response",
+            })
+        asyncio.run(record_completed())
+        completed_snapshot = {
+            "version": 1,
+            "revision": 1,
+            "root": {"tag": "p", "text": "authoritative completed response"},
+        }
+        assert app.state.native_content.publish(completed_id, owner_key, completed_snapshot)
+        assert app.state.native_content.persist(completed_id, owner_key)
+        completed_route = (
+            f"/api/user/chat/requests/{completed_id}/native-content/recovery-preview"
+        )
+        completed_preview = client.get(completed_route)
+        assert completed_preview.status_code == 404

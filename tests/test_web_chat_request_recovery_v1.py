@@ -129,14 +129,6 @@ def remember(app, request_id: str, user_key: str, **changes):
 
 
 
-def test_native_interrupted_preview_client_fallback_is_explicit_and_nonfinal():
-    source = (Path(__file__).resolve().parents[1] / "app" / "chat_client_v1.js").read_text("utf-8")
-    assert '"/native-content/recovery-preview"' in source
-    assert "snapshot.interrupted_preview === true" in source
-    assert "state.nativeInterruptedSnapshots.add(accepted)" in source
-    assert 'message.recoveryStatus !== "error"' in source
-    assert 'assets: [], files: []' in source or 'assets:[],files:[]' in source
-
 def test_completed_recovery_prefers_canonical_text_when_delivery_journal_was_truncated():
     canonical = "authoritative response " * 150_000
     truncated = canonical[:2_000_000]

@@ -59,58 +59,6 @@ _NATIVE_GENERATED_ROUTE = re.compile(
 )
 
 
-
-
-
-def _native_interrupted_preview_root(root: object) -> dict:
-    """Clone a native tree into a media-free, link-free, action-free preview."""
-    visited = 0
-    def plain_text(node: object, depth: int = 0) -> str:
-        if depth > 64 or not isinstance(node, dict):
-            return ""
-        parts = [str(node.get("text") or "")]
-        children = node.get("children")
-        if isinstance(children, list):
-            parts.extend(plain_text(child, depth + 1) for child in children)
-        return "".join(parts)[:20000]
-
-    def clean(node: object, depth: int = 0) -> dict | None:
-        nonlocal visited
-        if depth > 64 or not isinstance(node, dict):
-            return None
-        visited += 1
-        if visited > 30000:
-            raise ValueError("interrupted preview node budget exceeded")
-        tag = str(node.get("tag") or "")
-        # These nodes can trigger navigation, remote actions, form submission,
-        # media fetches or live streams. Preserve a short textual label only.
-        if (tag in {"a", "button", "input", "select", "option", "textarea", "form",
-                    "iframe", "object", "embed", "img", "video", "audio", "canvas",
-                    "canvas_raster", "canvas_surface"}
-                or "control" in node or "interaction_id" in node or "href" in node):
-            label = plain_text(node) or str(node.get("alt") or node.get("title") or "")
-            return {"tag": "span", "text": label[:20000]}
-        result = {}
-        for key, value in node.items():
-            if key in {"interaction_id", "control", "href", "src", "poster", "download",
-                       "formaction", "media_index", "source_sha256", "intrinsic_width",
-                       "intrinsic_height"}:
-                continue
-            if key == "children":
-                if not isinstance(value, list):
-                    continue
-                children = [clean(child, depth + 1) for child in value]
-                result[key] = [child for child in children if child is not None]
-            else:
-                result[key] = value
-        return result
-
-    safe = clean(root)
-    if not isinstance(safe, dict):
-        raise ValueError("interrupted preview root unavailable")
-    return safe
-
-
 def _web_chat_native_snapshot_same_origin(snapshot: dict[str, Any] | None) -> dict[str, Any] | None:
     """Rewrite archived media URLs to validated relative routes for split-origin Web Chat."""
     if not isinstance(snapshot, dict):
@@ -811,39 +759,6 @@ def install_web_chat_features_v1(app: Any) -> Any:
         return JSONResponse(snapshot, headers={
             **_PRIVATE_HEADERS, "X-Content-Type-Options": "nosniff",
         })
-
-    @app.get("/api/user/chat/requests/{request_id}/native-content/recovery-preview")
-    async def user_chat_native_recovery_preview(request_id: str, request: Request) -> Response:
-        """Return only an owner-scoped, unverified, media-free interrupted DOM preview."""
-        _, _, owner = await owned_request(request_id, request)
-        telemetry = request.app.state.telemetry
-        row = await asyncio.to_thread(telemetry.get_archived, request_id)
-        if not isinstance(row, dict) or row.get("status") != "error":
-            raise HTTPException(status_code=404, detail="interrupted preview unavailable",
-                                headers=_PRIVATE_HEADERS)
-        store = getattr(request.app.state, "native_content", None)
-        if store is None:
-            raise HTTPException(status_code=404, detail="interrupted preview unavailable",
-                                headers=_PRIVATE_HEADERS)
-        snapshot = await asyncio.to_thread(store.get, request_id, owner)
-        if not isinstance(snapshot, dict):
-            raise HTTPException(status_code=404, detail="interrupted preview unavailable",
-                                headers=_PRIVATE_HEADERS)
-        try:
-            safe = validate_native_snapshot({
-                "version": snapshot.get("version"),
-                "revision": snapshot.get("revision"),
-                "root": _native_interrupted_preview_root(snapshot.get("root")),
-            })
-        except (TypeError, ValueError):
-            raise HTTPException(status_code=404, detail="interrupted preview unavailable",
-                                headers=_PRIVATE_HEADERS)
-        # Do not include archived assets, generated files, interaction proofs,
-        # or finality claims. The browser treats this as a read-only preview.
-        return JSONResponse({
-            **safe, "finality": "live-provisional",
-            "assets": [], "files": [], "interrupted_preview": True,
-        }, headers={**_PRIVATE_HEADERS, "X-Content-Type-Options": "nosniff"})
 
     pending_native_interactions: dict[str, dict[str, Any]] = {}
     native_interaction_locks: dict[str, asyncio.Lock] = {}

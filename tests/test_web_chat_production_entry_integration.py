@@ -37,8 +37,6 @@ expected = {
     ("GET", "/api/user/chat/requests/{request_id}/recovery"),
     ("POST", "/api/user/chat/completions"),
     ("GET", "/api/user/chat/requests/{request_id}/native-content"),
-    ("GET", "/api/user/chat/requests/{request_id}/native-content/recovery-preview"),
-    ("GET", "/api/user/chat/requests/{request_id}/native-content/recovery-preview"),
     ("GET", "/api/user/chat/requests/{request_id}/native-content/events"),
     ("POST", "/api/user/chat/requests/{request_id}/native-content/interactions"),
     ("POST", "/api/user/chat/requests/{request_id}/cancel"),
@@ -89,11 +87,6 @@ with TestClient(app) as client:
     native = client.get("/api/user/chat/requests/req_12345678/native-content")
     assert native.status_code == 401
     assert_no_store(native)
-    interrupted_preview = client.get(
-        "/api/user/chat/requests/req_12345678/native-content/recovery-preview"
-    )
-    assert interrupted_preview.status_code == 401
-    assert_no_store(interrupted_preview)
     download = client.get("/api/user/chat/files/file_12345678/download")
     assert download.status_code == 401
     assert_no_store(download)

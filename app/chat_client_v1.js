@@ -8485,7 +8485,6 @@
     const accepted = mergeNativeSnapshot(previous,snapshot);
     if (!accepted) return false;
     state.nativeSnapshots.set(requestId,accepted);
-    if (snapshot.interrupted_preview === true) state.nativeInterruptedSnapshots.add(accepted);
     state.nativeSnapshotNotFound.delete(requestId);
     pruneInactiveNativeSnapshots();
     const found = assistantMessageForRequest(requestId);
@@ -8529,18 +8528,9 @@
     const storageKey = state.storageKey;
     const sameAccount = () => String(state.user?.user_id || "") === owner && state.storageKey === storageKey;
     try {
-      let response = await fetch("/api/user/chat/requests/" + encodeURIComponent(requestId) + "/native-content",
+      const response = await fetch("/api/user/chat/requests/" + encodeURIComponent(requestId) + "/native-content",
         {method:"GET",credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json",...(owner ? {"X-Chat2API-User-ID":owner} : {})}});
       if (!sameAccount()) return false;
-      if (response.status === 404) {
-        // The normal endpoint correctly rejects failed requests as final
-        // content. Try the separate media-free, inert recovery projection.
-        response = await fetch("/api/user/chat/requests/" + encodeURIComponent(requestId) +
-          "/native-content/recovery-preview",
-          {method:"GET",credentials:"same-origin",cache:"no-store",
-           headers:{Accept:"application/json",...(owner ? {"X-Chat2API-User-ID":owner} : {})}});
-        if (!sameAccount()) return false;
-      }
       if (response.status === 404) {
         markNativeSnapshotNotFound(requestId);
         const previous = state.nativeSnapshots.get(requestId);
