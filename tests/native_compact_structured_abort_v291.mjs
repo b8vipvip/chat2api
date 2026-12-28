@@ -189,7 +189,8 @@ function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=fal
         .replace(/^\s*\d+[.)]\s+/gm,"")
         .replace(/^\s*[-*+]\s+/gm,"")
         .replace(/\s+/g," ").trim();
-      return clean(a).includes(clean(b)) || clean(b).includes(clean(a));
+      const left=clean(a).replace(/\\s+/g,""),right=clean(b).replace(/\\s+/g,"");
+      return left.includes(right) || right.includes(left);
     },
   };
   vm.runInNewContext(identitySource,ctx);
