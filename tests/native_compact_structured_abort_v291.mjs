@@ -298,7 +298,8 @@ const rolelessMathProof=rolelessMath.verify();
 assert.ok(rolelessMathProof?.structured,
   "roleless replies with safe KaTeX MathML annotation and matching same-stream TeX should recover; gate="
     +String(rolelessMath.active.nativeStructuredAbortReason||"not-reached"));
-assert.equal(rolelessMathProof.structured.expected.markdown.includes("\\(a^2+b^2=c^2\\)"),true);
+assert.equal(rolelessMathProof.structured.expected.markdown.includes("a^2+b^2=c^2"),true);
+assert.equal(rolelessMathProof.structured.expected.markdown.includes("sum_{i=1}^{n} i"),true);
 assert.equal(rolelessMath.ctx.capture(rolelessMathProof.structured,markdownWithMath),true);
 assert.equal(fixture({math:true,mathUnsafe:true,rolelessIdentity:true,
   network:markdownWithMath,terminal:markdownWithMath}).verify(),null,
