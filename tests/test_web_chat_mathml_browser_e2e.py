@@ -238,7 +238,7 @@ def test_mode1_interrupted_preview_table_keyboard_and_replay(engine_name: str) -
                       ({tag:"td",text:"column "+i}))}]}]},
                    {tag:"pre",children:[{tag:"code",text:"print(7)"}]}
                   ]}
-                 }, [], null, {interruptedPreview:true})"""
+                 }, [{url:"https://example.org/unverified-preview",title:"Unverified reference"}], null, {interruptedPreview:true})"""
             )
             assert "请求中断" in page.locator(".native-delivery-state").inner_text()
             assert "最终校验中" not in page.locator(".native-delivery-state").inner_text()
@@ -253,6 +253,8 @@ def test_mode1_interrupted_preview_table_keyboard_and_replay(engine_name: str) -
             page.wait_for_function("document.querySelector('.native-table-scroll').scrollLeft > 0")
             page.get_by_role("button", name="自动换行").click()
             assert page.locator("pre.native-code-wrap").count() == 1
+            assert page.get_by_role("button", name="复制代码").count() == 0
+            assert page.locator("#host a, #host img, #host video, #host audio, #host canvas").count() == 0
 
             result = page.evaluate(
                 """async () => {

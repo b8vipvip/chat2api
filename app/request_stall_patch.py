@@ -114,6 +114,7 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
                         getattr(state, "_chat2api_last_generation_activity_type", "") or ""
                     ),
                     "last_generation_activity_age_seconds": round(max(0.0, now - last_activity_mono), 1),
+                    "generation_watchdogs_init_source": state.diagnostics.get("request_stall_watchdogs_init_source"),
                     "generation_watchdog_timer_state": _watchdog_task_state(
                         getattr(state, "_chat2api_generation_activity_watchdog_task", None)
                     ),
@@ -194,13 +195,24 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
         state._chat2api_orphan_release_task = asyncio.create_task(_force_release_after_grace(state, reason))
 
     async def _best_effort_cancel(state: Any) -> None:
-        try:
+        # A terminal stream may already have released the server lease. Only
+        # send the original request ID to its original Worker; if that ID now
+        # names a different request state, never cancel the replacement.
+        async def send_if_current() -> bool:
+            current = broker.requests.get(state.request_id)
+            if current is not None and current is not state:
+                return False
             await base_send(
                 state.client_id,
                 {"type": "chat.cancel", "request_id": state.request_id},
             )
+            return True
+        try:
+            sent = await asyncio.wait_for(send_if_current(), timeout=5.0)
+            if sent:
+                state.diagnostics["watchdog_cancel_dispatch_returned"] = True
         except Exception:
-            pass
+            state.diagnostics["watchdog_cancel_dispatch_returned"] = False
 
     async def _fail_and_reclaim(state: Any, *, code: str, message: str, diagnostics: dict[str, Any]) -> None:
         if broker.requests.get(state.request_id) is not state:
@@ -242,42 +254,58 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
                 logger.exception("Watchdog native preview persistence failed request_id=%s", state.request_id)
         # Publish through the final installed Broker chain. A concurrent browser
         # completion wins if it committed first; watchdogs never override it.
-        accepted = await broker.publish(
-            state.request_id,
-            {"type": "chat.error", "request_id": state.request_id, "error": message},
-        )
-        if not accepted:
-            return
-        await _best_effort_cancel(state)
-        if telemetry is not None and callable(getattr(telemetry, "upsert", None)):
-            try:
-                row = telemetry.get(state.request_id) if callable(getattr(telemetry, "get", None)) else None
-                if not row:
-                    persisted_reader = getattr(telemetry, "get_many_persisted", None)
-                    if callable(persisted_reader):
-                        persisted_rows = persisted_reader({state.request_id})
-                        row = persisted_rows.get(state.request_id) if isinstance(persisted_rows, dict) else None
-                if not row:
-                    archived_reader = getattr(telemetry, "get_archived", None)
-                    row = archived_reader(state.request_id) if callable(archived_reader) else None
-                if row and str(row.get("status") or "").lower() == "running":
-                    await telemetry.upsert(
-                        {
-                            "request_id": state.request_id,
-                            "status": "stalled",
-                            "error": message,
-                            "timings": state.timings(),
-                            "diagnostics": dict(state.diagnostics),
-                        }
+        # The streaming waiter can enter Broker.release as soon as publication
+        # resolves final_future, before this failure task returns from the full
+        # publisher or dispatches its exact Worker cancel. Keep only terminal
+        # failure publishers alive through that release; all stale timers are
+        # still cancelled and the Broker still owns the terminal transition.
+        owner_task = asyncio.current_task()
+        failure_owners = getattr(state, "_chat2api_watchdog_failure_owners", None)
+        if failure_owners is None:
+            failure_owners = set()
+            state._chat2api_watchdog_failure_owners = failure_owners
+        if owner_task is not None:
+            failure_owners.add(owner_task)
+        try:
+            accepted = await broker.publish(
+                state.request_id,
+                {"type": "chat.error", "request_id": state.request_id, "error": message},
+            )
+            if not accepted:
+                return
+            await _best_effort_cancel(state)
+            if telemetry is not None and callable(getattr(telemetry, "upsert", None)):
+                try:
+                    row = telemetry.get(state.request_id) if callable(getattr(telemetry, "get", None)) else None
+                    if not row:
+                        persisted_reader = getattr(telemetry, "get_many_persisted", None)
+                        if callable(persisted_reader):
+                            persisted_rows = persisted_reader({state.request_id})
+                            row = persisted_rows.get(state.request_id) if isinstance(persisted_rows, dict) else None
+                    if not row:
+                        archived_reader = getattr(telemetry, "get_archived", None)
+                        row = archived_reader(state.request_id) if callable(archived_reader) else None
+                    if row and str(row.get("status") or "").lower() == "running":
+                        await telemetry.upsert(
+                            {
+                                "request_id": state.request_id,
+                                "status": "stalled",
+                                "error": message,
+                                "timings": state.timings(),
+                                "diagnostics": dict(state.diagnostics),
+                            }
+                        )
+                except Exception:
+                    logger.exception(
+                        "Watchdog could not persist stalled request request_id=%s client=%s",
+                        state.request_id,
+                        state.client_id,
+                        extra={"request_id": state.request_id, "client_id": state.client_id},
                     )
-            except Exception:
-                logger.exception(
-                    "Watchdog could not persist stalled request request_id=%s client=%s",
-                    state.request_id,
-                    state.client_id,
-                    extra={"request_id": state.request_id, "client_id": state.client_id},
-                )
-        _schedule_force_release(state, code)
+            _schedule_force_release(state, code)
+        finally:
+            if owner_task is not None:
+                failure_owners.discard(owner_task)
 
     def _generation_activity_remaining(state: Any) -> float | None:
         if (broker.requests.get(state.request_id) is not state
@@ -660,12 +688,61 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
         except asyncio.CancelledError:
             return
 
+    def _ensure_request_watchdogs(state: Any, source: str) -> None:
+        if (broker.requests.get(state.request_id) is not state
+                or getattr(state, "completed_mono", None)):
+            return
+        future = getattr(state, "final_future", None)
+        if future is not None and future.done():
+            return
+        # Capacity v58 is the final admission owner and creates RequestState
+        # directly, after this patch wrapped the historical broker.create.
+        # The registry send chain still reaches the actual dispatched state.
+        # Initialize once at that boundary without resetting genuine activity
+        # or duplicating timers for the ordinary wrapped-create path.
+        for name in (
+            "_chat2api_extension_dispatch_ack",
+            "_chat2api_submit_ack",
+            "_chat2api_generation_started",
+        ):
+            if not hasattr(state, name):
+                setattr(state, name, False)
+        if not hasattr(state, "_chat2api_last_browser_event_mono"):
+            state._chat2api_last_browser_event_mono = state.created_mono
+        if not hasattr(state, "_chat2api_last_browser_event_type"):
+            state._chat2api_last_browser_event_type = ""
+        for event_name, flag in (
+            ("_chat2api_submit_ack_event", "_chat2api_submit_ack"),
+            ("_chat2api_generation_started_event", "_chat2api_generation_started"),
+        ):
+            event = getattr(state, event_name, None)
+            if not isinstance(event, asyncio.Event):
+                event = asyncio.Event()
+                setattr(state, event_name, event)
+            if getattr(state, flag, False):
+                event.set()
+        initialized = False
+        for task_name, watchdog in (
+            ("_chat2api_dispatch_watchdog_task", _dispatch_watchdog),
+            ("_chat2api_submit_watchdog_task", _submit_watchdog),
+            ("_chat2api_post_submit_watchdog_task", _post_submit_watchdog),
+            ("_chat2api_generation_activity_watchdog_task", _generation_activity_watchdog),
+        ):
+            if not isinstance(getattr(state, task_name, None), asyncio.Task):
+                setattr(state, task_name, asyncio.create_task(watchdog(state)))
+                initialized = True
+        if initialized:
+            state.diagnostics["request_stall_watchdogs_init_source"] = source
+        state.diagnostics["request_stall_guard"] = PATCH_ID
+
     async def send_with_request_lease(client_id: str, payload: dict[str, Any]) -> None:
         value = dict(payload or {})
         if str(value.get("type") or "") == "chat.request":
             request_id = str(value.get("request_id") or "")
             state = broker.requests.get(request_id)
             if state is not None and _is_chat_request(request_id):
+                if state.client_id == str(client_id):
+                    _ensure_request_watchdogs(state, "dispatch")
                 options = value.get("options") if isinstance(value.get("options"), dict) else {}
                 try:
                     timeout_seconds = float(options.get("timeout_seconds") or 300)
@@ -697,20 +774,7 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
     async def create_with_watchdogs(request_id: str, client_id: str):
         state = await base_create(request_id, client_id)
         if _is_chat_request(request_id):
-            state._chat2api_extension_dispatch_ack = False
-            state._chat2api_submit_ack = False
-            state._chat2api_generation_started = False
-            state._chat2api_last_browser_event_mono = state.created_mono
-            state._chat2api_last_browser_event_type = ""
-            state._chat2api_submit_ack_event = asyncio.Event()
-            state._chat2api_generation_started_event = asyncio.Event()
-            state._chat2api_dispatch_watchdog_task = asyncio.create_task(_dispatch_watchdog(state))
-            state._chat2api_submit_watchdog_task = asyncio.create_task(_submit_watchdog(state))
-            state._chat2api_post_submit_watchdog_task = asyncio.create_task(_post_submit_watchdog(state))
-            state._chat2api_generation_activity_watchdog_task = asyncio.create_task(
-                _generation_activity_watchdog(state)
-            )
-            state.diagnostics["request_stall_guard"] = PATCH_ID
+            _ensure_request_watchdogs(state, "create")
             logger.info(
                 "Request accepted request_id=%s client=%s stage=waiting_dispatch",
                 state.request_id,
@@ -746,6 +810,12 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
                 "_chat2api_orphan_release_task",
             ):
                 task = getattr(state, name, None)
+                if (stage == "terminal" and getattr(state, "terminal_event_type", None) == "chat.error"
+                        and task in getattr(state, "_chat2api_watchdog_failure_owners", ())):
+                    # The winning error publication is still delivering its
+                    # request-scoped cancel. Releasing server capacity must not
+                    # cancel that task before the Worker receives it.
+                    continue
                 if isinstance(task, asyncio.Task) and task is not current and not task.done():
                     task.cancel()
                     tasks.append(task)

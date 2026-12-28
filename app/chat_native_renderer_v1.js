@@ -2124,7 +2124,7 @@
     };
     return labels[language] || language || "code";
   }
-  function nativeCodeBlockElement(pre,language,source,run) {
+  function nativeCodeBlockElement(pre,language,source,run,interruptedPreview=false) {
     const wrapper=document.createElement("div");
     wrapper.className="native-code-block";
     const toolbar=document.createElement("div");
@@ -2145,19 +2145,25 @@
       wrap.textContent=enabled?"自动换行":"取消换行";
       wrap.setAttribute("aria-pressed",String(!enabled));
     });
-    const copy=document.createElement("button");
-    copy.type="button";
-    copy.className="native-code-copy";
-    copy.textContent="复制代码";
-    copy.addEventListener("click",async()=>{
-      try{
-        if(typeof navigator==="undefined" || !navigator.clipboard?.writeText)throw new Error("clipboard unavailable");
-        await navigator.clipboard.writeText(source);
-        copy.textContent="已复制";
-      }catch(_){copy.textContent="复制失败";}
-    });
-    if(run)actions.append(run);
-    actions.append(wrap,copy);
+    // The wrap toggle is local reading presentation, including for an
+    // interrupted preview. An unverified preview must not synthesize copy,
+    // Run, or separate citation actions.
+    if(run && !interruptedPreview)actions.append(run);
+    actions.append(wrap);
+    if(!interruptedPreview){
+      const copy=document.createElement("button");
+      copy.type="button";
+      copy.className="native-code-copy";
+      copy.textContent="复制代码";
+      copy.addEventListener("click",async()=>{
+        try{
+          if(typeof navigator==="undefined" || !navigator.clipboard?.writeText)throw new Error("clipboard unavailable");
+          await navigator.clipboard.writeText(source);
+          copy.textContent="已复制";
+        }catch(_){copy.textContent="复制失败";}
+      });
+      actions.append(copy);
+    }
     toolbar.append(label,actions);
     wrapper.append(toolbar,pre);
     return wrapper;
@@ -2720,7 +2726,7 @@
       const run=context.codeRunAction
         ? createNode(context.codeRunAction,snapshot,depth+1,{...context,codeRunAction:null})
         : null;
-      return nativeCodeBlockElement(element,language,source,run);
+      return nativeCodeBlockElement(element,language,source,run,context.interruptedPreview);
     }
     if(value.control?.kind==="dialog") {
       const portalHost=document.body || document.documentElement;
@@ -2872,8 +2878,27 @@
     player.addEventListener("ended",()=>write(true));
     player.addEventListener("play",()=>{restoring=false;});
   }
+  function inertInterruptedSnapshot(snapshot) {
+    // The server recovery projection strips active nodes and envelopes.
+    // Do not re-activate a stale/unexpected live snapshot in this lane.
+    if (snapshot.finality !== "live-provisional" || snapshot.assets.length || snapshot.files.length) return false;
+    const pending=[snapshot.root];
+    const blockedTags=new Set(["a","button","input","select","option","textarea","form","iframe","object","embed",
+      "img","video","audio","canvas","canvas_raster","canvas_surface"]);
+    const blockedFields=["control","interaction_id","href","src","poster","download","formaction",
+      "media_index","source_sha256","intrinsic_width","intrinsic_height"];
+    while (pending.length) {
+      const node=pending.pop();
+      if (!node || typeof node !== "object" || blockedTags.has(node.tag) ||
+          blockedFields.some(key=>Object.prototype.hasOwnProperty.call(node,key))) return false;
+      if (Array.isArray(node.children)) pending.push(...node.children);
+    }
+    return true;
+  }
   function renderNativeSnapshot(host,snapshot,sourceReferences=[],onInteraction=null,options=null) {
     if (!host || !validateSnapshot(snapshot)) return false;
+    const interruptedPreview=options?.interruptedPreview === true && snapshot.finality !== "verified-final";
+    if (interruptedPreview && !inertInterruptedSnapshot(snapshot)) return false;
     const generation={};
     nativeRenderGenerations.set(host,generation);
     const previousFocusBySource=captureNativeDialogFocus(host);
@@ -2890,10 +2915,10 @@
           : "ChatGPT 原生内容 · 实时更新，最终校验中";
       state.textContent = deliveryStatus +
         (hasLocalOnlyControls(snapshot.root,onInteraction) ? " · 部分控件仅在本地预览" : "");
-      const references = normalizeSourceReferences(sourceReferences);
+      const references = interruptedPreview ? [] : normalizeSourceReferences(sourceReferences);
       const inlineReferenceUrls=new Set();
       const root = document.createElement("div"); root.className = "native-rich-root";
-      const renderContext={references,inlineReferenceUrls,layouts:classifyLayout(snapshot.root),
+      const renderContext={references,inlineReferenceUrls,interruptedPreview,layouts:classifyLayout(snapshot.root),
         replyPalette:snapshot.root.tag==="div" && !snapshot.root.control && !snapshot.root.interaction_id ? snapshot.root.style : null,
         radioGroups:new Map(),radioSelection:new Map(),radioMembers:new Map(),pendingRadioGroups:new Set(),
         radioIndex:0,tabSelection:new Map(),pendingTabGroups:new Set(),listboxSelection:new Map(),

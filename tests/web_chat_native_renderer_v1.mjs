@@ -104,6 +104,53 @@ assert(renderer && renderer.validateSnapshot);
   assert.match(host.querySelector(".native-delivery-state").textContent,/终态快照已校验/);
 }
 
+
+{
+  // A server-sanitized interrupted code preview must remain inert after
+  // rendering. The real .475 fixture produced local wrap/copy controls despite
+  // having no interactive nodes; archived references also synthesized a link.
+  const fixture={
+    version:1,revision:8,finality:"live-provisional",assets:[],files:[],interrupted_preview:true,
+    root:{tag:"div",children:[
+      {tag:"span",text:"Python"},
+      {tag:"pre",children:[{tag:"code",text:'print("preview")'}]},
+    ]},
+  };
+  const references=[{url:"https://example.org/preview-reference",title:"Unverified reference"}];
+  const host=new FakeElement("div");
+  assert.equal(renderer.validateSnapshot(fixture),true);
+  assert.equal(renderer.renderNativeSnapshot(host,fixture,references,null,{interruptedPreview:true}),true);
+  assert.match(host.querySelector(".native-delivery-state").textContent,/请求中断.*未确认完整/);
+  assert.match(host.querySelector("code").textContent,/print\("preview"\)/);
+  assert.equal(host.querySelectorAll("pre").length,1);
+  assert.equal(host.querySelectorAll("button").length,1,"only the local accessible wrap toggle remains");
+  assert.equal(host.querySelectorAll(".native-code-wrap-toggle").length,1);
+  assert.equal(host.querySelectorAll(".native-code-copy").length,0);
+  assert.equal(host.querySelectorAll("a,img,video,audio,canvas,input,form").length,0,
+    "the renderer must not synthesize links, copy or remote actions for an interrupted projection");
+  assert.equal(host.querySelectorAll(".native-code-language").length,1);
+  const liveHost=new FakeElement("div");
+  assert.equal(renderer.renderNativeSnapshot(liveHost,fixture,references,null),true);
+  assert.equal(liveHost.querySelectorAll(".native-code-wrap-toggle").length,1);
+  assert.equal(liveHost.querySelectorAll(".native-code-copy").length,1);
+  assert.equal(liveHost.querySelectorAll(".native-source-reference").length,1);
+  const finalHost=new FakeElement("div");
+  assert.equal(renderer.renderNativeSnapshot(finalHost,{...fixture,finality:"verified-final"},references,null,
+    {interruptedPreview:true}),true);
+  assert.match(finalHost.querySelector(".native-delivery-state").textContent,/终态快照已校验/);
+  assert.equal(finalHost.querySelectorAll(".native-code-copy").length,1);
+  for (const stale of [
+    {...fixture,assets:["https://chat.example/api/media/media_123456/token_12345678"]},
+    {...fixture,files:[{filename:"preview.txt",status:"processing"}]},
+    {...fixture,root:{tag:"div",children:[{tag:"a",href:"https://example.org/stale",text:"Old link"}]}},
+    {...fixture,root:{tag:"div",children:[{tag:"button",control:{kind:"copy",label:"Copy",text:"old"}}]}},
+  ]) {
+    assert.equal(renderer.validateSnapshot(stale),true,"control fixture must be valid for the non-interrupted lane");
+    assert.equal(renderer.renderNativeSnapshot(new FakeElement("div"),stale,[],null,{interruptedPreview:true}),false,
+      "unexpected live envelopes and interactive nodes must fail closed in the interrupted lane");
+  }
+}
+
 assert.match(source,/createElementNS/);
 assert.doesNotMatch(source,/\.innerHTML\s*=/);
 
