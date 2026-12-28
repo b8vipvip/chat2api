@@ -95,7 +95,7 @@ function exactModernWidgetWithHiddenDecoration(){
 
 const markdown="# **Check**\n\n| Name | Value |\n| --- | --- |\n| A | 7 |\n\n```python\nprint(7)\n```\n\n> Verified\n\nEND-TEST-17";
 const nestedListMarkdown="1. Ordered parent\n   - nested bullet A\n   - nested bullet B\n   1. nested ordered child\n   2. nested ordered child two\n2. Second parent";
-function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=false,modernWidget=false,sharedOwner=false,nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={},scopeStyle={},outside=true,early=false,foreign=false,old=false,network=markdown,terminal=markdown,markAt=140,errorAt=150,extra=false,badgeLabel="Python",unrelatedInline=false}={}){
+function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=false,modernWidget=false,sharedOwner=false,rolelessIdentity=false,nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={},scopeStyle={},outside=true,early=false,foreign=false,old=false,network=markdown,terminal=markdown,markAt=140,errorAt=150,extra=false,badgeLabel="Python",unrelatedInline=false}={}){
   const id="2115ac8a-f0a0-4d81-a392-a8e02bbc9971";
   const user=new El("h4",{"data-conversation-role":"user"},["You said:"]);
   const heading=new El("h4",{"data-conversation-role":"assistant"},["ChatGPT said:"]);
@@ -137,13 +137,15 @@ function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=fal
         ...(unrelatedInline?[new El("span",{},["unrelated inline text"])]:[])
       ]),quote,tail];
   const dil=new El("div",{"data-dil-message-id":id,...(modern?{"data-dil-response":""}:{})},dilChildren);
-  const scope=new El("div",{"data-chatgpt-selection-message-id":id},
+  const scope=new El("div",rolelessIdentity?{}:{"data-chatgpt-selection-message-id":id},
     [new El("div",{"data-markdown-text-style":"assistant-message"},[dil])]);
   scope.style=scopeStyle;
   const selected=nested?new El("div",wrapperAttrs,[scope,...(wrapperExtra?[wrapperExtra]:[])]):scope;
   if(nested)selected.style=wrapperStyle;
-  const wrap=new El("article",{"data-chatgpt-search-message-ids":id},
-    early?[heading,outerCopy,selected]:outside?[heading,selected,outerCopy]:[heading,selected]);
+  const wrap=new El(rolelessIdentity?"div":"article",
+    rolelessIdentity?{}:{"data-chatgpt-search-message-ids":id},
+    rolelessIdentity?[heading,selected]:early?[heading,outerCopy,selected]
+      :outside?[heading,selected,outerCopy]:[heading,selected]);
   let shared=null;
   if(sharedOwner) {
     // The real turn toolbar is outside the exact assistant selection but
@@ -151,6 +153,11 @@ function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=fal
     if(outside && !early) wrap.childNodes.splice(wrap.childNodes.indexOf(outerCopy),1);
     delete outerCopy.attrs["data-testid"];
     shared=new El("div",{"data-talvt-turn-state":"complete"},[user,wrap,...(outside&&!early?[outerCopy]:[])]);
+  } else if(rolelessIdentity) {
+    // Current roleless ChatGPT renderer: fresh user/assistant H4 pair, exact
+    // assistant DIV sibling, and external toolbar in one turn-state owner.
+    delete outerCopy.attrs["data-testid"];
+    shared=new El("div",{"data-talvt-turn-state":"complete"},[user,wrap,...(outside?[outerCopy]:[])]);
   }
   const main=new El("main",{},shared?[shared]:[new El("article",{},[user]),wrap]);
   if (extra) wrap.append(new El("p",{},["uncovered late block"]));
@@ -187,8 +194,9 @@ function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=fal
     networkTerminalStreamId:"stream",networkStreamResponseId:"stream",networkUnverifiedStreamId:"stream",
     baselineNativeMessageIds:new Set(old?[id]:[]),baselineNativeSelectionNodes:new Set(),
     baselineRolelessHeadings:new Set(),baselineFinishActions:new Set(),
-    nativeMessageIdentityBound:true,nativeMessageIdentityReason:"verified-native-message-id",
-    nativeVerifiedReplyScope:scope,options:{},promptNormalized:"an independent long request prompt"};
+    nativeMessageIdentityBound:!rolelessIdentity,
+    nativeMessageIdentityReason:rolelessIdentity?"no-new-assistant-id":"verified-native-message-id",
+    nativeVerifiedReplyScope:rolelessIdentity?null:scope,options:{},promptNormalized:"an independent long request prompt"};
   const current={reason:"fresh-roleless-compact-div-v248",latest:selected,isNew:true,text:selected.innerText,
     rolelessHeading:heading,rolelessUserHeading:user,rolelessRoot:main};
   return {ctx,active,current,outerCopy,scope,tail,shared,verify:()=>ctx.verify(active,current,false)};
@@ -218,6 +226,20 @@ const nestedListProof=nestedList.verify();
 assert.ok(nestedListProof?.structured,"a fully covered nested list can prove an aborted structured response");
 assert.equal(nestedListProof.structured.expected.markdown,nestedListMarkdown);
 assert.equal(nestedList.ctx.capture(nestedListProof.structured,nestedListMarkdown),true);
+// The deployed ChatGPT UI can omit selection Message IDs. A fresh user/assistant
+// heading pair, exact sibling reply DIV, external turn toolbar and complete
+// same-stream structural coverage provide a separate bounded identity lane.
+const rolelessNestedList=fixture({listOnly:true,rolelessIdentity:true,
+  network:nestedListMarkdown,terminal:nestedListMarkdown});
+const rolelessNestedProof=rolelessNestedList.verify();
+assert.ok(rolelessNestedProof?.structured,
+  "roleless current-UI nested lists can complete only with fresh turn-boundary and same-stream structure proof");
+assert.equal(rolelessNestedProof.reason,"verified-roleless-turn-structured-aborted-sse-v1");
+assert.equal(rolelessNestedProof.structured.expected.markdown,nestedListMarkdown);
+assert.equal(rolelessNestedList.ctx.capture(rolelessNestedProof.structured,nestedListMarkdown),true);
+assert.equal(fixture({listOnly:true,rolelessIdentity:true,outside:false,
+  network:nestedListMarkdown,terminal:nestedListMarkdown}).verify(),null,
+  "roleless identity without an external reply-level toolbar remains fail-closed");
 const nestedIndentEquivalent=nestedListMarkdown.replaceAll("   ","  ");
 assert.ok(fixture({listOnly:true,network:nestedIndentEquivalent,terminal:nestedIndentEquivalent}).verify()?.structured,
   "equivalent two-space Markdown indentation preserves nested list semantics");

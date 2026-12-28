@@ -3049,7 +3049,19 @@
       if (structured) rememberNativeStructuredAbortGate(active,streamId,reason,stage);
       return null;
     };
-    const scope=active?.nativeVerifiedReplyScope;
+    const rolelessProof = structured
+      ? verifiedRolelessRichAbortCandidate(active,current) : null;
+    // The current ChatGPT web renderer may omit selection Message IDs while
+    // still exposing a fresh user/assistant H4 pair, one immediate assistant
+    // DIV, and a new reply-level toolbar. That narrow roleless topology is an
+    // independent request-local identity lane; the structured serializer and
+    // same-stream source coverage below remain mandatory.
+    const rolelessIdentity = Boolean(rolelessProof?.rolelessRichVerified
+      && rolelessProof.node===current?.latest
+      && current?.latest===current?.rolelessHeading?.nextElementSibling
+      && current.latest.closest?.("main,[role='main'],#thread")===current.rolelessRoot);
+    const scope=active?.nativeVerifiedReplyScope?.isConnected
+      ? active.nativeVerifiedReplyScope : rolelessIdentity ? current.latest : null;
     const terminalAt=Number(active?.networkTerminalAt||0);
     const errorAt=Number(active?.networkTerminalTransportErrorAt||0);
     const error=String(active?.networkTerminalTransportErrorReason||"");
@@ -3061,8 +3073,9 @@
     ]);
     if(generating || upstreamStillWorking() || promptStillPresent(active))
       return reject("structured-request-active",1);
-    if(!active?.nativeMessageIdentityBound
+    if((!active?.nativeMessageIdentityBound
         || active.nativeMessageIdentityReason!=="verified-native-message-id")
+        && !rolelessIdentity)
       return reject("structured-identity-unverified",2);
     if(!scope?.isConnected
         || (!structured && current?.reason!=="fresh-roleless-short-answer-v245")
@@ -3085,9 +3098,10 @@
         || error!=="network-observer-read-AbortError"
         || Number(active.networkStreamResponseStatus||0)!==200)
       return reject("structured-transport-unverified",6);
+    const sourceTextLimit=structured ? 220 : 180;
     if(text.length<3 || text.length>220
-        || terminalText.length<3 || terminalText.length>180
-        || observed.length<3 || observed.length>180)
+        || terminalText.length<3 || terminalText.length>sourceTextLimit
+        || observed.length<3 || observed.length>sourceTextLimit)
       return reject("structured-text-bounds-unverified",7);
     if((!structured && !shortRolelessSourceOverlap(text,terminalText))
         || (!structured && !shortRolelessSourceOverlap(text,observed))
@@ -3095,11 +3109,12 @@
         || (active.promptNormalized && text.length>20
           && text.includes(active.promptNormalized.slice(0,100))))
       return reject("structured-text-integrity-unverified",8);
-    const identity=identityHelper?.resolveRequest?.(active,current.latest,document,visible);
-    if(!identity?.ok || identity.node!==scope || identity.candidate_count!==1
+    const identity=rolelessIdentity ? null
+      : identityHelper?.resolveRequest?.(active,current.latest,document,visible);
+    if (!rolelessIdentity && (!identity?.ok || identity.node!==scope || identity.candidate_count!==1
         || (projection && (identity.heading!==current.rolelessHeading
           || (current.latest.getAttribute("data-response-body")!==null
-            && identity.id!==current.latest.getAttribute("data-response-body")))))
+            && identity.id!==current.latest.getAttribute("data-response-body"))))))
       return reject("structured-live-identity-unverified",9);
     const scopeText=normalize(scope.innerText||scope.textContent||"");
     if(!scopeText || !scopeText.includes(text))
@@ -3119,7 +3134,9 @@
       proof.responseBodyId=identity.id;
     return {node:projection?scope:current.latest,scope,text,terminalText,observed,streamId,
       terminalSource,error,structured:proof,
-      reason:proof ? "verified-native-message-id-structured-aborted-sse-v291" : "verified-native-message-id-aborted-sse-v291"};
+      reason:proof ? (rolelessIdentity ? "verified-roleless-turn-structured-aborted-sse-v1"
+        : "verified-native-message-id-structured-aborted-sse-v291")
+        : "verified-native-message-id-aborted-sse-v291"};
   }
 
   // v246: The redesigned roleless page puts a COMPLETE rich assistant DIV
