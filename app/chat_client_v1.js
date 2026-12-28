@@ -8478,11 +8478,29 @@
     window.addEventListener("scroll",()=>resumeVisibleNativeVideo(),true);
   }
 
-  function applyNativeSnapshot(requestId,snapshot) {
+  function applyNativeSnapshot(requestId,snapshot,{recoveryPreview=false}={}) {
     const renderer = window.Chat2APINativeRendererV1;
     if (!renderer || typeof renderer.validateSnapshot !== "function" || !renderer.validateSnapshot(snapshot)) return false;
     const previous = state.nativeSnapshots.get(requestId);
-    const accepted = mergeNativeSnapshot(previous,snapshot);
+    let accepted;
+    if (recoveryPreview) {
+      // The separate authenticated recovery endpoint returns an inert
+      // projection, not a new revision of the original live DOM. Never merge
+      // the original media/file envelope into that projection.
+      if (snapshot.interrupted_preview !== true || snapshot.finality !== "live-provisional" ||
+          !Array.isArray(snapshot.assets) || snapshot.assets.length ||
+          !Array.isArray(snapshot.files) || snapshot.files.length ||
+          previous?.finality === "verified-final" ||
+          (previous && snapshot.revision < previous.revision)) return false;
+      if (previous && state.nativeInterruptedSnapshots.has(previous) &&
+          JSON.stringify(previous) === JSON.stringify(snapshot)) return false;
+      accepted = snapshot;
+    } else {
+      // An original live replay cannot reintroduce a live tree after the
+      // separately authenticated terminal-error projection was accepted.
+      if (previous?.interrupted_preview === true && snapshot.finality !== "verified-final") return false;
+      accepted = mergeNativeSnapshot(previous,snapshot);
+    }
     if (!accepted) return false;
     state.nativeSnapshots.set(requestId,accepted);
     if (snapshot.interrupted_preview === true) state.nativeInterruptedSnapshots.add(accepted);
@@ -8529,12 +8547,14 @@
     const storageKey = state.storageKey;
     const sameAccount = () => String(state.user?.user_id || "") === owner && state.storageKey === storageKey;
     try {
+      let recoveryPreview = false;
       let response = await fetch("/api/user/chat/requests/" + encodeURIComponent(requestId) + "/native-content",
         {method:"GET",credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json",...(owner ? {"X-Chat2API-User-ID":owner} : {})}});
       if (!sameAccount()) return false;
       if (response.status === 404) {
         // The normal endpoint correctly rejects failed requests as final
         // content. Try the separate media-free, inert recovery projection.
+        recoveryPreview = true;
         response = await fetch("/api/user/chat/requests/" + encodeURIComponent(requestId) +
           "/native-content/recovery-preview",
           {method:"GET",credentials:"same-origin",cache:"no-store",
@@ -8557,9 +8577,11 @@
       if (!sameAccount()) return false;
       const current = state.nativeSnapshots.get(requestId);
       if (current && Number(snapshot?.revision) < current.revision) return false;
-      // Same-revision GETs are safe to merge: tree identity is immutable and
-      // archive/file/finality enrichment is monotonic in mergeNativeSnapshot.
-      return applyNativeSnapshot(requestId,snapshot);
+      if (recoveryPreview && (!owner || !storageKey)) return false;
+      // The normal lane still enforces immutable tree identity and monotonic
+      // archive enrichment. Only the owner-checked fallback response can use
+      // the separate, media-free interrupted projection lane.
+      return applyNativeSnapshot(requestId,snapshot,{recoveryPreview});
     } catch (_) { return false; }
   }
   async function submitNativeInteraction(requestId, interaction) {
