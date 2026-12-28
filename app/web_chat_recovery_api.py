@@ -57,6 +57,7 @@ def _terminal_failure_fields(row: dict, snapshot: dict) -> dict:
         row.get("response_text_provisional"),
         snapshot.get("delivered_text"),
         snapshot.get("worker_partial_text"),
+        snapshot.get("native_partial_text"),
     )
     return {
         "partial_text": partial,
@@ -313,6 +314,7 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                 row.get("response_text_provisional"),
                 journal_snapshot.get("delivered_text"),
                 journal_snapshot.get("worker_partial_text"),
+                journal_snapshot.get("native_partial_text"),
             )
             return {
                 "request_id": request_id,
@@ -374,6 +376,7 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                 row.get("response_text_provisional"),
                 journal_snapshot.get("delivered_text"),
                 journal_snapshot.get("worker_partial_text"),
+                journal_snapshot.get("native_partial_text"),
             )
             diagnostics = row.get("diagnostics")
             diagnostics = dict(diagnostics) if isinstance(diagnostics, dict) else {}
@@ -551,6 +554,7 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                         partial_text = _best_partial_text(
                             snapshot.get("delivered_text"),
                             snapshot.get("worker_partial_text"),
+                            snapshot.get("native_partial_text"),
                         )
                         payload = {
                             "status": latest_status
@@ -601,6 +605,7 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                         partial_text = _best_partial_text(
                             snapshot.get("delivered_text"),
                             snapshot.get("worker_partial_text"),
+                            snapshot.get("native_partial_text"),
                         )
                         if partial_text:
                             partial_payload = {
@@ -744,6 +749,7 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                         latest.get("response_text_provisional"),
                         snapshot.get("delivered_text"),
                         snapshot.get("worker_partial_text"),
+                        snapshot.get("native_partial_text"),
                     )
                     diagnostics = latest.get("diagnostics")
                     diagnostics = dict(diagnostics) if isinstance(diagnostics, dict) else {}

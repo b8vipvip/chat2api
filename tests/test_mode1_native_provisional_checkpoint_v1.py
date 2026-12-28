@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from app.web_chat_event_journal_v1 import WebChatEventJournal
+from app.telemetry import _restart_provisional_prefix
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -52,7 +53,8 @@ def test_journal_native_checkpoint_extends_only_compatible_owner_prefix(tmp_path
         await journal.append_worker_event(accepted, owner, {"type": "chat.delta", "delta": "|"})
         await journal.append_worker_event(accepted, owner, _checkpoint_event(accepted, text))
         snapshot = await journal.snapshot(accepted, owner)
-        assert snapshot["worker_partial_text"] == text
+        assert snapshot["worker_partial_text"] == "|"
+        assert snapshot["native_partial_text"] == text
         assert snapshot["delivered_text"] == ""
         assert snapshot["terminal_status"] == ""
         assert (await journal.snapshot(accepted, "different-owner"))["worker_partial_text"] == ""
@@ -60,16 +62,19 @@ def test_journal_native_checkpoint_extends_only_compatible_owner_prefix(tmp_path
         snapshot = await journal.snapshot(accepted, owner)
         assert snapshot["terminal_status"] == "error"
         assert snapshot["delivered_text"] == ""
-        assert snapshot["worker_partial_text"] == text
+        assert snapshot["worker_partial_text"] == "|"
+        assert snapshot["native_partial_text"] == text
 
         conflicting = "req_native_conflict_1210"
         await journal.append_worker_event(conflicting, owner, {"type": "chat.delta", "delta": "X"})
         await journal.append_worker_event(conflicting, owner, _checkpoint_event(conflicting, text))
-        assert (await journal.snapshot(conflicting, owner))["worker_partial_text"] == "X"
+        conflict_snapshot = await journal.snapshot(conflicting, owner)
+        assert conflict_snapshot["worker_partial_text"] == "X"
+        assert conflict_snapshot["native_partial_text"] == text
         page = await journal.events_after(conflicting, owner, 0)
         terminal = next(event["data"] for event in page["events"] if event["type"] == "worker.terminal")
-        assert terminal["native_checkpoint_status"] == "conflicting-prefix"
-        assert "native_partial_text" not in terminal
+        assert terminal["native_checkpoint_status"] == "retained-independent"
+        assert terminal["native_partial_text_unverified"] is True
 
         for index, patch in enumerate(("wrong-request", "wrong-stream", "missing-proof", "link", "bad-code", "oversized")):
             rid = f"req_native_bad_{index}_1210"
@@ -88,7 +93,9 @@ def test_journal_native_checkpoint_extends_only_compatible_owner_prefix(tmp_path
             elif patch == "oversized":
                 event["native_provisional_checkpoint_v1"]["text"] = "|" * 32001
             await journal.append_worker_event(rid, owner, event)
-            assert (await journal.snapshot(rid, owner))["worker_partial_text"] == "|"
+            invalid_snapshot = await journal.snapshot(rid, owner)
+            assert invalid_snapshot["worker_partial_text"] == "|"
+            assert invalid_snapshot["native_partial_text"] == ""
 
         # A failed durable append is not a checkpoint or a terminal.
         failed = "req_native_failed_persist_1210"
@@ -104,6 +111,7 @@ def test_journal_native_checkpoint_extends_only_compatible_owner_prefix(tmp_path
             journal._append_records = original_append
         failed_snapshot = await journal.snapshot(failed, owner)
         assert failed_snapshot["worker_partial_text"] == "|"
+        assert failed_snapshot["native_partial_text"] == ""
         assert failed_snapshot["delivered_text"] == ""
         assert failed_snapshot["terminal_status"] == ""
 
@@ -111,9 +119,33 @@ def test_journal_native_checkpoint_extends_only_compatible_owner_prefix(tmp_path
         await journal.append_worker_event(late, owner, {"type": "chat.delta", "delta": "|"})
         await journal.append_terminal(late, owner, "error", "already finalized")
         await journal.append_worker_event(late, owner, _checkpoint_event(late, text))
-        assert (await journal.snapshot(late, owner))["worker_partial_text"] == "|"
+        late_snapshot = await journal.snapshot(late, owner)
+        assert late_snapshot["worker_partial_text"] == "|"
+        assert late_snapshot["native_partial_text"] == ""
 
     asyncio.run(scenario())
+
+
+
+def test_restart_provisional_prefix_keeps_native_dom_text_independent():
+    row = {"response_text_provisional": "#"}
+    snapshot = {
+        "delivered_text": "",
+        "worker_partial_text": "#",
+        "native_partial_text": "Heading without the Markdown marker",
+    }
+    assert _restart_provisional_prefix(row, snapshot) == snapshot["native_partial_text"]
+
+    # A longer native representation can be selected, but is never appended
+    # to or merged with an incompatible Worker/delivery stream.
+    snapshot["native_partial_text"] = "A longer native-only provisional response."
+    assert _restart_provisional_prefix(row, snapshot) == snapshot["native_partial_text"]
+
+    # If the prior forensic candidate is longer, preserve it rather than
+    # replacing it with a shorter native checkpoint.
+    row["response_text_provisional"] = "Existing longer provisional candidate"
+    snapshot["native_partial_text"] = "Short native"
+    assert _restart_provisional_prefix(row, snapshot) == row["response_text_provisional"]
 
 
 def test_production_entry_native_checkpoint_remains_nonfinal_owner_recovery(tmp_path):
@@ -150,7 +182,9 @@ async def dispatch(client_id, **kwargs):
     terminal["worker_event_id"]=rid+":terminal:1"
     assert await journal.append_worker_event(rid,owner[0],terminal)
     assert await app.state.broker.publish(rid,terminal)
-    assert (await journal.snapshot(rid,owner[0]))["worker_partial_text"]==partial
+    snapshot=await journal.snapshot(rid,owner[0])
+    assert snapshot["worker_partial_text"]=="|"
+    assert snapshot["native_partial_text"]==partial
 
 app.state.chat_request_service.dispatch=dispatch
 origin={"Origin":"http://testserver","Sec-Fetch-Site":"same-origin"}

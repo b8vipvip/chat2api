@@ -113,8 +113,13 @@ def test_native_provisional_checkpoint_has_no_completion_authority():
     assert 'error_code: "network_stream_unverified_terminal"' in terminal
     assert "native_provisional_checkpoint_v1" in terminal
     assert 'type: "chat.completed"' not in terminal
-    assert "native_partial.startswith(worker_text)" in journal
-    assert "native_partial.startswith(delivered_text)" in journal
+    # Native DOM text is a distinct unverified representation. It must never
+    # be compared with or written over Worker Markdown/delivered text.
+    assert "native_partial.startswith(worker_text)" not in journal
+    assert "native_partial.startswith(delivered_text)" not in journal
+    assert "native_partial.startswith(native_partial_text)" in journal
+    assert "native_partial_text = stored_payload[\"native_partial_text\"]" not in journal
+    assert "native_partial_text TEXT NOT NULL DEFAULT" in journal
     assert 'stored_payload.pop("native_partial_text", None)' in journal
 
 
