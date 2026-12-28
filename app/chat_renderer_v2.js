@@ -813,14 +813,19 @@
     return index;
   }
 
+  function blockquoteContent(line) {
+    const match = String(line).match(/^ {0,3}>[ \t]?(.*)$/);
+    return match ? match[1] : null;
+  }
+
   function renderBlockquote(host, lines, start, references, truncated, lastLineComplete, quoteDepth) {
     const quote = node("blockquote");
     let index = start;
     const inner = [];
     while (index < lines.length) {
-      const match = String(lines[index]).match(/^>[ \t]?(.*)$/);
-      if (!match) break;
-      inner.push(match[1]);
+      const content = blockquoteContent(lines[index]);
+      if (content === null) break;
+      inner.push(content);
       index++;
     }
     // A quote has its own block structure. Strip one marker only, keeping
@@ -915,7 +920,7 @@
         i++;
         continue;
       }
-      if (quoteDepth < 8 && /^>\s?/.test(line)) {
+      if (quoteDepth < 8 && blockquoteContent(line) !== null) {
         i = renderBlockquote(host,lines,i,references,truncated,lastLineComplete,quoteDepth);
         continue;
       }
@@ -942,7 +947,7 @@
         const tbody = node("tbody");
         while (i < lines.length && lines[i].trim() && lines[i].includes("|") &&
             !atxHeading(lines[i]) &&
-            !/^>\s?/.test(lines[i]) &&
+            blockquoteContent(lines[i]) === null &&
             !listMarker(lines[i]) && !codeFence(lines[i]) &&
             !/^\$\$[\s\S]+\$\$/.test(lines[i].trim()) &&
             !/^\\\[[\s\S]+\\\]$/.test(lines[i].trim())) {
@@ -972,7 +977,7 @@
             /^\$\$[\s\S]+\$\$$/.test(lines[i].trim()) ||
             /^\\\[[\s\S]+\\\]$/.test(lines[i].trim()) ||
             atxHeading(lines[i]) ||
-            (quoteDepth < 8 && /^>\s?/.test(lines[i])) || listMarker(lines[i]) ||
+            (quoteDepth < 8 && blockquoteContent(lines[i]) !== null) || listMarker(lines[i]) ||
             (lines[i].includes("|") && i + 1 < lines.length &&
              /^\s*\|?\s*:?-{3,}/.test(lines[i + 1])) ||
             (thematicBreak(lines[i]) && (i < lines.length - 1 || lastLineComplete)))) break;

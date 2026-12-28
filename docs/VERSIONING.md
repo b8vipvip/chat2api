@@ -1,9 +1,9 @@
 # chat2api 版本契约
 
-## v0.22.468
+## v0.22.469
 
 - #1210：本地 Markdown 回退视图修复有序列表零起始、右括号标记、空行间兼容同级列表被拆开重置编号、不同标记被错误合并。统一块识别与列表解析使用同一 marker，保持普通段落、嵌套及列表围栏字面内容的现有边界，不新增 HTML、URL、媒体、权限、原生捕获或请求终态能力。准确旧源4组红、候选4组及全部8个 Node DOM harness 通过，未冒充真实 Worker 原生混合验收。
-- Server runtime、Chrome Bridge、Worker Bundle/manifest 统一 0.22.468；Agent、Python package、认证、协议、回滚、正式门禁不变。
+- Server runtime、Chrome Bridge、Worker Bundle/manifest 统一 0.22.469；Agent、Python package、认证、协议、回滚、正式门禁不变。
 
 ## v0.22.467
 
