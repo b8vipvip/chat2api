@@ -851,6 +851,33 @@ if(which==="all"||which==="boundary"){
  const h2=run("- first\n "+tick+"\n plain continuation\n- next");
  assert(!all(h2).some(x=>x.className==="code-block"));assert.equal(h2.children[0].children.length,2);
 }
+if(which==="all"||which==="list-zero"){
+ const h=run("0. first\n1. second\n\noutside");
+ assert.equal(h.children[0].tag,"ol");assert.equal(h.children[0].start,0);
+ assert.equal(h.children[0].children.length,2);assert.equal(h.children[1].textContent,"outside");
+}
+if(which==="all"||which==="list-paren"){
+ const h=run("3) first\n4) second\n\noutside");
+ assert.equal(h.children[0].tag,"ol");assert.equal(h.children[0].start,3);
+ assert.equal(h.children[0].children.length,2);assert.equal(h.children[1].textContent,"outside");
+ const h2=run("2) "+tick+"text\n   literal\n   "+tick+"\n3) sibling");
+ assert.equal(all(h2).find(n=>n.className==="code-block").children[1].textContent,"literal");
+ assert.equal(h2.children[0].children[1].textContent,"sibling");
+}
+if(which==="all"||which==="list-loose"){
+ const h=run("4. first\n\n1. second\n\n   separate paragraph\n\n1. third\n\noutside");
+ assert.equal(h.children.length,2);assert.equal(h.children[0].tag,"ol");assert.equal(h.children[0].start,4);
+ assert.equal(h.children[0].children.length,3);
+ assert.equal(h.children[0].children[1].children.find(n=>n.tag==="p").textContent,"separate paragraph");
+ assert.equal(h.children[1].textContent,"outside");
+ const h2=run("- first\n\n- second\n\noutside");
+ assert.equal(h2.children[0].children.length,2);assert.equal(h2.children[1].textContent,"outside");
+}
+if(which==="all"||which==="list-marker-boundary"){
+ const h=run("1. first\n2) separate\n\n- bullet\n+ another");
+ assert.deepEqual(h.children.map(n=>n.tag),["ol","ol","ul","ul"]);
+ assert.deepEqual(h.children.map(n=>n.children.length),[1,1,1,1]);
+}
 if(which==="all"||which==="marker-fence"){
  const h=run("- "+tick+"js\n  let x = 1;\n    let y = 2;\n  - literal bullet\n  "+tick+"\n- next\n\noutside");
  const list=h.children[0],block=all(list.children[0]).find(x=>x.className==="code-block");

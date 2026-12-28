@@ -662,12 +662,13 @@
   }
 
   function listMarker(line) {
-    const match = String(line || "").match(/^([ \t]*)(?:([-*+] )|(\d+\. ))(.*)$/);
+    const match = String(line || "").match(/^([ \t]*)(?:([-*+] )|(\d+[.)] ))(.*)$/);
     if (!match) return null;
     return {
       indent:match[1].replace(/\t/g,"  ").length,
       contentIndent:match[1].replace(/\t/g,"  ").length + (match[2] || match[3]).length,
       ordered:Boolean(match[3]),
+      markerStyle:(match[2] || match[3]).trim().slice(-1),
       start:match[3] ? parseInt(match[3],10) : 1,
       text:match[4],
     };
@@ -722,7 +723,7 @@
     const first = listMarker(lines[start]);
     if (!first) return start;
     const list = node(first.ordered ? "ol" : "ul");
-    if (first.ordered && first.start > 1) list.start = first.start;
+    if (first.ordered && first.start !== 1) list.start = first.start;
     let index = start;
     let lastItem = null;
     let lastContentIndent = first.contentIndent;
@@ -742,7 +743,7 @@
           blankBeforeContinuation = false;
           continue;
         }
-        if (marker.ordered !== first.ordered) break;
+        if (marker.ordered !== first.ordered || marker.markerStyle !== first.markerStyle) break;
         const item = node("li");
         list.appendChild(item);
         lastItem = item;
@@ -770,6 +771,12 @@
         if (nextIndex >= lines.length || !lastItem) break;
         const nextMarker = listMarker(lines[nextIndex]);
         const nextIndent = (String(lines[nextIndex]).match(/^[ \t]*/) || [""])[0].replace(/\t/g,"  ").length;
+        if (nextMarker && nextMarker.indent === first.indent &&
+            nextMarker.ordered === first.ordered && nextMarker.markerStyle === first.markerStyle) {
+          // Blank lines between compatible siblings do not restart numbering.
+          index = nextIndex;
+          continue;
+        }
         if ((nextMarker && nextMarker.indent > first.indent) ||
             (!nextMarker && nextIndent > first.indent)) {
           blankBeforeContinuation = true;
@@ -912,7 +919,7 @@
         i = renderBlockquote(host,lines,i,references,truncated,lastLineComplete,quoteDepth);
         continue;
       }
-      if (/^\s*(?:[-*+] |\d+\. )/.test(line)) {
+      if (listMarker(line)) {
         i = renderList(host,lines,i,references,truncated,lastLineComplete);
         continue;
       }
@@ -965,7 +972,7 @@
             /^\$\$[\s\S]+\$\$$/.test(lines[i].trim()) ||
             /^\\\[[\s\S]+\\\]$/.test(lines[i].trim()) ||
             atxHeading(lines[i]) ||
-            (quoteDepth < 8 && /^>\s?/.test(lines[i])) || /^\s*(?:[-*+] |\d+\. )/.test(lines[i]) ||
+            (quoteDepth < 8 && /^>\s?/.test(lines[i])) || listMarker(lines[i]) ||
             (lines[i].includes("|") && i + 1 < lines.length &&
              /^\s*\|?\s*:?-{3,}/.test(lines[i + 1])) ||
             (thematicBreak(lines[i]) && (i < lines.length - 1 || lastLineComplete)))) break;
