@@ -168,15 +168,14 @@ async def _publish_worker_event_with_native_snapshot_persistence(
     message: dict[str, Any],
     **publish_kwargs: Any,
 ) -> bool:
-    """Persist a completed request's native sidecar before Broker wakes its waiter.
+    """Persist a request-owned native sidecar before Broker wakes its waiter.
 
-    The Worker has already committed the request-owned snapshot before sending
-    chat.completed. Persist it before publish_worker_event resolves the request
-    future; otherwise the API handler can compute native finality while this
-    disk-persistence proof is still pending.
+    Completed snapshots use the existing finality ACK. A chat.error snapshot
+    is retained only for the separate, inert recovery-preview endpoint and
+    never counts as completed native finality.
     """
     if (
-        message_type == "chat.completed"
+        message_type in {"chat.completed", "chat.error"}
         and active_state is not None
         and getattr(active_state, "terminal_event_type", None) is None
         and getattr(active_state, "completed_mono", None) is None
@@ -185,9 +184,16 @@ async def _publish_worker_event_with_native_snapshot_persistence(
         owner = str(row.get("api_key_id") or "")
         diagnostics = getattr(active_state, "diagnostics", None)
         if isinstance(diagnostics, dict):
-            diagnostics["native_snapshot_persisted"] = _native_snapshot_persist_best_effort(
+            persisted = _native_snapshot_persist_best_effort(
                 native_content, request_id, owner, diagnostics,
             )
+            if message_type == "chat.completed":
+                diagnostics["native_snapshot_persisted"] = persisted
+            else:
+                # Failed requests may retain a request-owned DOM snapshot for
+                # an explicitly unverified, read-only recovery preview. This
+                # flag is deliberately NOT the completed native-finality ACK.
+                diagnostics["native_interrupted_preview_persisted"] = persisted
     return await broker.publish_worker_event(
         request_id, message, **publish_kwargs,
     )
