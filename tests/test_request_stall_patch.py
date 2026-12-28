@@ -867,8 +867,10 @@ def test_terminal_stream_release_does_not_cancel_winning_watchdog_before_worker_
             await asyncio.wait_for(committed.wait(),timeout=0.5)
             with pytest.raises(RuntimeError,match="stopped making observable progress"):
                 await asyncio.shield(state.final_future)
-            # The actual HTTP stream waiter can release before the final
-            # publisher returns to _fail_and_reclaim.
+            # The exact active-lease cancel has already been attempted
+            # before the terminal gate closes; the stream can now release.
+            before_release=[(client,p) for client,p in registry.sent if p.get("type")=="chat.cancel"]
+            assert before_release==[("ext_old",{"type":"chat.cancel","request_id":state.request_id})]
             await asyncio.wait_for(broker.release(state.request_id),timeout=0.5)
             assert broker.requests.get(state.request_id) is None
             if replacement:
@@ -876,14 +878,79 @@ def test_terminal_stream_release_does_not_cancel_winning_watchdog_before_worker_
             released.set()
             await asyncio.sleep(0.08)
             sent=[(client,p) for client,p in registry.sent if p.get("type")=="chat.cancel"]
+            assert sent==before_release,"no post-terminal or replacement cancellation may be dispatched"
+            assert state.diagnostics["watchdog_cancel_dispatch_returned"] is True
             if replacement:
-                assert sent==[]
                 assert broker.requests.get(state.request_id) is new_state
                 assert not new_state.final_future.done()
-            else:
-                assert sent==[("ext_old",{"type":"chat.cancel","request_id":state.request_id})]
-                assert state.diagnostics["watchdog_cancel_dispatch_returned"] is True
         finally:
             released.set()
+            await broker.release(state.request_id)
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("reconnected", [False, True])
+def test_watchdog_uses_real_registry_active_lease_and_original_socket_before_terminal(monkeypatch,tmp_path,reconnected):
+    """Production .477 showed the watchdog cancel returned false after terminal.
+
+    Exercise the unchanged real Registry gate with a local socket fixture:
+    normal same-lease preterminal cancellation reaches the original socket;
+    reconnect or post-terminal controls remain forbidden.
+    """
+    from app.registry import ClientRegistry
+    class Socket:
+        def __init__(self, broker):
+            self.broker=broker
+            self.sent=[]
+            self.cancel_states=[]
+        async def send_json(self,payload):
+            self.sent.append(dict(payload))
+            if payload.get("type")=="chat.cancel":
+                active=self.broker.requests.get(payload["request_id"])
+                self.cancel_states.append((active,active.terminal_event_type if active else None))
+
+    async def scenario():
+        monkeypatch.setattr(request_stall_patch,"DISPATCH_ACK_TIMEOUT_SECONDS",2.0)
+        monkeypatch.setattr(request_stall_patch,"SUBMIT_ACK_TIMEOUT_SECONDS",2.0)
+        monkeypatch.setattr(request_stall_patch,"GENERATION_ACTIVITY_TIMEOUT_SECONDS",0.04)
+        monkeypatch.setattr(request_stall_patch,"ORPHAN_RELEASE_GRACE_SECONDS",0.2)
+        broker=RequestBroker()
+        broker.client_active_requests={}
+        registry=ClientRegistry(tmp_path)
+        registry.request_broker=broker
+        registry.clients["ext_registry"]=SimpleNamespace(connection_enabled=True)
+        registry.chatgpt_routing_ready=lambda _client: True  # locally admitted fixture only
+        original=Socket(broker)
+        replacement=Socket(broker)
+        registry.sockets["ext_registry"]=original
+        app=SimpleNamespace(state=SimpleNamespace(broker=broker,registry=registry,telemetry=FakeTelemetry()))
+        request_stall_patch.install_request_stall_patch(app)
+        state=await broker.create("req_real_registry_watchdog","ext_registry")
+        try:
+            await registry.send("ext_registry",{"type":"chat.request","request_id":state.request_id,
+                                                   "options":{"timeout_seconds":2}})
+            assert state.dispatch_socket is original
+            if reconnected:
+                registry.sockets["ext_registry"]=replacement
+            await broker.publish(state.request_id,{"type":"chat.delta","delta":"prefix"})
+            with pytest.raises(RuntimeError,match="stopped making observable progress"):
+                await asyncio.wait_for(asyncio.shield(state.final_future),timeout=0.5)
+            assert state.terminal_event_type=="chat.error"
+            if reconnected:
+                assert original.cancel_states==[]
+                assert replacement.cancel_states==[]
+                assert state.diagnostics["watchdog_cancel_dispatch_returned"] is False
+                assert state.diagnostics["watchdog_cancel_dispatch_status"]=="rejected"
+            else:
+                assert original.cancel_states==[(state,None)]
+                assert state.diagnostics["watchdog_cancel_dispatch_returned"] is True
+                assert state.diagnostics["watchdog_cancel_dispatch_status"]=="returned"
+            # The real gate remains strict after terminal, even if the old
+            # socket is restored; never weaken it to make late cancel pass.
+            registry.sockets["ext_registry"]=original
+            with pytest.raises(RuntimeError,match="Request Worker connection changed or is unavailable"):
+                await registry.send("ext_registry",{"type":"chat.cancel","request_id":state.request_id})
+            assert len(original.cancel_states)==(0 if reconnected else 1)
+        finally:
             await broker.release(state.request_id)
     asyncio.run(scenario())

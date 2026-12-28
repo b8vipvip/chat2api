@@ -195,12 +195,27 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
         state._chat2api_orphan_release_task = asyncio.create_task(_force_release_after_grace(state, reason))
 
     async def _best_effort_cancel(state: Any) -> None:
-        # A terminal stream may already have released the server lease. Only
-        # send the original request ID to its original Worker; if that ID now
-        # names a different request state, never cancel the replacement.
-        async def send_if_current() -> bool:
+        # The live Registry intentionally rejects follow-ups after the
+        # request's terminal or release. Attempt the existing cancellation
+        # once while this exact lease is still active; Registry retains the
+        # original Worker/socket identity checks. Never send after release.
+        existing = getattr(state, "_chat2api_watchdog_cancel_settled", None)
+        if isinstance(existing, asyncio.Future):
+            # Other watchdog deadlines share the first bounded attempt. Do
+            # not let a second publisher close the active gate while that
+            # attempt is still waiting on the Registry's socket lock.
+            await asyncio.shield(existing)
+            return
+        settled = asyncio.get_running_loop().create_future()
+        state._chat2api_watchdog_cancel_settled = settled
+
+        async def send_if_active() -> bool:
             current = broker.requests.get(state.request_id)
-            if current is not None and current is not state:
+            future = getattr(state, "final_future", None)
+            if (current is not state
+                    or getattr(state, "terminal_event_type", None) is not None
+                    or getattr(state, "completed_mono", None)
+                    or (future is not None and future.done())):
                 return False
             await base_send(
                 state.client_id,
@@ -208,11 +223,22 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
             )
             return True
         try:
-            sent = await asyncio.wait_for(send_if_current(), timeout=5.0)
-            if sent:
-                state.diagnostics["watchdog_cancel_dispatch_returned"] = True
+            sent = await asyncio.wait_for(send_if_active(), timeout=5.0)
+            state.diagnostics["watchdog_cancel_dispatch_returned"] = sent
+            state.diagnostics["watchdog_cancel_dispatch_status"] = "returned" if sent else "inactive"
+        except asyncio.TimeoutError:
+            state.diagnostics["watchdog_cancel_dispatch_returned"] = False
+            state.diagnostics["watchdog_cancel_dispatch_status"] = "timeout"
+        except asyncio.CancelledError:
+            state.diagnostics["watchdog_cancel_dispatch_returned"] = False
+            state.diagnostics["watchdog_cancel_dispatch_status"] = "interrupted"
+            raise
         except Exception:
             state.diagnostics["watchdog_cancel_dispatch_returned"] = False
+            state.diagnostics["watchdog_cancel_dispatch_status"] = "rejected"
+        finally:
+            if not settled.done():
+                settled.set_result(None)
 
     async def _fail_and_reclaim(state: Any, *, code: str, message: str, diagnostics: dict[str, Any]) -> None:
         if broker.requests.get(state.request_id) is not state:
@@ -256,7 +282,7 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
         # completion wins if it committed first; watchdogs never override it.
         # The streaming waiter can enter Broker.release as soon as publication
         # resolves final_future, before this failure task returns from the full
-        # publisher or dispatches its exact Worker cancel. Keep only terminal
+        # publisher. Keep only terminal
         # failure publishers alive through that release; all stale timers are
         # still cancelled and the Broker still owns the terminal transition.
         owner_task = asyncio.current_task()
@@ -267,13 +293,20 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
         if owner_task is not None:
             failure_owners.add(owner_task)
         try:
+            # The Registry's active-lease and exact dispatch-socket gate is
+            # authoritative. Send the ordinary cancel before our terminal
+            # publication, NOT after the gate has intentionally closed.
+            await _best_effort_cancel(state)
+            future = getattr(state, "final_future", None)
+            if (broker.requests.get(state.request_id) is not state
+                    or (future is not None and future.done())):
+                return
             accepted = await broker.publish(
                 state.request_id,
                 {"type": "chat.error", "request_id": state.request_id, "error": message},
             )
             if not accepted:
                 return
-            await _best_effort_cancel(state)
             if telemetry is not None and callable(getattr(telemetry, "upsert", None)):
                 try:
                     row = telemetry.get(state.request_id) if callable(getattr(telemetry, "get", None)) else None
@@ -812,9 +845,9 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
                 task = getattr(state, name, None)
                 if (stage == "terminal" and getattr(state, "terminal_event_type", None) == "chat.error"
                         and task in getattr(state, "_chat2api_watchdog_failure_owners", ())):
-                    # The winning error publication is still delivering its
-                    # request-scoped cancel. Releasing server capacity must not
-                    # cancel that task before the Worker receives it.
+                    # The winning error publication still needs to finish its
+                    # existing cleanup. The exact cancel was attempted before
+                    # terminal publication; do not create a post-terminal send.
                     continue
                 if isinstance(task, asyncio.Task) and task is not current and not task.done():
                     task.cancel()
