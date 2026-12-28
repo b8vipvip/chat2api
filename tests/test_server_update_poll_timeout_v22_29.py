@@ -39,3 +39,10 @@ def test_server_update_fetch_guard_parses_as_javascript():
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_server_update_status_poll_deadline_covers_response_body():
+    subprocess.run(
+        ["node", str(ROOT / "tests" / "admin_server_update_poll_body_deadline_v1.mjs")],
+        cwd=ROOT, check=True, timeout=15,
+    )
