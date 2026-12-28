@@ -103,7 +103,7 @@ const markdownWithMath=markdown.replace("| Name | Value |",
   "Inline formula: $a^2+b^2=c^2$\n\nDisplay formula:\n\n"
     +mathSlash+"[\n"+mathSlash+"sum_{i=1}^{n} i = "+mathSlash+"frac{n(n+1)}{2}\n"+mathSlash+"]"
     +"\n\n| Name | Value |");
-function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=false,modernWidget=false,sharedOwner=false,rolelessIdentity=false,math=false,mathUnsafe=false,nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={},scopeStyle={},outside=true,early=false,foreign=false,old=false,network=markdown,terminal=markdown,markAt=140,errorAt=150,extra=false,badgeLabel="Python",unrelatedInline=false}={}){
+function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=false,modernWidget=false,sharedOwner=false,rolelessIdentity=false,plainOnly=false,math=false,mathUnsafe=false,nested=false,wrapperExtra=null,wrapperAttrs={},wrapperStyle={},scopeStyle={},outside=true,early=false,foreign=false,old=false,network=markdown,terminal=markdown,markAt=140,errorAt=150,extra=false,badgeLabel="Python",unrelatedInline=false}={}){
   const id="2115ac8a-f0a0-4d81-a392-a8e02bbc9971";
   const user=new El("h4",{"data-conversation-role":"user"},["You said:"]);
   const heading=new El("h4",{"data-conversation-role":"assistant"},["ChatGPT said:"]);
@@ -153,7 +153,8 @@ function fixture({tableOnly=false,listOnly=false,listUnsafe=false,listOrphan=fal
     ]));
   }
   const modern=modernWidget ? exactModernWidgetWithHiddenDecoration() : null;
-  const dilChildren=tableOnly ? [table,tail] : listOnly
+  const dilChildren=tableOnly ? [table,tail] : plainOnly
+    ? [new El("div",{},["OK."])] : listOnly
     ? [list,...(listOrphan?[new El("li",{},["orphan list item"])]:[])]
     : [title,...mathBlocks,table,modern ? modern.widget : new El("div",{},[
         new El("div",{},[new El("span",{},[badgeLabel]),innerCopy]),code,innerOther,
@@ -290,6 +291,12 @@ assert.ok(rolelessNestedProof?.structured,
 assert.equal(rolelessNestedProof.reason,"verified-roleless-turn-structured-aborted-sse-v1");
 assert.equal(rolelessNestedProof.structured.expected.markdown,nestedListMarkdown);
 assert.equal(rolelessNestedList.ctx.capture(rolelessNestedProof.structured,nestedListMarkdown),true);
+const rolelessPlain=fixture({plainOnly:true,rolelessIdentity:true,network:"OK.",terminal:"OK."});
+const rolelessPlainProof=rolelessPlain.verify();
+assert.ok(rolelessPlainProof?.structured,
+  "short plain roleless DIV replies with exact turn ownership and toolbar should recover");
+assert.equal(rolelessPlainProof.structured.expected.markdown,"OK.");
+assert.equal(rolelessPlain.ctx.capture(rolelessPlainProof.structured,"OK."),true);
 const rolelessMath=fixture({math:true,rolelessIdentity:true,network:markdownWithMath,terminal:markdownWithMath});
 const rolelessMathCandidate=rolelessMath.ctx.roleless(rolelessMath.active,rolelessMath.current);
 assert.ok(rolelessMathCandidate?.rolelessRichVerified,
