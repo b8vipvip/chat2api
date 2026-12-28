@@ -624,3 +624,117 @@ def test_snapshot_activity_history_is_bounded_and_new_observations_progress(monk
         finally:
             await broker.release(state.request_id)
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("timer_failure", ["cancelled", "obsolete-event"])
+def test_accepted_replayed_snapshots_enforce_overdue_generation_deadline_if_timer_unavailable(
+    monkeypatch, timer_failure
+):
+    """The live .475 request showed an overdue idle age while snapshots continued.
+
+    Inject independent timer loss or an obsolete wait event, without claiming
+    which fault caused the production timer to miss its deadline.
+    """
+    async def scenario():
+        monkeypatch.setattr(request_stall_patch, "DISPATCH_ACK_TIMEOUT_SECONDS", 2.0)
+        monkeypatch.setattr(request_stall_patch, "SUBMIT_ACK_TIMEOUT_SECONDS", 2.0)
+        monkeypatch.setattr(request_stall_patch, "POST_SUBMIT_START_TIMEOUT_SECONDS", 2.0)
+        monkeypatch.setattr(request_stall_patch, "GENERATION_ACTIVITY_TIMEOUT_SECONDS", 0.04)
+        monkeypatch.setattr(request_stall_patch, "ORPHAN_RELEASE_GRACE_SECONDS", 0.02)
+        app, broker, registry = make_app()
+        state = await broker.create("req_overdue_generation", "ext_overdue")
+        timer = state._chat2api_generation_activity_watchdog_task
+        await asyncio.sleep(0)
+        if timer_failure == "cancelled":
+            timer.cancel()
+            await asyncio.gather(timer, return_exceptions=True)
+        else:
+            state._chat2api_generation_started_event = asyncio.Event()
+        state.mode1_web_chat = True
+        state.mode1_owner_key_id = "exact-owner"
+        saved = []
+        app.state.native_content = SimpleNamespace(
+            persist=lambda request_id, owner: saved.append((request_id, owner)) or True
+        )
+        try:
+            await broker.publish(state.request_id, {
+                "type": "chat.diagnostics",
+                "diagnostics": {"generating_observed": True, "submission_confirmed": True},
+            })
+            await broker.publish(state.request_id, {"type": "chat.delta", "delta": "accepted prefix"})
+            await broker.publish(state.request_id, {"type": "chat.snapshot", "text": "divergent text!"})
+            await broker.publish(state.request_id, {"type": "chat.snapshot", "text": "accepted prefix"})
+            activity = state._chat2api_last_generation_activity_mono
+            await asyncio.sleep(0.06)
+            assert not state.final_future.done()
+            assert time.perf_counter() - activity >= 0.04
+            # Both observations have been seen; neither changes the real age.
+            for candidate in ("divergent text!", "accepted prefix"):
+                await broker.publish(state.request_id, {"type": "chat.snapshot", "text": candidate})
+            with pytest.raises(RuntimeError, match="stopped making observable progress"):
+                await asyncio.wait_for(asyncio.shield(state.final_future), timeout=0.20)
+            assert state.diagnostics["generation_activity_watchdog_fired"] is True
+            assert state.diagnostics["native_interrupted_preview_persisted"] is True
+            assert state.diagnostics.get("native_snapshot_persisted") is not True
+            assert saved == [(state.request_id, "exact-owner")]
+            assert state._chat2api_last_generation_activity_mono == activity
+            assert state.terminal_event_type == "chat.error"
+            assert len([p for _, p in registry.sent if p.get("type") == "chat.cancel"]) == 1
+            await asyncio.sleep(0.04)
+            assert broker.requests.get(state.request_id) is None
+        finally:
+            await broker.release(state.request_id)
+    asyncio.run(scenario())
+
+
+def test_overdue_recheck_does_not_reject_new_progress_or_already_committed_terminal(monkeypatch):
+    async def scenario():
+        monkeypatch.setattr(request_stall_patch, "DISPATCH_ACK_TIMEOUT_SECONDS", 2.0)
+        monkeypatch.setattr(request_stall_patch, "SUBMIT_ACK_TIMEOUT_SECONDS", 2.0)
+        monkeypatch.setattr(request_stall_patch, "GENERATION_ACTIVITY_TIMEOUT_SECONDS", 0.04)
+        _app, broker, registry = make_app()
+        state = await broker.create("req_recheck_progress", "ext_progress")
+        timer = state._chat2api_generation_activity_watchdog_task
+        timer.cancel()
+        await asyncio.gather(timer, return_exceptions=True)
+        try:
+            await broker.publish(state.request_id, {"type": "chat.delta", "delta": "prefix"})
+            await broker.publish(state.request_id, {"type": "chat.snapshot", "text": "prefix"})
+            state._chat2api_last_generation_activity_mono -= 1.0
+            await broker.publish(state.request_id, {"type": "chat.snapshot", "text": "prefix grows"})
+            await asyncio.sleep(0)
+            assert state.text == "prefix grows" and not state.final_future.done()
+            assert not getattr(state, "_chat2api_generation_idle_recheck_task", None)
+            state._chat2api_last_generation_activity_mono -= 1.0
+            await broker.publish(state.request_id, {"type": "chat.snapshot", "text": "prefix grows"})
+            # A valid terminal may commit before the detached recheck gets CPU.
+            await broker.publish(state.request_id, {"type": "chat.completed", "text": "prefix grows"})
+            await asyncio.sleep(0.02)
+            assert state.terminal_event_type == "chat.completed"
+            assert state.final_future.done() and not state.final_future.cancelled()
+            assert not state.diagnostics.get("generation_activity_watchdog_fired")
+            assert not any(p.get("type") == "chat.cancel" for _, p in registry.sent)
+        finally:
+            await broker.release(state.request_id)
+    asyncio.run(scenario())
+
+
+def test_admin_active_details_report_fixed_timer_states_without_task_contents():
+    async def scenario():
+        _app, broker, _registry = make_app()
+        state = await broker.create("req_watchdog_state", "ext_watchdog")
+        timer = state._chat2api_generation_activity_watchdog_task
+        try:
+            row = broker.active_request_details(state.client_id)[0]
+            assert row["generation_watchdog_timer_state"] == "pending"
+            assert row["generation_watchdog_recheck_state"] == "missing"
+            assert row["generation_watchdog_event_set"] is False
+            timer.cancel()
+            await asyncio.gather(timer, return_exceptions=True)
+            await broker.publish(state.request_id, {"type": "chat.delta", "delta": "prefix"})
+            row = broker.active_request_details(state.client_id)[0]
+            assert row["generation_watchdog_timer_state"] == "cancelled"
+            assert row["generation_watchdog_event_set"] is True
+        finally:
+            await broker.release(state.request_id)
+    asyncio.run(scenario())

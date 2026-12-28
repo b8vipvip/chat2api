@@ -79,6 +79,16 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
     base_detach = registry.detach
     base_summaries = getattr(registry, "summaries", None)
 
+    def _watchdog_task_state(task: Any) -> str:
+        if not isinstance(task, asyncio.Task):
+            return "missing"
+        if task.cancelled():
+            return "cancelled"
+        if not task.done():
+            return "pending"
+        # A fixed diagnostic category only, never exception text or task data.
+        return "failed" if task.exception() is not None else "done"
+
     def _active_request_details(client_id: str) -> list[dict[str, Any]]:
         now = time.perf_counter()
         active = getattr(broker, "client_active_requests", {}).get(str(client_id), {})
@@ -104,6 +114,16 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
                         getattr(state, "_chat2api_last_generation_activity_type", "") or ""
                     ),
                     "last_generation_activity_age_seconds": round(max(0.0, now - last_activity_mono), 1),
+                    "generation_watchdog_timer_state": _watchdog_task_state(
+                        getattr(state, "_chat2api_generation_activity_watchdog_task", None)
+                    ),
+                    "generation_watchdog_recheck_state": _watchdog_task_state(
+                        getattr(state, "_chat2api_generation_idle_recheck_task", None)
+                    ),
+                    "generation_watchdog_event_set": bool(
+                        isinstance(getattr(state, "_chat2api_generation_started_event", None), asyncio.Event)
+                        and state._chat2api_generation_started_event.is_set()
+                    ),
                     "timeout_seconds": getattr(state, "_chat2api_request_timeout_seconds", None),
                     "deadline_remaining_seconds": (
                         round(max(0.0, float(hard_deadline) - now), 1)
@@ -139,6 +159,7 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
                 "_chat2api_submit_watchdog_task",
                 "_chat2api_post_submit_watchdog_task",
                 "_chat2api_generation_activity_watchdog_task",
+                "_chat2api_generation_idle_recheck_task",
                 "_chat2api_absolute_watchdog_task",
             ):
                 task = getattr(state, name, None)
@@ -257,6 +278,82 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
                     extra={"request_id": state.request_id, "client_id": state.client_id},
                 )
         _schedule_force_release(state, code)
+
+    def _generation_activity_remaining(state: Any) -> float | None:
+        if (broker.requests.get(state.request_id) is not state
+                or getattr(state, "completed_mono", None)
+                or not getattr(state, "_chat2api_generation_started", False)):
+            return None
+        future = getattr(state, "final_future", None)
+        if future is not None and future.done():
+            return None
+        last_activity = float(
+            getattr(
+                state,
+                "_chat2api_last_generation_activity_mono",
+                getattr(state, "_chat2api_generation_started_mono", time.perf_counter()),
+            )
+        )
+        return GENERATION_ACTIVITY_TIMEOUT_SECONDS - (time.perf_counter() - last_activity)
+
+    async def _generation_activity_timeout_if_due(state: Any) -> None:
+        remaining = _generation_activity_remaining(state)
+        if remaining is None or remaining > 0 or getattr(
+            state, "_chat2api_generation_timeout_claimed", False
+        ):
+            return
+        # The periodic timer and the event-driven recheck share one failure
+        # authority. A fresh accepted event or concurrent terminal wins before
+        # this claim, and publication still owns the actual terminal transition.
+        state._chat2api_generation_timeout_claimed = True
+        try:
+            logger.warning(
+                "Generation activity watchdog fired request_id=%s client=%s last_event=%s",
+                state.request_id,
+                state.client_id,
+                str(getattr(state, "_chat2api_last_generation_activity_type", "") or ""),
+                extra={"request_id": state.request_id, "client_id": state.client_id},
+            )
+            await _fail_and_reclaim(
+                state,
+                code="generation_activity_watchdog_fired",
+                diagnostics={
+                    "generation_activity_timeout_ms": int(GENERATION_ACTIVITY_TIMEOUT_SECONDS * 1000),
+                    "last_generation_activity_type": str(
+                        getattr(state, "_chat2api_last_generation_activity_type", "") or ""
+                    ),
+                },
+                message=(
+                    "ChatGPT response generation stopped making observable progress for "
+                    f"{int(GENERATION_ACTIVITY_TIMEOUT_SECONDS)}s"
+                ),
+            )
+        finally:
+            state._chat2api_generation_timeout_claimed = False
+
+    def _schedule_generation_idle_recheck(state: Any) -> None:
+        remaining = _generation_activity_remaining(state)
+        if remaining is None or remaining > 0 or getattr(
+            state, "_chat2api_generation_timeout_claimed", False
+        ):
+            return
+        task = getattr(state, "_chat2api_generation_idle_recheck_task", None)
+        if isinstance(task, asyncio.Task) and not task.done():
+            return
+        # The idle timer may have stopped or be waiting on an obsolete event.
+        # A real, accepted non-progress event is an independent opportunity
+        # to enforce the SAME deadline. Never extend the lease, never await
+        # a re-entrant failure publication inside the browser event handler.
+        # Bound repeated failed rechecks to one attempt per second, even
+        # when the peer emits hundreds of duplicate snapshots.
+        now = time.perf_counter()
+        last = getattr(state, "_chat2api_generation_idle_recheck_mono", None)
+        if last is not None and now - last < 1.0:
+            return
+        state._chat2api_generation_idle_recheck_mono = now
+        state._chat2api_generation_idle_recheck_task = asyncio.create_task(
+            _generation_activity_timeout_if_due(state)
+        )
 
     async def publish_guarded(request_id: str, event: dict[str, Any]) -> bool:
         state = broker.requests.get(str(request_id))
@@ -449,6 +546,10 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
             if len(current) > len(snapshot_before) and current.startswith(snapshot_before):
                 state._chat2api_last_generation_activity_mono = time.perf_counter()
                 state._chat2api_last_generation_activity_type = "chat.snapshot"
+        if accepted and state is not None and event_type in {
+            "chat.started", "chat.delta", "chat.snapshot", "chat.diagnostics"
+        }:
+            _schedule_generation_idle_recheck(state)
         return accepted
 
     broker.publish = publish_guarded
@@ -554,27 +655,7 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
                 if remaining > 0:
                     await asyncio.sleep(remaining)
                     continue
-                logger.warning(
-                    "Generation activity watchdog fired request_id=%s client=%s last_event=%s",
-                    state.request_id,
-                    state.client_id,
-                    str(getattr(state, "_chat2api_last_generation_activity_type", "") or ""),
-                    extra={"request_id": state.request_id, "client_id": state.client_id},
-                )
-                await _fail_and_reclaim(
-                    state,
-                    code="generation_activity_watchdog_fired",
-                    diagnostics={
-                        "generation_activity_timeout_ms": int(GENERATION_ACTIVITY_TIMEOUT_SECONDS * 1000),
-                        "last_generation_activity_type": str(
-                            getattr(state, "_chat2api_last_generation_activity_type", "") or ""
-                        ),
-                    },
-                    message=(
-                        "ChatGPT response generation stopped making observable progress for "
-                        f"{int(GENERATION_ACTIVITY_TIMEOUT_SECONDS)}s"
-                    ),
-                )
+                await _generation_activity_timeout_if_due(state)
                 return
         except asyncio.CancelledError:
             return
@@ -660,6 +741,7 @@ def install_request_stall_patch(app: FastAPI) -> FastAPI:
                 "_chat2api_submit_watchdog_task",
                 "_chat2api_post_submit_watchdog_task",
                 "_chat2api_generation_activity_watchdog_task",
+                "_chat2api_generation_idle_recheck_task",
                 "_chat2api_absolute_watchdog_task",
                 "_chat2api_orphan_release_task",
             ):
