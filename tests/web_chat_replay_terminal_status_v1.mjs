@@ -131,3 +131,73 @@ test("HTTP 408 recovery retry still stops on a later authorization response",asy
   assert.equal((await controller.resume(input)).status,"auth_required");
   assert.equal(calls,2);
 });
+
+test("replay cleanup does not hold terminal state hostage to a stalled stream cancel",async()=>{
+  let cancelCalls=0,abortCalls=0,fetchCalls=0;
+  let finishCancel;
+  const cancelPending=new Promise(resolve=>{finishCancel=resolve;});
+  let firstStream;
+  const controller=api.create({maxReplayDurationMs:1000,fetcher:async(url,options)=>{
+    assert.equal(options.method,"GET");
+    assert.match(url,/\/requests\/req_replay_test42\/events\?after=7$/);
+    fetchCalls++;
+    if(fetchCalls===1){
+      options.signal.addEventListener("abort",()=>{abortCalls++;});
+      firstStream=new ReadableStream({start(body){
+        body.enqueue(new TextEncoder().encode(frame(8,"delivery.stalled",{partial_text:"partial",partial_text_unverified:true})));
+      },cancel(){cancelCalls++;return cancelPending;}});
+      return new Response(firstStream);
+    }
+    return new Response(new ReadableStream({start(body){
+      body.enqueue(new TextEncoder().encode(frame(9,"delivery.cancelled",{})));body.close();
+    }}));
+  }});
+  const pending=controller.replay(input,7);
+  let timer;
+  try {
+    const result=await Promise.race([pending,new Promise(resolve=>{timer=setTimeout(()=>resolve({status:"fixture_cleanup_hung"}),200);})]);
+    assert.equal(result.status,"stalled");
+    assert.equal(result.terminal,true);
+    assert.equal(result.partial_text,"partial");
+    assert.equal(cancelCalls,1);
+    assert.equal(abortCalls,1);
+    assert.equal(firstStream.locked,false);
+    assert.equal((await controller.replay(input,7)).status,"cancelled");
+    assert.equal(fetchCalls,2);
+  }finally{clearTimeout(timer);finishCancel();await pending;}
+});
+
+test("replay interrupted body cleanup releases the active reader and accepts a later GET",async()=>{
+  let seen=0, signal;
+  const controller=api.create({fetcher:async(url,options)=>{
+    assert.equal(options.method,"GET");signal=options.signal;seen++;
+    if(seen===1)return new Response(new ReadableStream({start(body){body.error(new TypeError("fixture broken body"));}}));
+    return new Response(new ReadableStream({start(body){body.enqueue(new TextEncoder().encode(frame(9,"delivery.completed",{})));body.close();}}));
+  }});
+  const first=await controller.replay(input,7);
+  assert.equal(first.status,"replay_interrupted");
+  assert.equal(first.terminal,false);
+  assert.equal(signal.aborted,true);
+  assert.equal((await controller.replay(input,7)).status,"completed");
+});
+
+test("replay cancellation rejection never invents success or traps a later replay",async()=>{
+  let calls=0;
+  const controller=api.create({fetcher:async(url,options)=>{
+    assert.equal(options.method,"GET");calls++;
+    if(calls===1)return new Response(new ReadableStream({start(body){
+      body.enqueue(new TextEncoder().encode(frame(8,"delivery.delta",{delta:"fixture"})));
+      body.enqueue(new TextEncoder().encode(frame(9,"delivery.error",{status:"error"})));
+    },cancel(){return Promise.reject(new Error("fixture cancel cleanup rejected"));}}));
+    return new Response(new ReadableStream({start(body){
+      body.enqueue(new TextEncoder().encode(frame(10,"delivery.delta",{delta:"incomplete"})));body.close();
+    }}));
+  }});
+  const first=await controller.replay(input,7);
+  assert.equal(first.status,"error");
+  assert.equal(first.terminal,true);
+  const next=await controller.replay(input,7);
+  assert.equal(next.status,"replay_interrupted");
+  assert.equal(next.terminal,false);
+  assert.equal(calls,2);
+});

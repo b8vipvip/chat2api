@@ -386,7 +386,11 @@
       } finally {
         clearTimeout(timer);
         if (reader) {
-          try { await reader.cancel(); } catch {}
+          // Cancellation may await transport cleanup indefinitely. Start it
+          // without holding the result or active replay slot, abort this GET,
+          // and release the reader even if cancellation never settles.
+          try { Promise.resolve(reader.cancel()).catch(() => {}); } catch {}
+          controller.abort();
           try { reader.releaseLock(); } catch {}
         }
         if (activeReplayController === controller) activeReplayController = null;
