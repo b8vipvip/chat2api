@@ -1,4 +1,5 @@
 from pathlib import Path
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -19,3 +20,4 @@ def test_release_image_version_metadata_is_derived_from_runtime_contract():
     assert 'CHAT2API_RELEASE_VERSION="$server_version"' in smoke
     assert "org.opencontainers.image.version" in smoke
     assert 'test "$image_version" = "$server_version"' in smoke
+    subprocess.run(["bash", "-n", str(ROOT / "scripts" / "chat2api_server_update.sh")], check=True)
