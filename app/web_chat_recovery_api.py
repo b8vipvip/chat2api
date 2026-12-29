@@ -544,6 +544,13 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                             "references": snapshot.get("references") if isinstance(snapshot.get("references"), list) else [],
                         }
                     elif status_value in {"stalled", "error", "cancelled"}:
+                        # A generic journal delivery error can precede the
+                        # durable stalled classification. Project only this
+                        # known failure-to-failure transition; never promote
+                        # a journal failure into success or rewrite the journal.
+                        if (status_value == "error"
+                                and str(latest_row.get("status") or "").lower() == "stalled"):
+                            status_value = "stalled"
                         payload = {
                             "status": status_value,
                             "terminal": True,
@@ -672,6 +679,13 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                             **payload,
                             **_terminal_failure_fields(latest_row, snapshot),
                         }
+                        # Match the owner recovery snapshot for the exact
+                        # generic-error -> archived-stalled classification.
+                        # Keep its sequence and all provisional/fallback data.
+                        if (event_type == "delivery.error" and payload.get("status") == "error"
+                                and str(latest_row.get("status") or "").lower() == "stalled"):
+                            event_type = "delivery.stalled"
+                            payload["status"] = "stalled"
                     if event_type in {"delivery.completed", "delivery.error", "delivery.cancelled", "delivery.stalled"}:
                         payload = {**payload, "started_at": latest_row.get("recorded_at"),
                                    "finished_at": latest_row.get("finished_at")}
