@@ -557,6 +557,54 @@ class WebChatEventJournal:
                     stored_references = []
                 references = normalize_tool_references(stored_references)
 
+            # A live Worker can alternate two or more unchanged provisional
+            # snapshots with distinct source IDs (for example divergent
+            # render representations). Keep each distinct evidence but do
+            # not manufacture a new replay cursor for repeated, nonadvancing
+            # text within the current bounded snapshot streak. Never coalesce
+            # a delta, terminal or newly extending snapshot, or cross another
+            # event type. The owner check and absorbing terminal gate above
+            # remain mandatory.
+            if state is not None and len(records) == 1 and records[0][0] == "worker.snapshot":
+                candidate = _text(records[0][1].get("text"), _MAX_TEXT_CHARS)
+                extends_worker_text = candidate.startswith(worker_text) and len(candidate) > len(worker_text)
+                if not extends_worker_text:
+                    payload_json = _json_payload(records[0][1])
+                    recent = connection.execute(
+                        """
+                        SELECT sequence, event_type, payload FROM web_chat_events
+                        WHERE request_id=? AND owner_key_id=?
+                        ORDER BY sequence DESC LIMIT 8
+                        """,
+                        (request_id, owner_key_id),
+                    ).fetchall()
+                    for previous in recent:
+                        if previous["event_type"] != "worker.snapshot":
+                            break
+                        if previous["payload"] != payload_json:
+                            continue
+                        sequence = int(previous["sequence"])
+                        if source_event_id:
+                            # Preserve source-event idempotency for this alias
+                            # even after later progress or journal pruning.
+                            connection.execute(
+                                """
+                                INSERT INTO web_chat_event_dedupe
+                                    (request_id,owner_key_id,source_event_id,sequence,created_at)
+                                VALUES (?,?,?,?,?)
+                                """,
+                                (request_id,owner_key_id,source_event_id,sequence,now),
+                            )
+                        # Preserve the existing receipt/liveness timestamp
+                        # without changing the text or durable replay cursor.
+                        connection.execute(
+                            "UPDATE web_chat_event_state SET updated_at=? WHERE request_id=? AND owner_key_id=?",
+                            (now,request_id,owner_key_id),
+                        )
+                        connection.commit()
+                        self._secure_sqlite_files()
+                        return [sequence]
+
             sequences: list[int] = []
             for event_type, payload in records:
                 stored_payload = dict(payload)
