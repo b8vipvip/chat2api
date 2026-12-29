@@ -227,7 +227,7 @@ test("ordinary sync defers server-owned pending Mode 2 turns until terminal delt
     remoteSyncTimers:new Map(),remoteSyncRetryCounts:new Map(),conversations:[conversation]};
   const timers = new Map();
   let nextId = 0;
-  const context = vm.createContext({state,hasPersistableConversation:()=>true,
+  const context = vm.createContext({state,hasPersistableConversation:()=>true,serverConversationPayload:row=>row,
     window:{setTimeout(callback,delay){const id=++nextId;timers.set(id,{callback,delay});return id;},
       clearTimeout(id){timers.delete(id);}},
   });
@@ -1370,4 +1370,40 @@ test("initial history merge uses server time for identical content and preserves
     assert.equal(merged.updatedAt,realEdit?local.updatedAt:remote.updatedAt);
     assert.equal(JSON.stringify(toPayload(merged))===state.remoteSyncFingerprints.get(remote.id),!realEdit);
   }
+});
+
+test("unchanged global autosaves preserve a conversation's scheduled retry while real edits restart it",()=>{
+  const row={id:"same_payload",title:"initial",messages:[userMessage("hello")]};
+  const state={remoteSyncReady:true,user:{user_id:"owner"},storageKey:"owner",conversations:[row],
+    remoteSyncTimers:new Map(),remoteSyncRetryCounts:new Map([[row.id,2]]),pendingConversationDeletes:new Set()};
+  const timers=new Map();let next=0, syncs=0;
+  const ctx=vm.createContext({state,hasPersistableConversation:()=>true,
+    serverConversationPayload:r=>({id:r.id,title:r.title,messages:r.messages}),
+    window:{setTimeout(fn,delay){const id=++next;timers.set(id,{fn,delay});return id;},clearTimeout(id){timers.delete(id);}},
+    syncConversationToServer(){syncs++;},
+  });
+  const start=source.indexOf("  function scheduleConversationSync(");
+  const end=source.indexOf("  async function fetchConversationMutation(",start);
+  const schedule=vm.runInContext(source.slice(start,end)+"\nscheduleConversationSync",ctx);
+  schedule(row.id,4000);
+  const retry=state.remoteSyncTimers.get(row.id);
+  const staleCallback=timers.get(retry).fn;
+  for(let i=0;i<10;i++)schedule(row.id);
+  assert.equal(state.remoteSyncTimers.get(row.id),retry,"unrelated autosaves must not restart unchanged backoff");
+  assert.equal(state.remoteSyncRetryCounts.get(row.id),2);
+  assert.equal(timers.get(retry).delay,4000);
+  row.title="actual edit";
+  schedule(row.id);
+  const fresh=state.remoteSyncTimers.get(row.id);
+  assert.notEqual(fresh,retry);
+  assert.equal(state.remoteSyncRetryCounts.has(row.id),false);
+  assert.equal(timers.get(fresh).delay,450);
+  staleCallback();
+  assert.equal(syncs,0,"stale timer callback may not dispatch a write");
+  assert.equal(state.remoteSyncTimers.get(row.id),fresh);
+  const switchedCallback=timers.get(fresh).fn;
+  state.user={user_id:"other"};state.storageKey="other";
+  switchedCallback();
+  assert.equal(syncs,0,"old account timer must not dispatch against another account");
+  assert.equal(state.remoteSyncTimers.has(row.id),false);
 });
