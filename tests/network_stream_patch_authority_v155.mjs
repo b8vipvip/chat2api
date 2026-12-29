@@ -83,3 +83,41 @@ const override = await collect([
 assert.equal(override.find(e=>e.phase==="assistant-complete")?.text,"Authoritative replacement",
   "explicit JSON patch ownership continues to supersede scoped fallback");
 console.log("Correlated direct-to-delta prefix reproduction and negative identities passed");
+
+// Content-free provenance on the exact terminal marker: production .484-F
+// reported assistant-content-patch, but the actual first operation/seed
+// relationship remains unknown. Keep this diagnostic independent of proof.
+const unresolvedRoot={p:"/metadata/state",o:"add",v:"init"};
+const firstPatch={message_id:exactId,patches:[{p:"/message/content/parts/0",o:"append",v:bodyTail}]};
+const shapeFrames=await collect([unresolvedRoot,direct,firstPatch,markerEnd]);
+const shapeMarker=shapeFrames.find(e=>e.phase==="assistant-complete");
+assert.equal(shapeMarker.parser_snapshot_source,"assistant-content-patch");
+assert.equal(shapeMarker.text,bodyTail,"diagnostics must not change existing recovery authority");
+assert.deepEqual(JSON.parse(JSON.stringify(shapeMarker.parser_first_content_patch_v1)),{
+  op:"append",path_kind:"message-first-part",snapshot_chars_before:1,fallback_chars_before:0,
+  direct_seed_present:true,explicit_message_id_match:true,root_role:"unknown"
+});
+const unrelatedPath="/metadata/SECRET_VALUE/content/parts/7";
+const privateFrames=await collect([unresolvedRoot,direct,{message_id:otherId,
+  patches:[{p:unrelatedPath,o:"append",v:"private-value"}]},markerEnd]);
+const bounded=privateFrames.find(e=>e.phase==="assistant-complete").parser_first_content_patch_v1;
+assert.equal(bounded.path_kind,"content-part");
+assert.equal(bounded.explicit_message_id_match,false);
+assert.ok(!JSON.stringify(bounded).includes("SECRET_VALUE"));
+assert.ok(!JSON.stringify(bounded).includes("private-value"));
+assert.ok(!JSON.stringify(bounded).includes(otherId));
+
+// The isolated bridge accepts only the bounded knowable diagnostic shape.
+const bridge=fs.readFileSync(new URL("../chrome_extension/content_network_stream_recovery_v55.js",import.meta.url),"utf8");
+const diagStart=bridge.indexOf("  function sanitizeParserFirstContentPatch(");
+const diagEnd=bridge.indexOf("  async function diagnostics(",diagStart);
+assert.ok(diagStart>=0&&diagEnd>diagStart);
+const sanitize=vm.runInNewContext(bridge.slice(diagStart,diagEnd)+"\nsanitizeParserFirstContentPatch");
+const clean=JSON.parse(JSON.stringify(sanitize({...bounded,raw_path:unrelatedPath,raw_message_id:otherId})));
+assert.deepEqual(clean,JSON.parse(JSON.stringify(bounded)));
+for(const bad of [{...bounded,op:"PRIVATE"},{...bounded,path_kind:unrelatedPath},{...bounded,snapshot_chars_before:32001},
+  {...bounded,fallback_chars_before:NaN},{...bounded,explicit_message_id_match:otherId},{...bounded,root_role:"PRIVATE"}]){
+  assert.equal(sanitize(bad),null);
+}
+assert.match(bridge,/currentStream && phase === "terminal-hint"[\s\S]{0,1200}network_stream_first_content_patch_v1/);
+console.log("First content patch shape is bounded, content-free and diagnostic only");

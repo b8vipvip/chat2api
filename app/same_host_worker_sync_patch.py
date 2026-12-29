@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -44,6 +45,23 @@ def is_shared_host_waiter(sync: dict[str, Any], upgrade: dict[str, Any], target_
         and sync.get("shared_runtime_host") is True
         and str(sync.get("shared_runtime_leader") or "")
         and upgrade.get("state") == "running" and upgrade.get("stage") == WAIT_STATE
+    )
+
+
+def is_undispatched_shared_host_waiter(worker_id: str, worker: dict[str, Any],
+                                       sync: dict[str, Any], upgrade: dict[str, Any],
+                                       target_commit: str) -> bool:
+    """A logical controller wait is not an installer attempt or timeout."""
+    key = _host_key(worker_id, worker)
+    return bool(
+        is_shared_host_waiter(sync, upgrade, target_commit)
+        and key[0] == "v124" and key[2] != worker_id
+        and key[2] == sync.get("shared_runtime_leader")
+        and type(sync.get("attempts")) is int and sync["attempts"] == 0
+        and sync.get("attempt_started_at") is None
+        and sync.get("scheduled_commit") is None
+        and sync.get("scheduled_at") is None
+        and sync.get("schedule_receipt") is None
     )
 
 
@@ -94,6 +112,43 @@ def _leader_completion(coordinator: Any, leader: dict[str, Any], target_commit: 
     return completed
 
 
+def _disabled_leader_bridge_pending(coordinator: Any, leader: dict[str, Any],
+                                    child: dict[str, Any], sync: dict[str, Any],
+                                    target_commit: str, attempt: datetime,
+                                    completed: datetime) -> bool:
+    """Explain an exact logical/physical observation without authorizing sync."""
+    receipt = sync.get("schedule_receipt")
+    if not isinstance(receipt, dict):
+        return False
+    accepted = _timestamp(receipt.get("accepted_at"))
+    if (receipt.get("target_commit") != target_commit
+            or type(receipt.get("attempt")) is not int or receipt.get("attempt") != sync.get("attempts")
+            or receipt.get("kind") != "new-unit-acknowledged"
+            or receipt.get("evidence") != "control-plane-acknowledgement-only"
+            or not re.fullmatch(r"cmd_[0-9a-f]{32}", str(receipt.get("request_id") or ""))
+            or not re.fullmatch(r"chat2api-worker-upgrade-[0-9]+-[0-9]+(?:\.service)?", str(receipt.get("unit") or ""))
+            or not accepted or not attempt <= accepted <= completed):
+        return False
+    leader_meta = coordinator._metadata(leader)
+    child_meta = coordinator._metadata(child)
+    leader_switch = leader_meta.get("admin_master_switch")
+    child_switch = child_meta.get("admin_master_switch")
+    leader_bridge = leader_meta.get("bridge")
+    child_bridge = child_meta.get("bridge")
+    return bool(
+        isinstance(leader_switch, dict) and leader_switch.get("enabled") is False
+        and isinstance(child_switch, dict) and child_switch.get("enabled") is True
+        and isinstance(leader_bridge, dict) and leader_bridge.get("online") is False
+        and leader_bridge.get("connection_enabled") is False
+        and str(leader.get("agent_version") or "") == TARGET_AGENT_VERSION
+        and coordinator._worker_bundle_version(leader) not in {"", CHROME_BRIDGE_BUNDLE_VERSION}
+        and isinstance(child_bridge, dict) and child_bridge.get("connection_enabled") is True
+        and coordinator._versions_current(child)
+        and _heartbeat_after(leader, completed)
+        and _heartbeat_after(child, completed) and _bridge_after(child, completed)
+    )
+
+
 def shared_host_wait_evidence(coordinator: Any, worker_id: str, worker: dict[str, Any],
                               workers: dict[str, dict[str, Any]], target_commit: str) -> str | None:
     """Read-only summary of a logical wait, never a physical terminal or scheduler input."""
@@ -127,6 +182,12 @@ def shared_host_wait_evidence(coordinator: Any, worker_id: str, worker: dict[str
             and upgrade.get("target_server_runtime") == SERVER_RUNTIME_VERSION
             and upgrade.get("target_agent_version") == TARGET_AGENT_VERSION
             and upgrade.get("target_chrome_bridge_version") == CHROME_BRIDGE_BUNDLE_VERSION):
+        # The disabled controller's logical Bridge cannot supply freshness
+        # even when its Agent reports completion and the child is current.
+        # This is presentation only: both remain in their original states.
+        if _disabled_leader_bridge_pending(coordinator, leader, worker, leader_sync,
+                                           target_commit, attempt, completed):
+            return "leader-disabled-bridge-stale-child-current"
         # A matching terminal report is useful diagnostic evidence, but
         # _leader_completion above still did not verify all synchronization,
         # current-version and fresh heartbeat conditions. Keep this in the

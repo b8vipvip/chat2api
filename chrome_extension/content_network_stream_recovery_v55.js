@@ -127,12 +127,28 @@
     }
   }
 
+  function sanitizeParserFirstContentPatch(value) {
+    if (!value || typeof value !== "object" ||
+        !["append","add","replace","remove","other"].includes(value.op) ||
+        !["message-first-part","content-part","content-text","output-text","message-content"].includes(value.path_kind) ||
+        !["assistant","user","system","tool","developer","unknown"].includes(value.root_role) ||
+        !Number.isInteger(value.snapshot_chars_before) || value.snapshot_chars_before < 0 || value.snapshot_chars_before > 32000 ||
+        !Number.isInteger(value.fallback_chars_before) || value.fallback_chars_before < 0 || value.fallback_chars_before > 32000 ||
+        typeof value.direct_seed_present !== "boolean" || typeof value.explicit_message_id_match !== "boolean" ||
+        (value.explicit_message_id_match && !value.direct_seed_present)) return null;
+    return {op:value.op,path_kind:value.path_kind,snapshot_chars_before:value.snapshot_chars_before,
+      fallback_chars_before:value.fallback_chars_before,direct_seed_present:value.direct_seed_present,
+      explicit_message_id_match:value.explicit_message_id_match,root_role:value.root_role};
+  }
+
   async function diagnostics(row, detail) {
     const active = activeRequest();
     const currentStream = active?.requestId === row.requestId
       && active.networkStreamResponseId === row.streamId;
     const phase = String(detail.phase || "");
     const parserState = detail.parser_post_marker_state;
+    const firstContentPatch = currentStream && phase === "terminal-hint"
+      ? sanitizeParserFirstContentPatch(detail.parser_first_content_patch_v1) : null;
     state.diagnostics += 1;
     await emit({
       type: "chat.diagnostics",
@@ -222,6 +238,9 @@
           ["assistant-message","json-patch","assistant-content-patch","assistant-delta","assistant-identity-delta"]
             .includes(detail.parser_snapshot_source) ? {
           network_stream_marker_parser_snapshot_source_v1: detail.parser_snapshot_source,
+        } : {}),
+        ...(firstContentPatch ? {
+          network_stream_first_content_patch_v1: firstContentPatch,
         } : {}),
         network_stream_terminal_marker_seen: detail.completion_hint === true,
         network_stream_terminal_proof: Boolean(

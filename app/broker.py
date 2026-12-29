@@ -480,6 +480,35 @@ def _safe_request_v6_dispatch_stage_entry(value: Any, stage: str) -> dict[str, A
     return result
 
 
+def _safe_first_content_patch_shape(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    enums = {
+        "op": ("append", "add", "replace", "remove", "other"),
+        "path_kind": ("message-first-part", "content-part", "content-text", "output-text", "message-content"),
+        "root_role": ("assistant", "user", "system", "tool", "developer", "unknown"),
+    }
+    safe: dict[str, Any] = {}
+    for key, allowed in enums.items():
+        item = value.get(key)
+        if not isinstance(item, str) or item not in allowed:
+            return None
+        safe[key] = item
+    for key in ("snapshot_chars_before", "fallback_chars_before"):
+        item = value.get(key)
+        if type(item) is not int or not 0 <= item <= 32000:
+            return None
+        safe[key] = item
+    for key in ("direct_seed_present", "explicit_message_id_match"):
+        item = value.get(key)
+        if type(item) is not bool:
+            return None
+        safe[key] = item
+    if safe["explicit_message_id_match"] and not safe["direct_seed_present"]:
+        return None
+    return safe
+
+
 def _merge_network_stream_abort_evidence(target: dict[str, Any], update: dict[str, Any]) -> None:
     """Keep the latest accepted stream and its abort observations together."""
     key = "network_stream_abort_evidence_v1"
@@ -487,6 +516,10 @@ def _merge_network_stream_abort_evidence(target: dict[str, Any], update: dict[st
     update.pop(key, None)  # Only the Broker creates this record.
     # No flat field: an older stream must not change the accepted interval.
     gap = update.pop("network_stream_marker_to_native_abort_bucket_v1", None)
+    # The isolated bridge already bounds this observation; repeat validation
+    # at the archive boundary and accept only the current stream's marker.
+    shape_key = "network_stream_first_content_patch_v1"
+    shape = update.pop(shape_key, None)
     stream_id = update.get("network_stream_id")
     evidence = target.get(key)
     current_id = evidence.get("stream_id") if isinstance(evidence, dict) else None
@@ -500,6 +533,12 @@ def _merge_network_stream_abort_evidence(target: dict[str, Any], update: dict[st
     if current and phase == "response" and type(status) is int and 200 <= status < 300:
         if current_id != stream_id:
             target[key] = {"stream_id": stream_id, "phase": "response"}
+            target.pop(shape_key, None)
+    elif (current and current_id == stream_id and phase == "terminal-hint"
+          and update.get("network_stream_terminal_marker_seen") is True and shape_key not in target):
+        safe_shape = _safe_first_content_patch_shape(shape)
+        if safe_shape is not None:
+            target[shape_key] = safe_shape
     elif current and phase == "error" and current_id == stream_id:
         order = update.get("network_stream_terminal_marker_abort_order")
         marker_seen = update.get("network_stream_terminal_marker_seen")

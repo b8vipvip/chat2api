@@ -829,3 +829,47 @@ assert.equal(actions.length,beforeBackoff,"do not poll during Voice");
     "old observer must not delete a replacement stream");
 }
 console.log("Interrupted sidecar hydrates the owner-scoped archive exactly once");
+
+// Production .484-F had a 91-character Markdown body plus a second long
+// tab-only preview after a failed native completion and refresh. Preserve the
+// raw source without displaying it as a second apparent answer by default.
+{
+  const raw='验收记录\n项目\t状态\n文本\t正常\n表格\t正常\nPython\nprint("ok")\n验收结束 484-F';
+  const primary=' 验收记录\n\n| 项目 | 状态 |\n| --- | --- |\n| 文本 | 正常 |\n| 表格 | 正常 |\n\n```python\nprint("ok")\n```\n\n验收结束 484-F';
+  const make=(tag,text="")=>({tag,textContent:text,children:[],style:{},appendChild(child){this.children.push(child);return child;}});
+  const document={createElement:tag=>make(tag)};
+  const helperStart=source.indexOf("  function appendTabInterruptedPreview(");
+  const helperEnd=source.indexOf("  function renderMessages(",helperStart);
+  let append;
+  if(helperStart>=0&&helperEnd>helperStart){
+    append=vm.runInNewContext(source.slice(helperStart,helperEnd)+"\nappendTabInterruptedPreview",{document});
+  }else{
+    // Run the actual old fallback block, not a rewritten old-code simulation.
+    const start=source.indexOf("            if (text) {\n              const preview=document.createElement");
+    const end=source.indexOf("\n          }\n          if (!message.pending",start);
+    assert.ok(start>=0&&end>start);
+    append=vm.runInNewContext("(body,primary,text)=>{"+source.slice(start,end)+"}",{document});
+  }
+  const rich=make("div","验收记录 项目 状态 文本 正常 表格 正常 Python print(\"ok\") 验收结束 484-F");
+  append(rich,primary,raw);
+  const panel=rich.children[0];
+  assert.equal(panel.tag,"details","existing body plus tab-only preview should have an explicit disclosure");
+  assert.equal(panel.open,false,"substantial already-rendered body keeps the alternate view collapsed");
+  assert.equal(panel.children[0].tag,"summary");
+  assert.match(panel.children[0].textContent,/未确认完整/);
+  assert.equal(panel.children[1].textContent,raw,"the alternate source is unchanged and remains available");
+
+  for(const [bodyText,content] of [["#","#"],["",""],["","substantial but not visibly rendered"]]){
+    const body=make("div",bodyText);
+    append(body,content,raw);
+    assert.equal(body.children[0].open,true,"absent or sparse primary body must show the preview immediately");
+    assert.equal(body.children[0].children[1].textContent,raw);
+  }
+  const hostile='<img src=x onerror=alert(1)>';
+  const body=make("div",""),before=body.children.length;
+  append(body,"","");
+  assert.equal(body.children.length,before);
+  append(body,"",hostile);
+  assert.equal(body.children[0].children[1].textContent,hostile,"never parse preview HTML or restore controls");
+  assert.equal(body.children[0].children[1].children.length,0);
+}
