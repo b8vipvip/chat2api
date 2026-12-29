@@ -261,6 +261,7 @@
     let assistantRoleSeen = false;
     let fallbackText = "";
     let directDeltaSeed = null;
+    let firstContentPatchShape = null;
     let latestParserSource = "";
     const exactMessageId = value => typeof value === "string"
       && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
@@ -287,6 +288,7 @@
         completion_hint: true,
         terminal_evidence_source: source,
         parser_snapshot_source: latestParserSource,
+        ...(firstContentPatchShape ? {parser_first_content_patch_v1:firstContentPatchShape} : {}),
       });
     }
 
@@ -388,6 +390,27 @@
       let patched = false;
       for (const patch of patches) {
         if (containsAssistantRole(patch?.v) || containsAssistantRole(patch?.value)) assistantRoleSeen = true;
+        // Content-free first-operation evidence explains fallback prefix loss
+        // without exposing the raw pointer, body, message ID or event data.
+        // It is never consulted by snapshot or terminal decisions.
+        if (!firstContentPatchShape && assistantRoleSeen && patchTouchesAssistantContent(patch)) {
+          const pointer = String(patch?.p !== undefined ? patch.p : patch?.path || "").toLowerCase();
+          const op = String(patch?.o || patch?.op || "replace").toLowerCase();
+          const role = messageRole(patchRoot.value?.message || patchRoot.value);
+          firstContentPatchShape = {
+            op: ["append","add","replace","remove"].includes(op) ? op : "other",
+            path_kind: pointer === "/message/content/parts/0" ? "message-first-part"
+              : pointer.includes("/content/parts/") ? "content-part"
+              : pointer.endsWith("/content/text") ? "content-text"
+              : pointer.endsWith("/output_text") ? "output-text" : "message-content",
+            snapshot_chars_before: Math.min(32000,latestText.length),
+            fallback_chars_before: Math.min(32000,fallbackText.length),
+            direct_seed_present: Boolean(directDeltaSeed),
+            explicit_message_id_match: Boolean(directDeltaSeed && exactMessageId(payload?.message_id)
+              && payload.message_id === directDeltaSeed.id),
+            root_role: ["assistant","user","system","tool","developer"].includes(role) ? role : "unknown",
+          };
+        }
         patched = assignPatch(patchRoot, patch) || patched;
         updateFallbackFromPatch(patch);
       }

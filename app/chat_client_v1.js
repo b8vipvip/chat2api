@@ -2962,6 +2962,26 @@
     button.hidden=screen.classList.contains("hidden")||screen.scrollHeight-screen.clientHeight-screen.scrollTop<=96;
   }
 
+  function appendTabInterruptedPreview(body,primaryContent,text) {
+    if(typeof text !== "string" || !text.trim())return;
+    // This only controls presentation; length is not evidence that either
+    // source is complete or that their contents are equivalent. Keep the
+    // full tab-local evidence available as plain text in all cases.
+    const panel=document.createElement("details");
+    panel.className="native-interrupted-preview";
+    const primary=typeof primaryContent === "string" ? primaryContent.trim() : "";
+    panel.open=!String(body.textContent || "").trim() || primary.length < text.trim().length;
+    const label=document.createElement("summary");
+    label.textContent="请求中断 · 本标签页保留的预览，未确认完整（最多 32000 字符）";
+    const preview=document.createElement("div");
+    preview.style.whiteSpace="pre-wrap";
+    preview.style.overflowWrap="anywhere";
+    preview.textContent=text;
+    panel.appendChild(label);
+    panel.appendChild(preview);
+    body.appendChild(panel);
+  }
+
   function renderMessages() {
     const screen = $("chatScreen");
     const previousScrollTop = screen.scrollTop;
@@ -3151,14 +3171,7 @@
           if (!message.pending && ["error","stalled"].includes(message.recoveryStatus) && message.requestId &&
               typeof interruptedTextCache === "function") {
             const text=interruptedTextCache("read",conversation.id,message.requestId);
-            if (text) {
-              const preview=document.createElement("div");
-              preview.className="native-interrupted-preview";
-              preview.style.whiteSpace="pre-wrap";
-              preview.style.overflowWrap="anywhere";
-              preview.textContent="请求中断 · 以下为本标签页保留的预览，未确认完整（最多 32000 字符）\n"+text;
-              body.appendChild(preview);
-            }
+            appendTabInterruptedPreview(body,message.content,text);
           }
           if (!message.pending && message.recoveryStatus === "completed" &&
               message.requestId && !String(message.content || "").trim() && !message.toolEvents?.length) {
