@@ -908,3 +908,47 @@ def test_event_journal_rejects_symlinked_wal_sidecar(tmp_path):
     with pytest.raises(RuntimeError, match="symbolic links"):
         journal._connect()
     assert target.read_text(encoding="utf-8") == "must remain untouched"
+
+
+def test_worker_snapshot_streak_coalesces_repeated_nonadvancing_text_without_losing_evidence(tmp_path):
+    async def scenario():
+        journal = WebChatEventJournal(tmp_path)
+        await journal.open()
+        request_id = "req_snapshot_streak"
+        owner = "key-snapshot-streak"
+        async def append(kind, source, **payload):
+            return await journal.append_worker_event(
+                request_id, owner, {"type":kind,"worker_event_id":source,**payload},
+            )
+        assert await append("chat.delta", "delta-initial", delta="a") == 1
+        first = await append("chat.snapshot", "snapshot-first", text="alpha")
+        conflicting = await append("chat.snapshot", "snapshot-conflicting", text="bravo")
+        assert [first, conflicting] == [2, 3]
+        # Distinct source IDs alternate across a short same-request snapshot
+        # streak. Only the first distinct evidence should consume a cursor.
+        repeats = []
+        for index in range(210):
+            repeats.append(await append("chat.snapshot", f"repeat-{index}", text="alpha" if index%2==0 else "bravo"))
+        assert repeats == [first, conflicting] * 105
+        state = await journal.snapshot(request_id, owner)
+        assert state["last_event_id"] == 3
+        assert state["worker_partial_text"] == "alpha"
+        assert [item["type"] for item in (await journal.events_after(request_id, owner, 0))["events"]] == ["worker.delta", "worker.snapshot", "worker.snapshot"]
+        # An exact retransmission under a new source alias stays idempotent,
+        # even after real progress creates a later sequence.
+        next_id = await append("chat.snapshot", "snapshot-progress", text="alpha plus")
+        assert next_id == 4
+        assert await append("chat.snapshot", "repeat-0", text="alpha") == first
+        assert (await journal.snapshot(request_id, owner))["worker_partial_text"] == "alpha plus"
+        # A distinct non-snapshot event starts a new evidence streak.
+        assert await append("chat.delta", "delta-progress", delta="+") == 5
+        assert await append("chat.snapshot", "snapshot-after-delta", text="alpha") == 6
+        with pytest.raises(PermissionError):
+            await journal.append_worker_event(request_id, "wrong-owner", {"type":"chat.snapshot","text":"alpha","worker_event_id":"wrong"})
+        terminal = await journal.append_terminal(request_id, owner, "stalled", "test terminal")
+        assert terminal == 7
+        assert await append("chat.snapshot", "late-snapshot", text="alpha") is None
+        snapshot = await journal.snapshot(request_id, owner)
+        assert snapshot["terminal_status"] == "stalled"
+        assert snapshot["last_event_id"] == 7
+    asyncio.run(scenario())
