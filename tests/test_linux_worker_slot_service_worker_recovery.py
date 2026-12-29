@@ -129,3 +129,4 @@ def test_only_secondary_units_and_packaged_after_drained_upgrade():
     assert "linux_worker_slot_service_worker_recovery.py" in body
     assert "recovery_deadline" in body
     assert "scripts/linux_worker_slot_service_worker_recovery.py" in (ROOT / "Dockerfile").read_text()
+    assert "!scripts/linux_worker_slot_service_worker_recovery.py" in (ROOT / ".dockerignore").read_text().splitlines()
