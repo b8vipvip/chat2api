@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.491
+
+- #1210/#1220/#1473：.490 独立代码 R 实机重复产生212条 worker.snapshot（212个不同 source ID、仅两种 payload，各106次，交替且互非前缀），客户端多次无推进保存，测试主动停止后归档 stalled。仅对 owner、终态吸收门已通过的单个非推进 snapshot，在最近最多8个连续 snapshot 内完全相同 payload 再现时复用已有序号，记录新源事件别名，保持收件时间；新进展、新证据、非快照边界、真实终态与鉴权不变。
+- 准确旧 journal 212次交替回归失败，候选仅保留两种不同快照并验证 source alias、真实新增进展、owner/终态负控；完整17项测试及 PR CI/Smoke/Observer通过。真实 .491 部署及验收待验证，不能将日志去重作为代码/混合终态已通过的证据。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.491；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.490
 
 - #1210/#1220/#1471：同一会话对象、账户和存储范围、完整规范化保存 payload 未变化且原调度仍有效时，全局 autosave 不重复重置 timer/退避预算。真实编辑仍开启新预算，原显式重试逻辑保持；被替代或旧账户 timer 不再发起保存。服务端鉴权、CAS、终态与归属保护不变。
