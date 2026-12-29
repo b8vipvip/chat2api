@@ -442,7 +442,7 @@
     // unchanged URL/media validators still decide whether a link can render.
     const destination = "(?:[^\\s()]|\\((?:[^\\s()]|\\([^\\s()]*\\))*\\))+";
     const pattern = new RegExp(
-      "(" + "(?<!" + TICK + ")(" + TICK + "{1,32})(?!" + TICK + ")[^\\n]+?(?<!" + TICK + ")\\2(?!" + TICK + ")" +
+      "(" + String.raw`\\[\\*_~\x60]` + "|" + "(?<!" + TICK + ")(" + TICK + "{1,32})(?!" + TICK + ")[^\\n]+?(?<!" + TICK + ")\\2(?!" + TICK + ")" +
       "|" + CITE_OPEN + "[^" + CITE_CLOSE + "]{1,512}" + CITE_CLOSE +
       "|\\\\\\([^\\n]+?\\\\\\)" +
       "|\\$(?!\\$)[^$\\n]+\\$(?!\\$)" +
@@ -462,7 +462,10 @@
       if (match.index > last) {
         parent.appendChild(document.createTextNode(text.slice(last, match.index)));
       }
-      if (token.startsWith("![")) {
+      if (token.length === 2 && token[0] === "\\" && ("\\*_~" + TICK).includes(token[1])) {
+        // Escaped formatting marks are literal text, never a new rich node.
+        parent.appendChild(document.createTextNode(token));
+      } else if (token.startsWith("![")) {
         const split = token.indexOf("](");
         const alt = token.slice(2, split);
         const rawUrl = token.slice(split + 2, -1);
