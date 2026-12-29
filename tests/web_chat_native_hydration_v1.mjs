@@ -294,6 +294,26 @@ finishFetch({ok:false,status:404});
 assert.equal(await hydration,false);
 assert.equal(raceState.nativeSnapshots.get(newerTarget.requestId).revision,5);
 
+// A previously received, explicitly interrupted local tree is preserved only
+// after an actual archive 404 in this opt-in, owner-scoped lane. Ordinary
+// provisional 404 clearance above still applies to all other callers.
+const retained404Target={role:"assistant",requestId:"native-local-404",pending:false,recoveryStatus:"error"};
+targetConversation.messages.push(retained404Target);
+const retained404Snapshot={...snapshot(7,"live-provisional",["live-media"]),root:{tag:"table",children:[]}};
+assert.equal(applyNativeSnapshot(retained404Target.requestId,retained404Snapshot),true);
+raceState.nativeInterruptedSnapshots.add(retained404Snapshot);
+fallbackResponse={ok:false,status:404};
+hydration=refreshNativeSnapshot(retained404Target.requestId,{preserveInterruptedPreview:true});
+finishFetch({ok:false,status:404});
+assert.equal(await hydration,false);
+assert.equal(raceState.nativeSnapshots.get(retained404Target.requestId),retained404Snapshot);
+assert.equal(raceState.nativeSnapshotNotFound.has(retained404Target.requestId),true,"only actual 404 is cached");
+assert.equal(nativeSnapshotForMessage(retained404Target).assets.length,0);
+assert.equal(nativeSnapshotForMessage(retained404Target).files.length,0);
+retained404Target.recoveryStatus="completed";
+assert.equal(nativeSnapshotForMessage(retained404Target),null);
+retained404Target.recoveryStatus="error";
+
 // A malformed recovery response must not replace any previous native tree.
 for(const payload of [{...inertPreview,interrupted_preview:false},{...inertPreview,assets:["nonempty"]},{...inertPreview,files:[{status:"ready"}]},{...inertPreview,finality:"verified-final"}]){
   fallbackResponse={ok:true,status:200,json:async()=>payload};
@@ -756,3 +776,56 @@ assert.equal(actions.length,beforeBackoff,"do not poll during Voice");
   sessionStorage.getItem=()=>{throw new Error("denied")};
   assert.equal(reload()("read","c","r"),"");
 }
+
+
+{
+  // Explicit interrupted sidecar evidence must not permanently suppress the
+  // separately authenticated, inert server archive hydration.
+  const start=source.indexOf("  function consumeNativeSseFrame(");
+  const end=source.indexOf("  async function refreshDynamicNativeCanvasFrames(",start);
+  async function runInterruptedStream({switchAccount=false}={}) {
+    const requestId="req_exact_preview";
+    const snapshot={revision:1,finality:"live-provisional",root:{tag:"div",text:"partial"}};
+    const conversation={id:"test-conversation",messages:[{role:"assistant",requestId}]};
+    const state={user:{user_id:"owner-test"},storageKey:"scope-test",nativeStreams:new Map(),
+      nativeSnapshots:new Map([[requestId,snapshot]]),nativeInterruptedSnapshots:new WeakSet()};
+    const calls=[];
+    const replacement=new AbortController();
+    let reads=0;
+    const stream=vm.runInNewContext(source.slice(start,end)+"\nstreamNativeContent",{
+      state,AbortController,TextDecoder,TextEncoder,window:{setTimeout},
+      fetch:async()=>({ok:true,status:200,body:{getReader:()=>({
+        read:async()=>reads++?{done:true}:{done:false,value:new TextEncoder().encode(
+          'event: native.end\ndata: {"interrupted_preview":true}\n\n')},
+        releaseLock(){},cancel:async()=>{}
+      })}}),
+      assistantMessageForRequest:()=>({conversation,message:conversation.messages[0]}),
+      currentConversation:()=>conversation,
+      interruptedTextCache:(...args)=>calls.push(["retain",args[0],args[1],args[2]]),
+      markNativeSnapshotNotFound:id=>calls.push(["not-found",id]),
+      refreshNativeSnapshot:async (id,options)=>calls.push(["owner-preview-refresh",id,options?.preserveInterruptedPreview]),
+      renderMessages:()=>{
+        if(switchAccount) {
+          state.user={user_id:"other-owner"};
+          state.storageKey="other-scope";
+          state.nativeStreams.set(requestId,replacement);
+        }
+      },
+      applyNativeSnapshot:()=>{throw Error("no snapshot frame expected");}
+    });
+    await stream(requestId);
+    return {calls,state,replacement,requestId};
+  }
+  const normal=await runInterruptedStream();
+  assert.deepEqual(normal.calls,[
+    ["retain","save","test-conversation","req_exact_preview"],
+    ["owner-preview-refresh","req_exact_preview",true]
+  ],"interrupted stream retains local fallback and performs a single owner-checked archived hydration");
+  assert.equal(normal.state.nativeStreams.size,0);
+  const switched=await runInterruptedStream({switchAccount:true});
+  assert.deepEqual(switched.calls,[["retain","save","test-conversation","req_exact_preview"]],
+    "account switch during render cannot hydrate previous owner's preview");
+  assert.equal(switched.state.nativeStreams.get(switched.requestId),switched.replacement,
+    "old observer must not delete a replacement stream");
+}
+console.log("Interrupted sidecar hydrates the owner-scoped archive exactly once");

@@ -260,6 +260,10 @@
     let sawDone = false;
     let assistantRoleSeen = false;
     let fallbackText = "";
+    let directDeltaSeed = null;
+    let latestParserSource = "";
+    const exactMessageId = value => typeof value === "string"
+      && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
     let terminalPosted = false;
     let terminalSequence = 0;
     let authoritativePatchSeen = false;
@@ -282,6 +286,7 @@
         chars: latestText.length,
         completion_hint: true,
         terminal_evidence_source: source,
+        parser_snapshot_source: latestParserSource,
       });
     }
 
@@ -325,6 +330,7 @@
       if (authoritativePatchSeen && source !== "json-patch") return;
       if (!snapshotAdvances(latestText, normalized, source)) return;
       latestText = normalized;
+      latestParserSource = source;
       if (source === "json-patch") authoritativePatchSeen = true;
       state.snapshots += 1;
       post({
@@ -360,7 +366,22 @@
           try { patchRoot.value = structuredClone(payload); }
           catch (_) { patchRoot.value = payload; }
         }
+        const before = latestText;
         emitSnapshot(direct[direct.length - 1], "assistant-message");
+        // A direct assistant body followed by addressed text deltas is one
+        // stream, not a new empty answer. Seed only an exact assistant
+        // message identity; anonymous or unrelated deltas retain the
+        // existing conservative fallback. A JSON Patch still owns rewrites.
+        const message = payload?.message;
+        const sameBody = direct.length === 1 && message?.author?.role === "assistant"
+          && exactMessageId(message.id) && assistantText(message) === direct[0]
+          && latestText === direct[0];
+        if (!authoritativePatchSeen && sameBody
+            && ((!before && !fallbackText) || directDeltaSeed?.id === message.id)) {
+          directDeltaSeed = {id: message.id, text: latestText};
+        } else {
+          directDeltaSeed = null;
+        }
       }
 
       const patches = patchCandidates(payload, []);
@@ -371,6 +392,7 @@
         updateFallbackFromPatch(patch);
       }
       if (patched) {
+        directDeltaSeed = null;
         if (containsAssistantRole(patchRoot.value)) assistantRoleSeen = true;
         const recovered = collectAssistantTexts(patchRoot.value, []);
         if (recovered.length) emitSnapshot(recovered[recovered.length - 1], "json-patch");
@@ -379,8 +401,15 @@
 
       const delta = assistantDeltaText(payload, assistantRoleSeen);
       if (delta) {
-        fallbackText += delta;
-        emitSnapshot(fallbackText, "assistant-delta");
+        if (!authoritativePatchSeen && directDeltaSeed && !direct.length
+            && exactMessageId(payload.message_id) && payload.message_id === directDeltaSeed.id) {
+          directDeltaSeed.text += delta;
+          emitSnapshot(directDeltaSeed.text, "assistant-identity-delta");
+        } else {
+          directDeltaSeed = null;
+          fallbackText += delta;
+          emitSnapshot(fallbackText, "assistant-delta");
+        }
       }
 
       if (completionHint(payload)) sawDone = true;

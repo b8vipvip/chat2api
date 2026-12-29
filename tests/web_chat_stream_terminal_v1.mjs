@@ -1102,7 +1102,12 @@ test("retains only an already received, read-only native preview after an author
       currentConversation:()=>conversation,assistantMessageForRequest:id=>id===requestId?{message,conversation}:null,
       renderMessages(){}, markNativeSnapshotNotFound(){misses += 1;},
       applyNativeSnapshot(id,value){state.nativeSnapshots.set(id,value);},
-      refreshNativeSnapshot:async () => {refreshes += 1;state.nativeSnapshots.delete(requestId);return false;},
+      refreshNativeSnapshot:async (_id,{preserveInterruptedPreview=false}={}) => {
+        refreshes += 1;
+        if (!preserveInterruptedPreview || !state.nativeInterruptedSnapshots.has(state.nativeSnapshots.get(requestId)))
+          state.nativeSnapshots.delete(requestId);
+        return false;
+      },
       fetch:async () => {
         if (httpStatus !== 200) return {status:httpStatus,ok:false};
         const body = new ReadableStream({start(c){
@@ -1129,7 +1134,7 @@ test("retains only an already received, read-only native preview after an author
     return {refreshes,misses,before:before?.root?.tag||null,after:after?.root?.tag||null,
       assets:after?.assets?.length??null,files:after?.files?.length??null,finality:after?.finality??null};
   }
-  assert.deepEqual(await exercise(),{refreshes:0,misses:1,before:"table",after:"table",
+  assert.deepEqual(await exercise(),{refreshes:1,misses:0,before:"table",after:"table",
     assets:0,files:0,finality:"live-provisional"});
   const reordered = await exercise({oldStatus:"generating",laterStatus:"error"});
   assert.equal(reordered.before,null);
@@ -1138,7 +1143,7 @@ test("retains only an already received, read-only native preview after an author
   for(const options of [{proof:false},{switchAccount:true},{httpStatus:404},{received:false}]) {
     const result = await exercise(options);
     assert.equal(result.after,null);
-    assert.equal(result.refreshes,1);
+    assert.equal(result.refreshes,options.switchAccount?0:1);
     assert.equal(result.misses,0);
   }
 });

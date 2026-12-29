@@ -216,6 +216,13 @@
         // An upstream end_turn / [DONE] marker is provisional until THIS stream
         // has ended cleanly. An aborted clone can carry a marker without
         // transport EOF, as seen in real 600s/900s timeout diagnostics.
+        // Diagnostic only: exact bounded parser provenance at this stream's
+        // terminal marker. This is not a new terminal/identity authority.
+        ...(currentStream && phase === "terminal-hint" &&
+          ["assistant-message","json-patch","assistant-content-patch","assistant-delta","assistant-identity-delta"]
+            .includes(detail.parser_snapshot_source) ? {
+          network_stream_marker_parser_snapshot_source_v1: detail.parser_snapshot_source,
+        } : {}),
         network_stream_terminal_marker_seen: detail.completion_hint === true,
         network_stream_terminal_proof: Boolean(
           active?.networkTerminalTransportDoneAt &&
