@@ -1484,6 +1484,14 @@
       // The local row may have newer unsynced text or metadata, but only the
       // server snapshot owns the revision used by the next optimistic PUT.
       mergedRow.serverRevision = serverRow.serverRevision;
+      // A cached local clock can be ahead of the server without any actual
+      // unsynced edit. Do not echo a timestamp-only merge as a new PUT.
+      const remotePayload = serverConversationPayload(serverRow);
+      const mergedPayload = serverConversationPayload(mergedRow);
+      if (Number.isSafeInteger(serverRow.serverRevision) && serverRow.serverRevision > 0 &&
+          JSON.stringify({...remotePayload,updatedAt:""}) === JSON.stringify({...mergedPayload,updatedAt:""})) {
+        mergedRow.updatedAt = remotePayload.updatedAt;
+      }
       merged.push(mergedRow);
     });
     localById.forEach((localRow, conversationId) => {
@@ -1629,8 +1637,16 @@
         // mergeConversation can prefer local metadata; never let that carry
         // an obsolete optimistic-lock revision over the authoritative delta.
         merged.serverRevision = row.revision;
+        const remotePayload = serverConversationPayload(remote);
+        const mergedPayload = serverConversationPayload(merged);
+        // The server owns activity time. An otherwise exact delta needs no
+        // timestamp-only writeback, even if the local cache clock was newer.
+        if (row.revision > 0 &&
+            JSON.stringify({...remotePayload,updatedAt:""}) === JSON.stringify({...mergedPayload,updatedAt:""})) {
+          merged.updatedAt = remotePayload.updatedAt;
+        }
         byId.set(row.id,merged);
-        state.remoteSyncFingerprints.set(row.id,JSON.stringify(serverConversationPayload(remote)));
+        state.remoteSyncFingerprints.set(row.id,JSON.stringify(remotePayload));
         changed.add(row.id);
       }
       if(typeof loadConversationCatalog==="function")void loadConversationCatalog(true);

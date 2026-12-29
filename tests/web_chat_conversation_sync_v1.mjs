@@ -1317,3 +1317,57 @@ test("an idle 409 with an identical canonical conversation settles without a red
   assert.equal(a.ack,0,"a mismatched conflict row cannot acknowledge the local conversation");
   assert.equal(a.conversation.id,"c2a_conflict_exact_0001");
 });
+
+test("remote delta with only a local timestamp difference does not schedule an echo PUT",async()=>{
+  for(const realEdit of [false,true]){
+    const remote={id:"delta_timestamp_only",revision:4,title:"server title",updatedAt:"2026-12-29T12:00:00Z",
+      messages:[{id:"u",role:"user",content:"hello"}]};
+    const local={...remote,revision:undefined,serverRevision:3,title:realEdit?"local edit":"server title",
+      updatedAt:"2026-12-29T12:00:01Z"};
+    const state={user:{user_id:"u"},storageKey:"u",remoteSyncReady:true,conversations:[local],
+      activeConversationId:local.id,pendingImages:[],pendingFiles:[],recoveryInFlight:new Set(),
+      pendingConversationDeletes:new Set(),remoteSyncInFlight:new Map(),remoteSyncTimers:new Map(),
+      remoteSyncFingerprints:new Map(),remoteSyncRetryCounts:new Map()};
+    const scheduled=[];
+    const toPayload=row=>({id:row.id,title:row.title,updatedAt:row.updatedAt,messages:row.messages.map(m=>({id:m.id,role:m.role,content:m.content,lastEventId:Number(m.lastEventId||0)}))});
+    const ctx=vm.createContext({state,MAX_CONVERSATIONS:15,
+      fetchConversationMutation:async()=>({response:{ok:true},result:{data:[remote]}}),
+      normalizeConversationRow:row=>({...row,serverRevision:row.revision}),mergeConversation,
+      serverConversationPayload:toPayload,persistHistorySnapshot(){},scheduleConversationSync:id=>scheduled.push(id),
+      selectAvailableTextModel(){},currentConversation(){},renderAll(){},hydrateNativeSnapshots(){},recordClientDiagnostic(){},
+    });
+    const start=source.indexOf("  function canPullConversationDelta(");
+    const end=source.indexOf("  function scheduleConversationSync(",start);
+    const pull=vm.runInContext(retentionHelpers+source.slice(start,end)+"\npullConversationDelta",ctx);
+    await pull();
+    assert.equal(state.conversations[0].serverRevision,4);
+    assert.equal(state.conversations[0].title,realEdit?"local edit":"server title");
+    assert.equal(state.conversations[0].updatedAt,realEdit?local.updatedAt:remote.updatedAt);
+    assert.deepEqual(scheduled,realEdit?[remote.id]:[]);
+  }
+});
+
+test("initial history merge uses server time for identical content and preserves real edits",async()=>{
+  for(const realEdit of [false,true]){
+    const remote={id:"initial_timestamp_only",revision:5,title:"server",updatedAt:"2026-12-29T12:00:00Z",
+      messages:[{id:"u",role:"user",content:"hello"}]};
+    const local={...remote,revision:undefined,serverRevision:4,title:realEdit?"edited":"server",updatedAt:"2026-12-29T12:00:01Z"};
+    const state={user:{user_id:"u"},storageKey:"u",conversations:[local],activeConversationId:local.id,
+      remoteSyncReady:false,remoteSyncFingerprints:new Map(),dirtyConversationIds:new Set()};
+    const toPayload=row=>({id:row.id,title:row.title,updatedAt:row.updatedAt,messages:row.messages.map(m=>({id:m.id,role:m.role,content:m.content,lastEventId:Number(m.lastEventId||0)}))});
+    const ctx=vm.createContext({state,MAX_CONVERSATIONS:15,
+      fetchConversationMutation:async()=>({response:{ok:true},result:{data:[remote]}}),
+      normalizeConversationRow:row=>({...row,serverRevision:row.revision}),mergeConversation,
+      serverConversationPayload:toPayload,persistHistorySnapshot(){},scheduleConversationSync(){},recordClientDiagnostic(){},
+    });
+    const start=source.indexOf("  async function syncServerConversations(");
+    const end=source.indexOf("  async function retryInitialConversationSync(",start);
+    const sync=vm.runInContext(retentionHelpers+source.slice(start,end)+"\nsyncServerConversations",ctx);
+    assert.equal(await sync(),true);
+    const merged=state.conversations[0];
+    assert.equal(merged.serverRevision,5);
+    assert.equal(merged.title,realEdit?"edited":"server");
+    assert.equal(merged.updatedAt,realEdit?local.updatedAt:remote.updatedAt);
+    assert.equal(JSON.stringify(toPayload(merged))===state.remoteSyncFingerprints.get(remote.id),!realEdit);
+  }
+});
