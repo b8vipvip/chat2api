@@ -472,3 +472,34 @@ def test_held_previous_upgrade_receipt_is_read_only_and_never_releases_hold(tmp_
     assert row["schedule_receipt"]["evidence"] == "control-plane-acknowledgement-only"
     assert calls == [] and result["scheduled"] == result["busy"] == 0
     assert store.data["workers"]["wrk_test"]["metadata"]["server_update_sync"] == old
+
+
+def test_status_refreshes_runtime_contract_without_changing_historical_upgrade_receipt(tmp_path: Path):
+    coordinator, _, calls = _coordinator(tmp_path, worker=_worker(bundle="0.22.480"))
+    recorded = {
+        "state": "attention-required",
+        "server_runtime": "0.22.291",
+        "target_agent_version": "0.0.1",
+        "target_worker_bundle_version": "0.22.291",
+        "target_commit": PREVIOUS,
+        "held_previous_upgrade": 1,
+        "workers": [{
+            "worker_id": "wrk_test",
+            "worker_bundle_version": "0.22.480",
+            "reason": "previous-upgrade-result-unknown",
+            "schedule_receipt": {"target_commit": PREVIOUS, "request_id": "", "unit": ""},
+            "held_previous_upgrade": True,
+        }],
+    }
+    _write(coordinator.status_path, recorded)
+    before = coordinator.status_path.read_bytes()
+
+    status = coordinator.status()
+
+    assert status["server_runtime"] == SERVER_RUNTIME_VERSION
+    assert status["target_agent_version"] == TARGET_AGENT_VERSION
+    assert status["target_worker_bundle_version"] == CHROME_BRIDGE_BUNDLE_VERSION
+    for key in ("state", "target_commit", "held_previous_upgrade", "workers"):
+        assert status[key] == recorded[key]
+    assert coordinator.status_path.read_bytes() == before
+    assert calls == []

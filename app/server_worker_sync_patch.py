@@ -182,9 +182,11 @@ class ServerWorkerSyncCoordinator:
                 "target_worker_bundle_version": CHROME_BRIDGE_BUNDLE_VERSION,
             }
         payload.setdefault("patch", PATCH_ID)
-        payload.setdefault("server_runtime", SERVER_RUNTIME_VERSION)
-        payload.setdefault("target_agent_version", TARGET_AGENT_VERSION)
-        payload.setdefault("target_worker_bundle_version", CHROME_BRIDGE_BUNDLE_VERSION)
+        # These values describe the current running Server contract, not the
+        # historical deployment recorded in the durable scheduling receipt.
+        payload["server_runtime"] = SERVER_RUNTIME_VERSION
+        payload["target_agent_version"] = TARGET_AGENT_VERSION
+        payload["target_worker_bundle_version"] = CHROME_BRIDGE_BUNDLE_VERSION
         return payload
 
     def _save_status(self, **changes: Any) -> dict[str, Any]:
