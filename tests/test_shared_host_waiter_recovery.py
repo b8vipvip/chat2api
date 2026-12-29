@@ -11,7 +11,7 @@ from app.linux_workers import LinuxWorkerStore, iso, utcnow
 from app.runtime_contract import CHROME_BRIDGE_BUNDLE_VERSION, SERVER_RUNTIME_VERSION
 from app.linux_worker_upgrade_patch import TARGET_AGENT_VERSION
 from app.server_worker_sync_patch import ServerWorkerSyncCoordinator
-from app.same_host_worker_sync_patch import install_same_host_worker_sync_patch
+from app.same_host_worker_sync_patch import install_same_host_worker_sync_patch, is_undispatched_shared_host_waiter
 
 TARGET = "2" * 40
 PREVIOUS = "1" * 40
@@ -365,6 +365,102 @@ class SharedHostWaitTests(unittest.TestCase):
             meta = store.data["workers"][child_id]["metadata"]
             self.assertEqual(meta["server_update_sync"]["state"], "shared-host-waiting")
             self.assertEqual(meta["server_update_sync"]["shared_runtime_leader"], "primary")
+
+
+    def disabled_primary_current_child(self):
+        # .484: exact controller scheduling ACK and terminal report, disabled
+        # primary Bridge remains .468; enabled Slot 2 freshly observes .484.
+        leader, child, _ = self.persisted_waiters(child_state="shared-host-waiting")
+        now = utcnow()
+        attempt = iso(now - timedelta(minutes=20, seconds=10))
+        accepted = iso(now - timedelta(minutes=20, seconds=9))
+        completed = iso(now - timedelta(minutes=20))
+        sync = leader["metadata"]["server_update_sync"]
+        sync.update(state="running", attempts=1, last_synced_commit=PREVIOUS,
+                    attempt_started_at=attempt, schedule_receipt={
+                        "target_commit": TARGET, "attempt": 1,
+                        "request_id": "cmd_"+"a"*32, "unit": "chat2api-worker-upgrade-1798529813-1421381",
+                        "kind": "new-unit-acknowledged", "accepted_at": accepted,
+                        "evidence": "control-plane-acknowledgement-only"})
+        leader["metadata"]["worker_upgrade"].update(started_at=attempt,
+            completed_at=completed, updated_at=completed)
+        leader["chrome_bridge_version"] = "0.22.468"
+        leader["metadata"]["admin_master_switch"] = {"enabled": False}
+        leader["metadata"]["bridge"].update(online=False, connection_enabled=False,
+            extension_version="0.22.468", heartbeat_at=iso(now-timedelta(days=1)))
+        child["metadata"]["admin_master_switch"] = {"enabled": True}
+        child["metadata"]["bridge"]["connection_enabled"] = True
+        child["metadata"]["worker_upgrade"].update(started_at=attempt, updated_at=attempt)
+        return leader, child
+
+    def test_expired_logical_wait_is_not_a_physical_upgrade_timeout(self):
+        from copy import deepcopy
+        leader, child = self.disabled_primary_current_child()
+        coordinator, store, calls = self.setup_coordinator([leader, child])
+        before = deepcopy(store.data["workers"]["child"]["metadata"])
+        result = asyncio.run(coordinator.run_once())
+        self.assertEqual(store.data["workers"]["child"]["metadata"], before,
+                         "a logical wait has no installer to time out or retry")
+        self.assertEqual(calls, [])
+        self.assertEqual(result["scheduled"], 2)
+        self.assertEqual(result["shared_host_waiting"], 1)
+        self.assertEqual(result["shared_host_result_unverified"], 1)
+        self.assertEqual(result["shared_host_disabled_leader_bridge_pending"], 1)
+        self.assertEqual(result["state"], "syncing")
+        self.assertIn("禁用主槽", result["message"])
+        row = next(r for r in result["workers"] if r["worker_id"] == "child")
+        self.assertEqual(row["shared_host_wait_evidence"], "leader-disabled-bridge-stale-child-current")
+        self.assertEqual(row["state"], "shared-host-waiting")
+
+    def test_only_exact_undispatched_wait_is_exempt_from_physical_timeout(self):
+        from copy import deepcopy
+        _, child = self.disabled_primary_current_child()
+        sync = child["metadata"]["server_update_sync"]
+        upgrade = child["metadata"]["worker_upgrade"]
+        self.assertTrue(is_undispatched_shared_host_waiter("child", child, sync, upgrade, TARGET))
+        for changes in ({"attempts": 1}, {"attempts": True},
+                        {"attempt_started_at": iso(utcnow())}, {"scheduled_commit": TARGET},
+                        {"scheduled_at": iso(utcnow())}, {"schedule_receipt": {"unit":"existing"}},
+                        {"shared_runtime_leader":"wrong-controller"}, {"target_commit":PREVIOUS}):
+            with self.subTest(changes=changes):
+                candidate=deepcopy(sync)
+                candidate.update(changes)
+                self.assertFalse(is_undispatched_shared_host_waiter("child", child, candidate, upgrade, TARGET))
+        wrong=deepcopy(child)
+        wrong["metadata"]["controller_worker_id"]="other"
+        self.assertFalse(is_undispatched_shared_host_waiter("child", wrong, sync, upgrade, TARGET))
+
+    def test_disabled_leader_diagnostic_requires_exact_receipt_and_fresh_bound_child(self):
+        from copy import deepcopy
+        for variant in ("missing-receipt", "wrong-receipt-target", "wrong-receipt-attempt",
+                        "unidentified-unit", "late-receipt", "unknown-request",
+                        "enabled-leader", "connected-leader", "stale-child",
+                        "unbound-child", "disabled-child", "stale-leader-agent"):
+            with self.subTest(variant=variant):
+                leader, child = self.disabled_primary_current_child()
+                sync = leader["metadata"]["server_update_sync"]
+                receipt = sync["schedule_receipt"]
+                if variant == "missing-receipt": sync.pop("schedule_receipt")
+                elif variant == "wrong-receipt-target": receipt["target_commit"] = PREVIOUS
+                elif variant == "wrong-receipt-attempt": receipt["attempt"] = 2
+                elif variant == "unidentified-unit": receipt["unit"] = "existing"
+                elif variant == "late-receipt": receipt["accepted_at"] = iso(utcnow())
+                elif variant == "unknown-request": receipt["request_id"] = ""
+                elif variant == "enabled-leader": leader["metadata"]["admin_master_switch"]["enabled"] = True
+                elif variant == "connected-leader": leader["metadata"]["bridge"]["connection_enabled"] = True
+                elif variant == "stale-child": child["metadata"]["bridge"]["heartbeat_at"] = iso(utcnow()-timedelta(days=1))
+                elif variant == "unbound-child": child["metadata"]["bridge"]["client_id"] = "ext-foreign"
+                elif variant == "disabled-child": child["metadata"]["admin_master_switch"]["enabled"] = False
+                elif variant == "stale-leader-agent": leader["last_seen_at"] = iso(utcnow()-timedelta(days=1))
+                coordinator, store, calls = self.setup_coordinator([leader, child])
+                before = deepcopy(store.data)
+                result = coordinator._summary(TARGET, True, {"known": True})
+                self.assertEqual(result["shared_host_disabled_leader_bridge_pending"], 0)
+                self.assertEqual(result["shared_host_result_unverified"], 1)
+                self.assertEqual(result["workers"][1]["shared_host_wait_evidence"],
+                                 "leader-completion-reported-verification-pending")
+                self.assertEqual(store.data, before)
+                self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":

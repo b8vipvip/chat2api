@@ -20,6 +20,7 @@ from .linux_workers import iso, utcnow
 from .runtime_contract import CHROME_BRIDGE_BUNDLE_VERSION, SERVER_RUNTIME_VERSION
 from .same_host_worker_sync_patch import (
     is_shared_host_waiter, shared_host_wait_evidence, unresolved_previous_upgrade_hold_ids,
+    is_undispatched_shared_host_waiter,
 )
 
 
@@ -683,6 +684,7 @@ class ServerWorkerSyncCoordinator:
         # logical waits. Never use these observations to release or dispatch.
         shared_host_waiting = 0
         shared_host_result_unverified = 0
+        shared_host_disabled_leader_bridge_pending = 0
         scheduled_non_waiters = 0
         for worker_id, worker in items:
             if worker.get("revoked_at"):
@@ -721,6 +723,8 @@ class ServerWorkerSyncCoordinator:
                 shared_host_waiting += 1
                 if wait_evidence not in {"leader-progress-reported", "leader-completion-verified-child-pending"}:
                     shared_host_result_unverified += 1
+                if wait_evidence == "leader-disabled-bridge-stale-child-current":
+                    shared_host_disabled_leader_bridge_pending += 1
             elif bucket == "scheduled":
                 scheduled_non_waiters += 1
             rows.append(
@@ -745,6 +749,7 @@ class ServerWorkerSyncCoordinator:
             "held_previous_upgrade": len(held_previous),
             "shared_host_waiting": shared_host_waiting,
             "shared_host_result_unverified": shared_host_result_unverified,
+            "shared_host_disabled_leader_bridge_pending": shared_host_disabled_leader_bridge_pending,
             "scheduled_non_waiters": scheduled_non_waiters,
             "workers": rows[:200],
             "worker_update_required_by_commit": force,
@@ -806,6 +811,11 @@ class ServerWorkerSyncCoordinator:
                 if upgrade_state in {"queued", "running"} and not (
                     upgrade_state == "queued" and upgrade_stage == "drain-deferred"
                 ):
+                    # A shared child is a logical waiter, not a physical
+                    # installer. Its wait timestamp cannot be interpreted as
+                    # a device result or consume another scheduling attempt.
+                    if is_undispatched_shared_host_waiter(worker_id, worker, sync, upgrade, target_commit):
+                        continue
                     if not self._upgrade_in_progress_is_stale(upgrade):
                         if is_shared_host_waiter(sync, upgrade, target_commit):
                             continue
@@ -871,6 +881,8 @@ class ServerWorkerSyncCoordinator:
                     if state == "completed"
                     else "先前 Worker 升级的设备结果尚未核实，已保留原状态并暂停相关主机自动更新"
                     if summary["held_previous_upgrade"]
+                    else "同机主机升级已报告完成，子槽目标版本已上线；禁用主槽 Bridge 仍未核验，保留同步待确认状态"
+                    if state == "syncing" and summary["shared_host_disabled_leader_bridge_pending"]
                     else "正在自动同步需要更新的 Linux Worker；离线 Worker 会在重新上线后继续"
                 ),
                 **summary,
