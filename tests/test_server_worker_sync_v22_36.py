@@ -503,3 +503,64 @@ def test_status_refreshes_runtime_contract_without_changing_historical_upgrade_r
         assert status[key] == recorded[key]
     assert coordinator.status_path.read_bytes() == before
     assert calls == []
+
+
+def test_drain_deduplication_is_not_a_physical_upgrade_ack(tmp_path: Path) -> None:
+    from fastapi import FastAPI
+    from app.worker_upgrade_drain_patch import install_worker_upgrade_drain_patch
+
+    coordinator, store, calls = _coordinator(tmp_path, worker=_worker(bundle="0.22.480"))
+    old_upgrade = {"state": "failed", "stage": "packages", "message": "old terminal",
+                   "updated_at": "2026-12-26T15:48:20Z"}
+    worker = store.data["workers"]["wrk_test"]
+    worker["metadata"] = {"worker_upgrade": dict(old_upgrade)}
+    store._save()
+    app = FastAPI()
+    app.state.settings = coordinator.app.state.settings
+    app.state.linux_workers = store
+    app.state.worker_sockets = coordinator.app.state.worker_sockets
+    app.state.send_linux_worker_command = coordinator.app.state.send_linux_worker_command
+    marker = {"active": True, "expires_at_epoch": time.time() + 600}
+    app.state.registry = SimpleNamespace(
+        clients={"ext_test": SimpleNamespace(metadata={"worker_maintenance": dict(marker)})},
+        chatgpt_routing_ready=lambda client_id: True,
+        online_client_ids=lambda: ["ext_test"],
+    )
+    app.state.broker = SimpleNamespace(client_active_requests={})
+    coordinator.app = app
+    install_worker_upgrade_drain_patch(app)
+
+    asyncio.run(coordinator._schedule_worker("wrk_test", TARGET, "version-mismatch"))
+
+    assert calls == []
+    meta = worker["metadata"]
+    assert meta["worker_upgrade"] == old_upgrade
+    sync = meta["server_update_sync"]
+    assert sync["state"] == "busy"
+    assert sync["attempts"] == 0
+    assert sync.get("schedule_receipt") is None
+    assert app.state.registry.clients["ext_test"].metadata["worker_maintenance"] == marker
+    summary = coordinator._summary(TARGET, False, {"known": True})
+    assert summary["scheduled"] == 0
+    assert summary["busy"] == 1
+    assert summary["held_previous_upgrade"] == 0
+    assert summary["workers"][0]["schedule_receipt"] is None
+
+
+def test_drain_deduplication_does_not_overwrite_intervening_physical_progress(tmp_path: Path) -> None:
+    coordinator, store, calls = _coordinator(tmp_path, worker=_worker(bundle="0.22.480"))
+    progress = {"state": "running", "stage": "packages", "message": "physical progress"}
+
+    async def send(worker_id, command, arguments, *, wait, timeout):
+        worker = store.data["workers"][worker_id]
+        worker["metadata"]["worker_upgrade"] = dict(progress)
+        return {"accepted": True, "worker_upgrade_drain_deduplicated": True,
+                "result": {"ok": True, "scheduled": True, "already_scheduled": True, "unit": "existing"}}
+
+    coordinator.app.state.send_linux_worker_command = send
+    asyncio.run(coordinator._schedule_worker("wrk_test", TARGET, "version-mismatch"))
+    meta = store.data["workers"]["wrk_test"]["metadata"]
+    assert meta["worker_upgrade"] == progress
+    assert meta["server_update_sync"]["state"] == "busy"
+    assert meta["server_update_sync"]["attempts"] == 0
+    assert meta["server_update_sync"]["schedule_receipt"] is None
