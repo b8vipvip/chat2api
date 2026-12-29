@@ -800,20 +800,22 @@ test("search hydration does not replace live messages or evict the active conver
 
 
 test("a revision conflict or tombstone cannot detach a live assistant from the conversation", async () => {
-  for (const deleted of [false,true]) {
+  for (const [deleted,mode] of [[false,"stream"],[true,"stream"],[true,"voice"],[true,"replay"]]) {
     const assistant={id:"m1",role:"assistant",requestId:"req_active",pending:true,content:"live"};
     const conversation={id:"c2a_live_conflict",serverRevision:1,messages:[assistant]};
     const state={remoteSyncReady:true,remoteSyncTimers:new Map(),remoteSyncInFlight:new Map(),
       remoteSyncAgain:new Set(),remoteSyncFingerprints:new Map(),remoteSyncRetryCounts:new Map(),
-      activeConversationId:conversation.id,streaming:true,conversations:[conversation]};
-    const timers=new Map();let timerId=0;
+      activeConversationId:conversation.id,streamingConversationId:conversation.id,streaming:mode==="stream",
+      voiceActive:mode==="voice",voiceConversationId:conversation.id,
+      recoveryInFlight:new Set(mode==="replay"?["req_active:m1"]:[]),conversations:[conversation]};
+    const timers=new Map();let timerId=0,puts=0;
     const ctx=vm.createContext({state,AbortController,
       window:{setTimeout(fn,delay){const id=++timerId;timers.set(id,{fn,delay});return id;},
         clearTimeout(id){timers.delete(id);}},
       serverConversationPayload:row=>row,
-      fetch:async()=>({ok:false,status:409,json:async()=>({
+      fetch:async()=>{puts++;return {ok:false,status:409,json:async()=>({
         conversation:{id:conversation.id,deleted,revision:2,messages:[]}
-      })}),
+      })};},
       mergeConversation(){throw Error("must defer live conflict");},
       persistHistorySnapshot(){},renderAll(){},toast(){},
     });
@@ -825,6 +827,22 @@ test("a revision conflict or tombstone cannot detach a live assistant from the c
     assert.equal(conversation.messages[0],assistant);
     assert.equal(conversation.serverRevision,1);
     assert.equal([...timers.values()][0].delay,2000);
+    // New stream fragments can schedule saves; once a live conflict is known,
+    // repeated retries must not send the same stale revision.
+    for(let i=0;i<4;i++)await sync(conversation.id);
+    assert.equal(puts,1,"repeated live retries must not PUT the same stale revision");
+    state.activeConversationId="another-conversation";
+    await sync(conversation.id);
+    assert.equal(puts,1,"switching the selected chat cannot release a live stream conflict hold");
+    assert.equal(conversation.messages[0],assistant);
+    state.streaming=false;
+    state.voiceActive=false;
+    state.recoveryInFlight.clear();
+    if(deleted){
+      await sync(conversation.id);
+      assert.equal(puts,2,"tombstone must be reconciled once the live turn ends");
+      assert.equal(state.conversations.length,0);
+    }
   }
 });
 
