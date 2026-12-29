@@ -1184,3 +1184,46 @@ assistant.pending=false;ownerMatches=false;assert.equal(render(conversation,assi
 """
     result = subprocess.run(["node", "-e", harness, str(RENDERER), str(ROOT / "app" / "chat_client_v1.js")], capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is needed for the renderer DOM harness")
+def test_inline_escaped_formatting_remains_literal():
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+class Element {
+  constructor(tag, text="") { this.tag = tag; this.value = text; this.children = []; this.style = {}; }
+  appendChild(child) { this.children.push(child); return child; }
+  setAttribute(name, value) { this[name] = value; }
+  addEventListener() {}
+  get textContent() { return this.value + this.children.map(x => x.textContent).join(""); }
+  set textContent(value) { this.value = value; this.children = []; }
+}
+const document = {baseURI: "https://chat.example/",createElement: tag => new Element(tag),createTextNode: text => new Element("#text",text)};
+const window = {};
+vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), {window,document,URL});
+const renderer=window.Chat2APISafeRenderer;
+const all=n=>[n,...n.children.flatMap(all)];
+const slash=String.fromCharCode(92), tick=String.fromCharCode(96);
+for(const marker of ["*", "_", "~", tick]) {
+  const root=new Element("root");
+  const delimiter=marker==="~" ? marker.repeat(2) : marker;
+  const escaped=[...delimiter].map(c=>slash+c).join("");
+  renderer.renderMarkdown(root, "prefix "+escaped+"literal"+escaped+" suffix");
+  assert.equal(root.textContent, "prefix "+escaped+"literal"+escaped+" suffix");
+  assert(!all(root).some(n=>["em","strong","del","code","a","img"].includes(n.tag)));
+}
+const backslashHost = new Element("root");
+renderer.renderMarkdown(backslashHost,"path C:"+slash+"tmp; "+slash+slash+" **bold**");
+assert.equal(backslashHost.textContent,"path C:"+slash+"tmp; "+slash+slash+" bold");
+assert(all(backslashHost).some(n=>n.tag==="strong"&&n.textContent==="bold"));
+const codeHost=new Element("root");
+renderer.renderMarkdown(codeHost,tick+slash+"*literal"+slash+"*"+tick);
+assert.equal(all(codeHost).find(n=>n.tag==="code").textContent,slash+"*literal"+slash+"*");
+const escapedCode=new Element("root");
+renderer.renderRichBlocks(escapedCode,[{type:"text",text:"a "+slash+tick+"literal"+slash+tick}]);
+assert.equal(escapedCode.textContent,"a "+slash+tick+"literal"+slash+tick);
+assert(!all(escapedCode).some(n=>n.tag==="code"));
+"""
+    result = subprocess.run(["node", "-e", harness, str(RENDERER)], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
