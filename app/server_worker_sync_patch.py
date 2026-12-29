@@ -182,9 +182,11 @@ class ServerWorkerSyncCoordinator:
                 "target_worker_bundle_version": CHROME_BRIDGE_BUNDLE_VERSION,
             }
         payload.setdefault("patch", PATCH_ID)
-        payload.setdefault("server_runtime", SERVER_RUNTIME_VERSION)
-        payload.setdefault("target_agent_version", TARGET_AGENT_VERSION)
-        payload.setdefault("target_worker_bundle_version", CHROME_BRIDGE_BUNDLE_VERSION)
+        # These values describe the current running Server contract, not the
+        # historical deployment recorded in the durable scheduling receipt.
+        payload["server_runtime"] = SERVER_RUNTIME_VERSION
+        payload["target_agent_version"] = TARGET_AGENT_VERSION
+        payload["target_worker_bundle_version"] = CHROME_BRIDGE_BUNDLE_VERSION
         return payload
 
     def _save_status(self, **changes: Any) -> dict[str, Any]:
@@ -371,7 +373,7 @@ class ServerWorkerSyncCoordinator:
         message: str,
         percent: int,
         reset: bool,
-    ) -> None:
+    ) -> dict[str, Any] | None:
         now = iso(utcnow())
         with self.store._lock:
             worker = self.store.data["workers"].get(worker_id)
@@ -404,6 +406,7 @@ class ServerWorkerSyncCoordinator:
             }
             worker["metadata"] = metadata
             self.store._save()
+            return dict(metadata["worker_upgrade"])
 
     def _refresh_completed_sync(self, worker_id: str, worker: dict[str, Any], target_commit: str, force: bool) -> dict[str, Any]:
         sync = self._sync_meta(worker)
@@ -497,6 +500,7 @@ class ServerWorkerSyncCoordinator:
                 ):
                     return
                 prior = self._sync_meta(worker)
+                prior_upgrade = self._upgrade_meta(worker)
                 # _update_worker_meta resets metadata on a new target, but
                 # this explicit count must not carry the previous budget back in.
                 attempts = (int(prior.get("attempts") or 0)
@@ -526,7 +530,7 @@ class ServerWorkerSyncCoordinator:
                 target_worker_bundle_version=CHROME_BRIDGE_BUNDLE_VERSION,
                 last_error="",
             )
-            self._write_upgrade_state(
+            queued_upgrade = self._write_upgrade_state(
                 worker_id,
                 state="queued",
                 stage="server-update-sync",
@@ -562,6 +566,38 @@ class ServerWorkerSyncCoordinator:
                 return
 
             result = command.get("result") if isinstance(command, dict) else None
+            # The drain wrapper can suppress duplicate admission without ever
+            # sending a Worker command. It is not physical scheduling evidence.
+            if (isinstance(command, dict) and command.get("worker_upgrade_drain_deduplicated") is True
+                    and command.get("accepted") is True and command.get("request_id") is None
+                    and isinstance(result, dict) and result.get("ok") is True
+                    and result.get("scheduled") is True and result.get("already_scheduled") is True
+                    and result.get("unit") == "existing"):
+                same_target = str(prior.get("target_commit") or "") == target_commit
+                self._update_worker_meta(
+                    worker_id,
+                    target_commit=target_commit,
+                    state="busy",
+                    attempts=attempts - 1,
+                    attempt_started_at=prior.get("attempt_started_at") if same_target else "",
+                    schedule_receipt=prior.get("schedule_receipt") if same_target else None,
+                    last_error="同一设备维护排空中，本轮未向 Worker 派发升级命令",
+                )
+                # Undo only our exact local queued projection. Never replace
+                # physical progress that arrived while admission was checked.
+                if queued_upgrade is not None:
+                    with self.store._lock:
+                        current = self.store.data["workers"].get(worker_id)
+                        if current and not current.get("revoked_at"):
+                            metadata = dict(current.get("metadata") or {})
+                            if metadata.get("worker_upgrade") == queued_upgrade:
+                                if prior_upgrade:
+                                    metadata["worker_upgrade"] = prior_upgrade
+                                else:
+                                    metadata.pop("worker_upgrade", None)
+                                current["metadata"] = metadata
+                                self.store._save()
+                return
             if isinstance(result, dict) and result.get("ok"):
                 self._update_worker_meta(
                     worker_id,

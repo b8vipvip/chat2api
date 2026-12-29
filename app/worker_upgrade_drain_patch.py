@@ -397,6 +397,7 @@ def install_worker_upgrade_drain_patch(app: FastAPI) -> FastAPI:
         if any(maintenance_active(client_id) for client_id in client_ids):
             return {
                 "accepted": True,
+                "worker_upgrade_drain_deduplicated": True,
                 "result": {
                     "ok": True,
                     "scheduled": True,
@@ -409,6 +410,7 @@ def install_worker_upgrade_drain_patch(app: FastAPI) -> FastAPI:
         if str(drain.get("error") or "") == "worker_upgrade_already_draining":
             return {
                 "accepted": True,
+                "worker_upgrade_drain_deduplicated": True,
                 "result": {
                     "ok": True,
                     "scheduled": True,
