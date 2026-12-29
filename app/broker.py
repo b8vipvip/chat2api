@@ -506,6 +506,16 @@ def _safe_first_content_patch_shape(value: Any) -> dict[str, Any] | None:
         safe[key] = item
     if safe["explicit_message_id_match"] and not safe["direct_seed_present"]:
         return None
+    # The optional rebase observation is a fixed enum and three booleans.
+    # Older Workers have no such field; unknown fields cannot enter archives.
+    root = value.get("direct_root_candidate_v1")
+    if isinstance(root, dict):
+        kind = root.get("kind")
+        if (isinstance(kind, str) and kind in {"message","v-message","value-message","message-self","nested-or-other"}
+                and all(type(root.get(k)) is bool for k in ("id_present","eligible","rebound"))
+                and (not root["eligible"] or root["id_present"])
+                and (not root["rebound"] or root["eligible"])):
+            safe["direct_root_candidate_v1"] = {k:root[k] for k in ("kind","id_present","eligible","rebound")}
     return safe
 
 

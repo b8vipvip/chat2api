@@ -1241,3 +1241,61 @@ test("reply variants retain the original answer but use one selected answer as c
   rows[2].pending=true;rows[0].selectedReplyId="a1";
   assert.deepEqual(Array.from(selected(rows),r=>r.id),["u","a2","u2"]);
 });
+
+
+test("an idle 409 with an identical canonical conversation settles without a redundant PUT", async () => {
+  const run=async({different=false,foreign=false}={})=>{
+    const messages=[{id:"u",role:"user",content:"test",createdAt:"2026-12-29T08:44:00Z",pending:false},
+      {id:"a",role:"assistant",content:"验收文本 485-H 正常",createdAt:"2026-12-29T08:44:01Z",
+       requestId:"req_exact_owner_123",pending:false,recoveryStatus:"completed"}];
+    const conversation={id:"c2a_conflict_exact_0001",title:"test",model:"default",apiKeyId:"",
+      createdAt:"2026-12-29T08:44:00Z",updatedAt:"2026-12-29T08:44:24Z",messages:structuredClone(messages),serverRevision:2};
+    if(different)conversation.title="local renamed title";
+    const remote={...conversation,id:foreign?"c2a_foreign_0001":conversation.id,title:"test",
+      revision:7,updatedAt:"2026-12-29T08:44:23Z",messages:structuredClone(messages)};
+    const state={remoteSyncReady:true,remoteSyncTimers:new Map(),remoteSyncInFlight:new Map(),
+      remoteSyncAgain:new Set(),remoteSyncFingerprints:new Map(),remoteSyncRetryCounts:new Map(),
+      pendingConversationDeletes:new Set(),remoteSyncWarned:false,conversations:[conversation],
+      activeConversationId:conversation.id,user:{user_id:"test-owner"},storageKey:"test-owner-scope"};
+    let calls=0,ack=0; const toPayload=row=>({id:row.id,title:row.title,model:row.model,apiKeyId:row.apiKeyId,
+      createdAt:row.createdAt,updatedAt:row.updatedAt,messages:row.messages.map(m=>{
+        const out={id:m.id,role:m.role,content:m.content,createdAt:m.createdAt,pending:!!m.pending};
+        if(m.requestId)out.requestId=m.requestId;if(m.recoveryStatus)out.recoveryStatus=m.recoveryStatus;return out;
+      })});
+    const context=vm.createContext({state,AbortController,
+      window:{setTimeout:()=>1,clearTimeout(){}},
+      fetch:async(_url,options)=>{
+        calls++;const body=JSON.parse(options.body);
+        if(calls>1 && different && !foreign){
+          assert.equal(body.expected_revision,7);
+          assert.equal(body.conversation.title,"local renamed title");
+          return {ok:true,status:200,json:async()=>({conversation:{...body.conversation,revision:8}})};
+        }
+        return {ok:false,status:409,json:async()=>({conversation:remote})};
+      },
+      serverConversationPayload:toPayload,
+      normalizeConversationRow:row=>({...row,serverRevision:row.revision}),
+      mergeConversation,
+      persistHistorySnapshot(){},renderAll(){},toast(){},
+      acknowledgePendingConversation(){ack++;},
+    });
+    const start=source.indexOf("  function scheduleConversationSync(");
+    const end=source.indexOf("  async function deleteConversationFromServer(",start);
+    const sync=vm.runInContext(retentionHelpers+source.slice(start,end)+"\nsyncConversationToServer",context);
+    await sync(conversation.id);
+    return {calls,ack,state,conversation,remote};
+  };
+  let a=await run();
+  assert.equal(a.calls,1,"exact owner conflict must not be rewritten merely to converge revision/time");
+  assert.equal(a.conversation.updatedAt,a.remote.updatedAt);
+  assert.equal(a.conversation.serverRevision,7);
+  assert.equal(a.ack,1);
+  assert.equal(a.state.remoteSyncWarned,false);
+  assert.ok(a.state.remoteSyncFingerprints.has(a.conversation.id));
+  a=await run({different:true});
+  assert.equal(a.calls,2,"an actual local edit must still be written");
+  assert.equal(a.conversation.title,"local renamed title");
+  a=await run({foreign:true});
+  assert.equal(a.ack,0,"a mismatched conflict row cannot acknowledge the local conversation");
+  assert.equal(a.conversation.id,"c2a_conflict_exact_0001");
+});

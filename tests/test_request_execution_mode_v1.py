@@ -493,3 +493,18 @@ def test_first_content_patch_evidence_uses_only_current_marker_and_bounded_value
     assert archive[key]==shape
     event("next-3","response")
     assert key not in archive
+
+
+def test_direct_root_candidate_diagnostic_is_optional_bounded_and_content_free():
+    from app.broker import _safe_first_content_patch_shape
+    base = {"op":"append","path_kind":"message-first-part",
+            "snapshot_chars_before":1,"fallback_chars_before":0,
+            "direct_seed_present":False,"explicit_message_id_match":False,"root_role":"system"}
+    observation = {"kind":"v-message","id_present":True,"eligible":True,"rebound":False}
+    key = "direct_root_candidate_v1"
+    assert _safe_first_content_patch_shape(base) == base
+    assert _safe_first_content_patch_shape({**base,key:{**observation,"raw_id":"private","raw":"secret"}}) == {
+        **base,key:observation}
+    for bad in ({**observation,"kind":"private"},{**observation,"id_present":False},
+                {**observation,"eligible":False,"rebound":True},{**observation,"rebound":"yes"}):
+        assert _safe_first_content_patch_shape({**base,key:bad}) == base
