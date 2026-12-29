@@ -224,6 +224,10 @@ def test_mode1_abort_tail_diagnostic_reaches_admin_archive_without_final_reply(t
     anchor_key = "response_recovery_roleless_last_anchor_state_v1"
     scope_key = "response_recovery_capture_scope_v1"
     scope_counts = {"mode": "native-scope", "parts": 3, "outside": 1, "ancestors": 1}
+    shape_key = "network_stream_first_content_patch_v1"
+    shape = {"op":"append","path_kind":"message-first-part","snapshot_chars_before":1,
+             "fallback_chars_before":0,"direct_seed_present":True,
+             "explicit_message_id_match":False,"root_role":"unknown"}
     caplog.set_level("INFO", logger="app.broker")
     with TestClient(app) as client:
         paired = client.post(
@@ -262,6 +266,10 @@ def test_mode1_abort_tail_diagnostic_reaches_admin_archive_without_final_reply(t
 
             stream_event("old-1", "response")
             stream_event("new-2", "response")
+            stream_event("new-2", "terminal-hint", network_stream_terminal_marker_seen=True,
+                         **{shape_key:{**shape,"raw":"must-not-leak"}})
+            stream_event("old-1", "terminal-hint", stale=True, network_stream_terminal_marker_seen=True,
+                         **{shape_key:{**shape,"op":"replace"}})
             stream_event("new-2", "error", **{
                 evidence_key: "buffered-data",
                 "network_stream_terminal_marker_seen": True,
@@ -291,9 +299,11 @@ def test_mode1_abort_tail_diagnostic_reaches_admin_archive_without_final_reply(t
             response = pending.result(timeout=12)
             assert response.status_code == 200, response.text
             assert scope_key not in response.text
+            assert "must-not-leak" not in response.text
         journal = app.state.broker.event_journal
         events = client.portal.call(journal.events_after, request_id, "shared-mode1-key", 0)["events"]
         assert events and scope_key not in json.dumps(events)
+        assert "must-not-leak" not in json.dumps(events)
         scoped_logs = [r.getMessage() for r in caplog.records if "Mode 1 aborted capture scope" in r.getMessage()]
         if capture_stream == "new-2":
             assert scoped_logs == [
@@ -324,6 +334,7 @@ def test_mode1_abort_tail_diagnostic_reaches_admin_archive_without_final_reply(t
             }
             assert "network_stream_marker_to_native_abort_bucket_v1" not in diagnostics
             assert diagnostics[anchor_key] == "normalization-mismatch"
+            assert diagnostics[shape_key] == shape
             assert scope_key not in diagnostics
             assert row["diagnostics"]["network_stream_terminal_proof"] is False
             assert not row["response_text"]
@@ -441,3 +452,44 @@ def test_abort_capture_scope_allowlist_rejects_unbounded_or_conflicting_reports(
     for wrong in ({"parts": True}, {"parts": 65}, {"outside": 3}, {"outside": -1},
                   {"mode": "merged-parts"}, {"mode": "unknown"}, {"raw": "private"}):
         assert _safe_aborted_capture_scope_observation({**raw, key: {**fields, **wrong}}) is None
+
+
+def test_first_content_patch_evidence_uses_only_current_marker_and_bounded_values():
+    from app.broker import _merge_request_v6_dispatch_diagnostics
+    key = "network_stream_first_content_patch_v1"
+    archive = {}
+    shape = {"op":"append", "path_kind":"message-first-part",
+             "snapshot_chars_before":1, "fallback_chars_before":0,
+             "direct_seed_present":True, "explicit_message_id_match":True,
+             "root_role":"unknown"}
+
+    def event(stream,phase,stale=False,**extra):
+        _merge_request_v6_dispatch_diagnostics(archive,{
+            "network_stream_id":stream,"network_stream_phase":phase,
+            "network_stream_stale_relative_to_request":stale,
+            "network_stream_event_stream":True,"network_stream_http_status":200,**extra,
+        })
+
+    event("old-1","response")
+    event("new-2","response")
+    event("old-1","terminal-hint",stale=True,network_stream_terminal_marker_seen=True,
+          **{key:{**shape,"raw":"stale-secret"}})
+    assert key not in archive
+    event("new-2","chunk",network_stream_terminal_marker_seen=True,**{key:shape})
+    assert key not in archive
+    event("new-2","terminal-hint",network_stream_terminal_marker_seen=True,
+          **{key:{**shape,"raw_pointer":"/private/path","raw":"must-not-leak"}})
+    assert archive[key]==shape
+    event("old-1","terminal-hint",stale=True,network_stream_terminal_marker_seen=True,
+          **{key:{**shape,"op":"replace"}})
+    assert archive[key]==shape
+    for bad in ({**shape,"op":"SECRET"},{**shape,"path_kind":"/secret/path"},
+                {**shape,"snapshot_chars_before":True},{**shape,"fallback_chars_before":32001},
+                {**shape,"explicit_message_id_match":True,"direct_seed_present":False},
+                {**shape,"root_role":"private"}):
+        event("new-2","terminal-hint",network_stream_terminal_marker_seen=True,**{key:bad})
+        assert archive[key]==shape
+    event("new-2","error",network_stream_terminal_marker_seen=True)
+    assert archive[key]==shape
+    event("next-3","response")
+    assert key not in archive
