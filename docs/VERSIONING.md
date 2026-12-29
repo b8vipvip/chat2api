@@ -1,5 +1,13 @@
 # chat2api 版本契约
 
+## v0.22.486
+
+- #1210/#1463：.485-G 真实第一内容 append 的 root_role=system、snapshot_before=1、fallback_before=0、无明确 seed/patch ID匹配，journal # 后续 snapshot 首空格。仅此前非 authoritative 的 system 文档遇到可明确识别的完整单段 assistant in_progress/final 明确 UUID、无歧义的 message/v.message envelope 才重建准确 patch root；匿名、错 ID、嵌套、reasoning/tool、多片段、其他根和既有 authoritative patch 不重建。原终态、流、归属、native coverage、ACK 门禁不变。
+- #1210/#1463：首直接根类别、ID presence/eligible/rebound 布尔为可选有界诊断，bridge/Server 双层白名单，不记录原始 ID、内容或路径。准确旧版首字缺失回归红，窄候选通过；真实 upstream envelope 是否符合仍未验收。
+- #1210/#1463：空闲会话准确同 owner/row 409，规范化合并后除服务器时间外所有 payload 字段完全一致时确认 server revision/time，不重复 PUT；实际不同编辑照常 PUT，异 row、脱离对象、活跃及身份切换不得误确认。
+- .485 真机 H 13 字终态及刷新通过，精确会话日志多次 409 后成功；G 29 秒 rejected-final、结构预览保留。#1457 自动恢复实机触发成功，#1461 超 15 分钟逻辑等待真实通过。候选 51 Python/50 子测、42 同步、29 终态等 Node 及 CI/Smoke/Mode2/Observer 通过，新版实机仍待独立验证。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.486；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.485
 
 - #1210/#1461：已有真实可见主正文时，通过原生 disclosure 区分标签页另存的未确认预览；空/较短主正文默认展开，完整保留原文、惰性展示，不判定内容等价或完成。
