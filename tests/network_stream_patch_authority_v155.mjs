@@ -50,3 +50,36 @@ const fragmented=await collect([
 assert.equal(fragmented.filter(x=>x.phase==="assistant-complete")[0]?.text,valid,
   "supplementary deltas cannot supersede assistant JSON Patch ownership");
 console.log("Responses SSE parser preserves JSON Patch final text despite rewrite and mixed deltas");
+
+
+// Direct assistant body's first byte must not disappear when the SAME
+// explicit message identity carries the later deltas. This fixture is a
+// local reproduction of a prefix-divergent stream, not proof of EOF.
+const exactId = "01234567-89ab-cdef-0123-456789abcdef";
+const otherId = "abcdef01-2345-6789-abcd-ef0123456789";
+const bodyTail = ' 验收记录\n\n| 项目 | 状态 |\n|---|---|\n| 文本 | 正常 |\n\n```python\nprint("ok")\n```';
+const direct = {message:{id:exactId,author:{role:"assistant"},content:{parts:["#"]},status:"in_progress"}};
+const markerEnd = {type:"message_stream_complete"};
+const seeded = await collect([direct,{type:"assistant_delta",message_id:exactId,delta:bodyTail},markerEnd]);
+const seedTerm = seeded.find(e=>e.phase==="assistant-complete");
+assert.equal(seedTerm?.text,"#"+bodyTail,"same explicit assistant ID preserves initial direct byte");
+assert.equal(seedTerm?.parser_snapshot_source,"assistant-identity-delta");
+assert.equal(seeded.filter(e=>e.phase==="assistant-complete").length,1);
+
+for (const delta of [
+  {type:"assistant_delta",message_id:otherId,delta:bodyTail},
+  {type:"assistant_delta",delta:bodyTail},
+]) {
+  const frames = await collect([direct,delta,markerEnd]);
+  const terminal=frames.find(e=>e.phase==="assistant-complete");
+  assert.equal(terminal?.text,bodyTail,"unproven or different message identity must not splice direct prefix");
+  assert.notEqual(terminal?.parser_snapshot_source,"assistant-identity-delta");
+}
+const override = await collect([
+  direct,{type:"assistant_delta",message_id:exactId,delta:bodyTail},
+  {p:"/message/content/parts/0",o:"replace",v:"Authoritative replacement"},
+  ...terminalProof
+]);
+assert.equal(override.find(e=>e.phase==="assistant-complete")?.text,"Authoritative replacement",
+  "explicit JSON patch ownership continues to supersede scoped fallback");
+console.log("Correlated direct-to-delta prefix reproduction and negative identities passed");
