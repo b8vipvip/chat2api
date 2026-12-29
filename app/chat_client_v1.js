@@ -1769,9 +1769,34 @@
             return;
           }
           const latest = normalizeConversationRow(result.conversation);
-          if (!latest) throw new Error("服务端返回了无效的会话冲突记录");
+          if (!latest || latest.id !== conversationId) throw new Error("服务端返回了无效的会话冲突记录");
+          // A delta may have replaced the row during this PUT. Never mutate
+          // or acknowledge a detached conversation object; retry the live row.
+          const liveConversation=state.conversations.find(row=>row.id===conversationId);
+          if (liveConversation!==conversation) {
+            if(liveConversation)state.remoteSyncAgain.add(conversationId);
+            return;
+          }
           Object.assign(conversation, mergeConversation(latest, conversation));
           conversation.serverRevision = latest.serverRevision;
+          // A completed server writeback can win the revision race while
+          // carrying exactly the same conversation. A second PUT to change
+          // only updatedAt has no user edit to persist and can cycle on 409.
+          // Compare the entire canonical payload except the server timestamp,
+          // including message IDs, reply state, references and edit metadata.
+          const remotePayload=serverConversationPayload(latest);
+          const mergedPayload=serverConversationPayload(conversation);
+          if (owner && Number.isSafeInteger(latest.serverRevision) && latest.serverRevision>0 &&
+              JSON.stringify({...remotePayload,updatedAt:""})===
+                JSON.stringify({...mergedPayload,updatedAt:""})) {
+            conversation.updatedAt=remotePayload.updatedAt;
+            state.remoteSyncFingerprints.set(conversationId,JSON.stringify(serverConversationPayload(conversation)));
+            state.remoteSyncRetryCounts.delete(conversationId);
+            if(typeof acknowledgePendingConversation==="function")acknowledgePendingConversation(conversationId);
+            persistHistorySnapshot();
+            renderAll();
+            return;
+          }
           persistHistorySnapshot();
           continue;
         }
