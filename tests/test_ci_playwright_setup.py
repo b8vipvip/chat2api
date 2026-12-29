@@ -264,3 +264,28 @@ def test_ci_apt_config_disables_only_translation_metadata(monkeypatch):
         assert "APT_CONFIG" not in os.environ
     finally:
         config.unlink(missing_ok=True)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None or os.name == "nt", reason="Linux CI bash")
+@pytest.mark.parametrize("phase, progress, failures, expected_exit, attempts", [
+    ("deps", True, 2, 0, 3),
+    ("deps", True, 3, 124, 3),
+    ("deps", False, 2, 124, 2),
+    ("browsers", True, 2, 124, 2),
+])
+def test_only_progressing_apt_timeout_gets_one_extra_bounded_attempt(tmp_path, phase, progress, failures, expected_exit, attempts):
+    calls = tmp_path / "calls"
+    for name, body in {
+        "timeout": '#!/bin/bash\nprintf "%s\\n" "$*" >> "$CALLS"\ncount=$(wc -l < "$CALLS")\nif (( count <= FAILURES )); then exit 124; fi\nexit 0\n',
+        "sudo": '#!/bin/bash\n[[ "$1" == "-n" && "$2" == "--" ]] || exit 1\nshift 2\nexec "$@"\n',
+        "sleep": '#!/bin/bash\nexit 0\n',
+        # Emulate the completed .deb cache growing on the same runner, not
+        # an unreliable network progress log or an incomplete partial file.
+        "find": '#!/bin/bash\n[[ "$1" == /var/cache/apt/archives ]] || exit 1\ncount=0\n[[ ! -f "$CALLS" ]] || count=$(wc -l < "$CALLS")\nif [[ "$PROGRESS" == 1 ]]; then echo $((count*2097152)); else echo 2097152; fi\n',
+    }.items():
+        path=tmp_path/name;path.write_text(body,encoding="utf-8");path.chmod(0o755)
+    env={**os.environ,"PATH":f"{tmp_path}:{os.environ.get('PATH','')}","CALLS":str(calls),"FAILURES":str(failures),"PROGRESS":str(int(progress))}
+    result=subprocess.run(["bash",str(SCRIPT),phase],cwd=ROOT,env=env,timeout=10,capture_output=True,text=True)
+    assert result.returncode==expected_exit,result.stderr
+    assert len(calls.read_text().splitlines())==attempts
+    assert all(f"--kill-after=15s {'5m' if phase=='deps' else '4m'}" in call for call in calls.read_text().splitlines())
