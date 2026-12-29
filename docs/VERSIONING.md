@@ -1,5 +1,12 @@
 # chat2api 版本契约
 
+## v0.22.487
+
+- #1210/#1465：真实 .486-I 首直接 v-message、UUID presence=true、eligible=false、rebound=false，未证明具体失败条件。仅允许准确 v-message 外层有界非负整型 c transport counter，所有原身份/单段 final assistant 内容/patch/归属及终态门禁不变。新的首 blocked_by 类别与 counter_present 布尔双层白名单，无 raw 记录；真实 c 是否存在仍待验证。
+- #1210/#1465：Server 当前 expected_revision 严格匹配且 owner/file/受保护 turn/tombstone 等检查通过、非 plugin_start、规范化 persisted payload JSON 全等时，不写入、不增 revision/generation；真实编辑和 stale CAS/跨账号仍严格按旧规则。
+- .486 I 28 秒 rejected-final、结构预览保留，真实 root 候选未命中；J 13 字终态及刷新通过，确切会话 PUT 409=12/200=6，故之前浏览器 no-op conflict 仍未完全消除。准确旧版等值 store 测试增 revision，窄修复 62 Python/Node、完整 CI/Smoke/Mode2/Observer 通过。Worker .486 自动恢复再次真实成功，完整 native 终态和新版真实验收未完成。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.487；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.486
 
 - #1210/#1463：.485-G 真实第一内容 append 的 root_role=system、snapshot_before=1、fallback_before=0、无明确 seed/patch ID匹配，journal # 后续 snapshot 首空格。仅此前非 authoritative 的 system 文档遇到可明确识别的完整单段 assistant in_progress/final 明确 UUID、无歧义的 message/v.message envelope 才重建准确 patch root；匿名、错 ID、嵌套、reasoning/tool、多片段、其他根和既有 authoritative patch 不重建。原终态、流、归属、native coverage、ACK 门禁不变。
