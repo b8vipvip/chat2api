@@ -8816,7 +8816,7 @@
     if (!requestId || state.nativeStreams.has(requestId)) return;
     const controller = new AbortController();
     state.nativeStreams.set(requestId,controller);
-    let reconnects = 0, ended = false, retainedInterruptedPreview = false;
+    let reconnects = 0, ended = false;
     const owner = state.user?.user_id;
     const storageKey = state.storageKey;
     const retainInterruptedPreview = () => {
@@ -8828,8 +8828,9 @@
           currentConversation()?.id !== found.conversation.id) return;
       state.nativeInterruptedSnapshots.add(snapshot);
       interruptedTextCache("save",found.conversation.id,requestId,snapshot.root);
-      markNativeSnapshotNotFound(requestId);
-      retainedInterruptedPreview = true;
+      // An interrupted sidecar is evidence of a live preview, NOT a 404
+      // from the owner-scoped archived recovery-preview endpoint. Do not
+      // suppress the single terminal hydration of the inert projection.
       renderMessages();
     };
     const maxReconnects = 8;
@@ -8877,8 +8878,15 @@
         await new Promise(resolve => window.setTimeout(resolve,delayMs));
       }
     } finally {
-      state.nativeStreams.delete(requestId);
-      if (!controller.signal.aborted && !retainedInterruptedPreview) await refreshNativeSnapshot(requestId);
+      const ownsStream = state.nativeStreams.get(requestId) === controller;
+      if (ownsStream) state.nativeStreams.delete(requestId);
+      const sameAccount = owner === state.user?.user_id && storageKey === state.storageKey;
+      // Even an explicitly interrupted native stream may have persisted its
+      // request-owned sidecar on the server before the Broker terminal. The
+      // ordinary hydration already verifies owner, revision, finality and
+      // the distinct inert recovery endpoint, and caches actual 404s.
+      if (!controller.signal.aborted && ownsStream && sameAccount)
+        await refreshNativeSnapshot(requestId);
     }
   }
 
