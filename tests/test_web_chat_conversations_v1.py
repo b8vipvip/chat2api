@@ -1709,3 +1709,38 @@ def test_pinned_old_conversation_is_available_outside_recent_catalog_page(tmp_pa
     assert page["data"][0]["id"] != first
     assert page["pinned"][0]["id"] == first
     assert not store.catalog_for_user("usr_other").get("pinned")
+
+
+def test_exact_current_revision_resync_does_not_generate_a_new_revision(tmp_path):
+    # The .486 dedicated test reached a completed owner row, but the server
+    # still recorded repeated PUT 409/200 during client and final writeback.
+    # An unchanged current-revision resync must not create revision churn.
+    from copy import deepcopy
+    store=WebChatConversationStoreV1(tmp_path)
+    row=_conversation("c2a_exact_resync_0001")
+    ok,saved=store.upsert("usr_owner",deepcopy(row),0)
+    assert ok and saved["revision"]==1
+    generation=store.change_generation("usr_owner")
+    replay=deepcopy(row)
+    replay["updatedAt"]="2026-12-29T09:46:20Z"
+    ok,same=store.upsert("usr_owner",replay,1)
+    assert ok and same==saved
+    assert store.change_generation("usr_owner")==generation
+    # Preserve strict CAS on stale expected revisions, even if body identical.
+    ok,conflict=store.upsert("usr_owner",replay,0)
+    assert not ok and conflict==saved
+    assert store.change_generation("usr_owner")==generation
+    # True metadata edits and user content remain mutations.
+    replay["messages"][1]["feedback"]="up"
+    replay["messages"][1]["feedbackUpdatedAt"]=int(time.time()*1000)
+    ok,updated=store.upsert("usr_owner",replay,1)
+    assert ok and updated["revision"]==2
+    assert updated["messages"][1]["feedback"]=="up"
+    assert store.change_generation("usr_owner")==generation+1
+    ok,same=store.upsert("usr_owner",replay,2)
+    assert ok and same==updated
+    assert store.change_generation("usr_owner")==generation+1
+    ok,foreign=store.upsert("usr_other",deepcopy(row),0)
+    assert ok and foreign["revision"]==1
+    assert store.get_for_user("usr_owner",row["id"])==updated
+    assert store.get_for_user("usr_other",row["id"])==foreign

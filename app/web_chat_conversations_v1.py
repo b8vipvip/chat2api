@@ -2225,6 +2225,18 @@ class WebChatConversationStoreV1:
             else:
                 saved['updatedAt'] = _now()
             serialized = json.dumps(saved, ensure_ascii=False, separators=(",", ":"))
+            # The current-revision CAS and all ownership, attachment and
+            # protected-turn checks already succeeded. No actual persisted
+            # payload change means no new revision or conversation delta.
+            # Never apply this to plugin_start (a separate server mutation),
+            # a stale expected revision, or a tombstone.
+            if current and plugin_start is None:
+                current_payload = {k:v for k,v in current.items() if k not in {"revision","deleted"}}
+                if (saved == current_payload
+                        and json.dumps(saved, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                        == json.dumps(current_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))):
+                    connection.execute("COMMIT")
+                    return True, current
             self._adjust_file_references(
                 connection, user_id,
                 self._file_ids(current if current and not current.get("deleted") else None),
