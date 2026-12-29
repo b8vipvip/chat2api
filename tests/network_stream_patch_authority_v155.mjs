@@ -137,7 +137,7 @@ for(const envelope of [direct,{v:direct}]){
   assert.equal(term?.parser_first_content_patch_v1.root_role,"assistant");
   const root=term.parser_first_content_patch_v1.direct_root_candidate_v1;
   assert.deepEqual(JSON.parse(JSON.stringify(root)),{kind:envelope.v?"v-message":"message",
-    id_present:true,eligible:true,rebound:true});
+    id_present:true,eligible:true,rebound:true,blocked_by:"none",counter_present:false});
   const sanitized=sanitize({...term.parser_first_content_patch_v1,
     direct_root_candidate_v1:{...root,raw_id:exactId}});
   assert.deepEqual(JSON.parse(JSON.stringify(sanitized.direct_root_candidate_v1)),JSON.parse(JSON.stringify(root)));
@@ -168,3 +168,33 @@ const noEnd=await collect([systemRoot,{v:direct},appendPart]);
 assert.equal(noEnd.filter(e=>e.phase==="assistant-complete").length,0,
   "root reconstruction alone cannot manufacture completion");
 console.log("Explicit assistant envelope replaces only a non-authoritative system patch root");
+
+// A v-message wrapper may carry a bounded transport counter. It is not an
+// assistant identity, but does not invalidate a complete explicit envelope.
+const withCounter=await collect([systemRoot,{v:direct,c:0},appendPart,markerEnd]);
+const counterTerm=withCounter.find(e=>e.phase==="assistant-complete");
+assert.equal(counterTerm?.text,"#"+bodyTail);
+assert.equal(counterTerm?.parser_snapshot_source,"json-patch");
+const rootProof=counterTerm.parser_first_content_patch_v1.direct_root_candidate_v1;
+assert.equal(rootProof.blocked_by,"none");
+assert.equal(rootProof.counter_present,true);
+for(const [envelope,reason] of [
+  [{v:direct,c:"0"},"outer-counter"],
+  [{v:direct,c:-1},"outer-counter"],
+  [{v:direct,c:1e20},"outer-counter"],
+  [{...direct,c:0},"outer-counter"],
+  [{v:direct,unrecognized:{secret:"must-not-leak"}},"outer-shape"],
+  [{v:{message:{...direct.message,status:"complete"}}},"message-status"],
+  [{v:{message:{...direct.message,channel:"analysis"}}},"message-channel"],
+  [{v:direct,message_id:otherId},"outer-identity"],
+]){
+  const frames=await collect([systemRoot,envelope,appendPart,markerEnd]);
+  const evidence=frames.find(e=>e.phase==="assistant-complete")?.parser_first_content_patch_v1.direct_root_candidate_v1;
+  assert.equal(evidence?.rebound,false);
+  assert.equal(evidence?.blocked_by,reason);
+  assert.ok(!JSON.stringify(evidence).includes("must-not-leak"));
+}
+const safeProof=sanitize({...counterTerm.parser_first_content_patch_v1,
+  direct_root_candidate_v1:{...rootProof,blocked_by:"SECRET_RAW",counter_present:"private"}});
+assert.deepEqual(JSON.parse(JSON.stringify(safeProof.direct_root_candidate_v1)),
+  {kind:"v-message",id_present:true,eligible:true,rebound:true});
