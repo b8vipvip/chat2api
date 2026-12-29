@@ -136,9 +136,19 @@
         !Number.isInteger(value.fallback_chars_before) || value.fallback_chars_before < 0 || value.fallback_chars_before > 32000 ||
         typeof value.direct_seed_present !== "boolean" || typeof value.explicit_message_id_match !== "boolean" ||
         (value.explicit_message_id_match && !value.direct_seed_present)) return null;
-    return {op:value.op,path_kind:value.path_kind,snapshot_chars_before:value.snapshot_chars_before,
+    const safe={op:value.op,path_kind:value.path_kind,snapshot_chars_before:value.snapshot_chars_before,
       fallback_chars_before:value.fallback_chars_before,direct_seed_present:value.direct_seed_present,
       explicit_message_id_match:value.explicit_message_id_match,root_role:value.root_role};
+    const root=value.direct_root_candidate_v1;
+    if (root && typeof root === "object" &&
+        ["message","v-message","value-message","message-self","nested-or-other"].includes(root.kind) &&
+        typeof root.id_present === "boolean" && typeof root.eligible === "boolean" &&
+        typeof root.rebound === "boolean" && (!root.eligible || root.id_present) &&
+        (!root.rebound || root.eligible)) {
+      safe.direct_root_candidate_v1={kind:root.kind,id_present:root.id_present,
+        eligible:root.eligible,rebound:root.rebound};
+    }
+    return safe;
   }
 
   async function diagnostics(row, detail) {

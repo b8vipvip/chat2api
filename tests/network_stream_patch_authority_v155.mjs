@@ -121,3 +121,50 @@ for(const bad of [{...bounded,op:"PRIVATE"},{...bounded,path_kind:unrelatedPath}
 }
 assert.match(bridge,/currentStream && phase === "terminal-hint"[\s\S]{0,1200}network_stream_first_content_patch_v1/);
 console.log("First content patch shape is bounded, content-free and diagnostic only");
+
+// Production .485-G now proves a system patch root, an already rendered
+// first byte and first /message/content/parts/0 append with empty fallback.
+// A new complete, identity-bearing assistant message envelope may establish
+// the new assistant patch root; unbound anonymous or nested cards may not.
+const systemRoot={p:"",o:"add",v:{message:{id:"11111111-2222-3333-4444-555555555555",
+  author:{role:"system"}, content:{parts:["system-only"]}, status:"finished_successfully"}}};
+const appendPart={p:"/message/content/parts/0",o:"append",v:bodyTail};
+for(const envelope of [direct,{v:direct}]){
+  const frames=await collect([systemRoot,envelope,appendPart,markerEnd]);
+  const term=frames.find(e=>e.phase==="assistant-complete");
+  assert.equal(term?.text,"#"+bodyTail,"full explicit assistant envelope must displace the earlier system patch root");
+  assert.equal(term?.parser_snapshot_source,"json-patch");
+  assert.equal(term?.parser_first_content_patch_v1.root_role,"assistant");
+  const root=term.parser_first_content_patch_v1.direct_root_candidate_v1;
+  assert.deepEqual(JSON.parse(JSON.stringify(root)),{kind:envelope.v?"v-message":"message",
+    id_present:true,eligible:true,rebound:true});
+  const sanitized=sanitize({...term.parser_first_content_patch_v1,
+    direct_root_candidate_v1:{...root,raw_id:exactId}});
+  assert.deepEqual(JSON.parse(JSON.stringify(sanitized.direct_root_candidate_v1)),JSON.parse(JSON.stringify(root)));
+  assert.equal(sanitize({...term.parser_first_content_patch_v1,
+    direct_root_candidate_v1:{...root,id_present:false}}).direct_root_candidate_v1,undefined);
+}
+for(const [name,envelope] of [
+  ["no-id",{v:{message:{author:{role:"assistant"},content:{parts:["#"]},status:"in_progress"}}}],
+  ["wrong-id",{v:direct,message_id:otherId}],
+  ["nested-card",{metadata:{v:direct}}],
+  ["reasoning-channel",{v:{message:{...direct.message,channel:"analysis"}}}],
+  ["tool-recipient",{v:{message:{...direct.message,recipient:"python"}}}],
+  ["multi-part",{v:{message:{...direct.message,content:{parts:["#","other"]}}}}],
+]){
+  const frames=await collect([systemRoot,envelope,appendPart,markerEnd]);
+  const term=frames.find(e=>e.phase==="assistant-complete");
+  assert.notEqual(term?.parser_snapshot_source,"json-patch",name+" must not rebind the patch document");
+  assert.equal(term?.parser_first_content_patch_v1.root_role,"system");
+  assert.equal(term?.parser_first_content_patch_v1.direct_root_candidate_v1.rebound,false);
+}
+const userRoot={p:"",o:"add",v:{message:{...systemRoot.v.message,author:{role:"user"}}}};
+const wrongRoot=await collect([userRoot,{v:direct},appendPart,markerEnd]);
+assert.notEqual(wrongRoot.find(e=>e.phase==="assistant-complete")?.parser_snapshot_source,"json-patch");
+const existingAuthoritative=await collect([root,systemRoot,{v:direct},appendPart,markerEnd]);
+assert.equal(existingAuthoritative.find(e=>e.phase==="assistant-complete")?.text,valid+"TRAILING_NOISE",
+  "a later system frame and assistant-looking envelope cannot replace already authoritative patch state");
+const noEnd=await collect([systemRoot,{v:direct},appendPart]);
+assert.equal(noEnd.filter(e=>e.phase==="assistant-complete").length,0,
+  "root reconstruction alone cannot manufacture completion");
+console.log("Explicit assistant envelope replaces only a non-authoritative system patch root");

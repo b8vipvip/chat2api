@@ -262,6 +262,7 @@
     let fallbackText = "";
     let directDeltaSeed = null;
     let firstContentPatchShape = null;
+    let directRootEvidence = null;
     let latestParserSource = "";
     const exactMessageId = value => typeof value === "string"
       && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
@@ -358,10 +359,39 @@
       // individual patch fragment is not a complete assistant snapshot.
     }
 
+    function inspectDirectAssistantEnvelope(payload, direct, patches) {
+      const top = payload?.message;
+      const wrapped = payload?.v?.message;
+      const valueMessage = payload?.value?.message;
+      const candidate = top || wrapped || valueMessage || (messageRole(payload) === "assistant" ? payload : null);
+      const kind = top ? "message" : wrapped ? "v-message" : valueMessage ? "value-message"
+        : candidate === payload ? "message-self" : "nested-or-other";
+      const envelope = top && !wrapped && !valueMessage ? payload
+        : wrapped && !top && !valueMessage ? payload.v : null;
+      const message = envelope?.message;
+      const allowedOuter = new Set(["message","v","type","event","kind","status","message_id","conversation_id","error"]);
+      const allowedInner = new Set(["message","type","event","kind","status","message_id","conversation_id","error"]);
+      const sameExplicitId = (container) => !Object.prototype.hasOwnProperty.call(container,"message_id")
+        || (exactMessageId(container.message_id) && container.message_id === message.id);
+      const eligible = Boolean(envelope && patches.length === 0 && direct.length === 1 &&
+        message?.author?.role === "assistant" && exactMessageId(message.id) &&
+        message.status === "in_progress" && message.end_turn !== true &&
+        (message.channel == null || message.channel === "final") &&
+        (message.recipient == null || message.recipient === "all") &&
+        Array.isArray(message.content?.parts) && message.content.parts.length === 1 &&
+        typeof message.content.parts[0] === "string" && message.content.parts[0] === direct[0] &&
+        Object.keys(payload).every(key=>allowedOuter.has(key)) &&
+        Object.keys(envelope).every(key=>allowedInner.has(key)) &&
+        sameExplicitId(payload) && sameExplicitId(envelope));
+      return {envelope:eligible ? envelope : null,
+        evidence:{kind,id_present:messageRole(candidate)==="assistant" && exactMessageId(candidate?.id),eligible,rebound:false}};
+    }
+
     function inspectPayload(payload) {
       if (containsAssistantRole(payload)) assistantRoleSeen = true;
 
       const direct = collectAssistantTexts(payload, []);
+      const patches = patchCandidates(payload, []);
       if (direct.length) {
         assistantRoleSeen = true;
         if (patchRoot.value == null) {
@@ -370,6 +400,22 @@
         }
         const before = latestText;
         emitSnapshot(direct[direct.length - 1], "assistant-message");
+        // Production first-part append evidence showed a still-system root
+        // after a direct assistant prefix. Rebase only on a complete, exact
+        // assistant identity envelope replacing that non-authoritative system
+        // document. Do not splice an unidentified patch or clear an already
+        // authoritative assistant JSON Patch. EOF/terminal gates are untouched.
+        if (!authoritativePatchSeen && !firstContentPatchShape &&
+            messageRole(patchRoot.value?.message || patchRoot.value) === "system") {
+          const candidate = inspectDirectAssistantEnvelope(payload,direct,patches);
+          if (!directRootEvidence) directRootEvidence = candidate.evidence;
+          if (candidate.envelope && latestText === direct[0]) {
+            try {
+              patchRoot.value = structuredClone(candidate.envelope);
+              directRootEvidence = {...candidate.evidence,rebound:true};
+            } catch (_) {} // Leave the previous root unchanged on failure.
+          }
+        }
         // A direct assistant body followed by addressed text deltas is one
         // stream, not a new empty answer. Seed only an exact assistant
         // message identity; anonymous or unrelated deltas retain the
@@ -386,7 +432,6 @@
         }
       }
 
-      const patches = patchCandidates(payload, []);
       let patched = false;
       for (const patch of patches) {
         if (containsAssistantRole(patch?.v) || containsAssistantRole(patch?.value)) assistantRoleSeen = true;
@@ -409,6 +454,7 @@
             explicit_message_id_match: Boolean(directDeltaSeed && exactMessageId(payload?.message_id)
               && payload.message_id === directDeltaSeed.id),
             root_role: ["assistant","user","system","tool","developer"].includes(role) ? role : "unknown",
+            ...(directRootEvidence ? {direct_root_candidate_v1:directRootEvidence} : {}),
           };
         }
         patched = assignPatch(patchRoot, patch) || patched;
