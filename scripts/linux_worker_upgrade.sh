@@ -125,7 +125,7 @@ SUDO
 
 restart_same_host_slots() {
   local unit
-  local -a chrome_units=() agent_units=()
+  local -a chrome_units=() agent_units=() restarted_chrome_units=()
   mapfile -t chrome_units < <(
     systemctl list-unit-files --type=service --no-legend 'chat2api-chrome-slot*.service' 2>/dev/null \
       | awk '{print $1}' | sort -u
@@ -140,7 +140,9 @@ restart_same_host_slots() {
   # need a disruptive restart for a normal bundle update.
   for unit in "${chrome_units[@]}"; do
     [[ -n "$unit" ]] || continue
-    if ! systemctl restart "$unit" >/dev/null 2>&1; then
+    if systemctl restart "$unit" >/dev/null 2>&1; then
+      restarted_chrome_units+=("$unit")
+    else
       log "warning: failed to restart same-host Chrome unit $unit"
     fi
   done
@@ -150,6 +152,24 @@ restart_same_host_slots() {
       log "warning: failed to restart same-host Agent unit $unit"
     fi
   done
+
+  # This is the already drained physical upgrade, not a generic periodic
+  # restart. Only a proven failure of an exact secondary extension can cause
+  # one reversible recovery. Bound the total readiness work across all slots.
+  local recovery_helper="/opt/chat2api-worker/scripts/linux_worker_slot_service_worker_recovery.py"
+  local recovery_deadline=$((SECONDS + 90)) remaining
+  if [[ -f "$recovery_helper" ]]; then
+    for unit in "${restarted_chrome_units[@]}"; do
+      remaining=$((recovery_deadline - SECONDS))
+      if (( remaining <= 0 )); then
+        log "warning: slot extension recovery budget exhausted; remaining readiness unverified"
+        break
+      fi
+      if ! python3 "$recovery_helper" --unit "$unit" --budget-seconds "$remaining"; then
+        log "warning: slot extension runtime readiness unverified for $unit; no profile reset"
+      fi
+    done
+  fi
 }
 
 run_upgrade() {
