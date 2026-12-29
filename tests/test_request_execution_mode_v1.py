@@ -508,3 +508,18 @@ def test_direct_root_candidate_diagnostic_is_optional_bounded_and_content_free()
     for bad in ({**observation,"kind":"private"},{**observation,"id_present":False},
                 {**observation,"eligible":False,"rebound":True},{**observation,"rebound":"yes"}):
         assert _safe_first_content_patch_shape({**base,key:bad}) == base
+
+
+def test_direct_root_blocker_diagnostic_uses_enum_and_boolean_only():
+    from app.broker import _safe_first_content_patch_shape
+    base={"op":"append","path_kind":"message-first-part","snapshot_chars_before":1,
+          "fallback_chars_before":0,"direct_seed_present":False,"explicit_message_id_match":False,
+          "root_role":"system"}
+    root={"kind":"v-message","id_present":True,"eligible":False,"rebound":False}
+    key="direct_root_candidate_v1"
+    safe={**root,"blocked_by":"outer-shape","counter_present":True}
+    assert _safe_first_content_patch_shape({**base,key:{**safe,"secret":"raw-value"}})=={**base,key:safe}
+    for bad in ({**safe,"blocked_by":"private/raw"},{**safe,"counter_present":"yes"},
+                {**safe,"blocked_by":"none"}):
+        assert _safe_first_content_patch_shape({**base,key:bad})=={**base,key:root}
+    assert _safe_first_content_patch_shape({**base,key:root})=={**base,key:root}

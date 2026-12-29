@@ -515,7 +515,15 @@ def _safe_first_content_patch_shape(value: Any) -> dict[str, Any] | None:
                 and all(type(root.get(k)) is bool for k in ("id_present","eligible","rebound"))
                 and (not root["eligible"] or root["id_present"])
                 and (not root["rebound"] or root["eligible"])):
-            safe["direct_root_candidate_v1"] = {k:root[k] for k in ("kind","id_present","eligible","rebound")}
+            observation = {k:root[k] for k in ("kind","id_present","eligible","rebound")}
+            blocker = root.get("blocked_by")
+            if (isinstance(blocker, str) and blocker in {
+                "none","ambiguous-envelope","patch-present","multiple-direct","message-identity",
+                "message-status","message-terminal","message-channel","message-recipient","message-parts","message-body",
+                "outer-counter","outer-shape","inner-shape","outer-identity","inner-identity",
+            } and type(root.get("counter_present")) is bool and (blocker == "none") == root["eligible"]):
+                observation.update(blocked_by=blocker,counter_present=root["counter_present"])
+            safe["direct_root_candidate_v1"] = observation
     return safe
 
 

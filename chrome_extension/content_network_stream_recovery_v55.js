@@ -147,6 +147,13 @@
         (!root.rebound || root.eligible)) {
       safe.direct_root_candidate_v1={kind:root.kind,id_present:root.id_present,
         eligible:root.eligible,rebound:root.rebound};
+      if (["none","ambiguous-envelope","patch-present","multiple-direct","message-identity",
+          "message-status","message-terminal","message-channel","message-recipient","message-parts","message-body",
+          "outer-counter","outer-shape","inner-shape","outer-identity","inner-identity"].includes(root.blocked_by) &&
+          typeof root.counter_present === "boolean" && (root.blocked_by==="none")===root.eligible) {
+        safe.direct_root_candidate_v1.blocked_by=root.blocked_by;
+        safe.direct_root_candidate_v1.counter_present=root.counter_present;
+      }
     }
     return safe;
   }

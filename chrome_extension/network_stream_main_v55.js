@@ -369,22 +369,36 @@
       const envelope = top && !wrapped && !valueMessage ? payload
         : wrapped && !top && !valueMessage ? payload.v : null;
       const message = envelope?.message;
-      const allowedOuter = new Set(["message","v","type","event","kind","status","message_id","conversation_id","error"]);
+      const allowedOuter = new Set(["message","v","type","event","kind","status","message_id","conversation_id","error","c"]);
       const allowedInner = new Set(["message","type","event","kind","status","message_id","conversation_id","error"]);
       const sameExplicitId = (container) => !Object.prototype.hasOwnProperty.call(container,"message_id")
         || (exactMessageId(container.message_id) && container.message_id === message.id);
-      const eligible = Boolean(envelope && patches.length === 0 && direct.length === 1 &&
-        message?.author?.role === "assistant" && exactMessageId(message.id) &&
-        message.status === "in_progress" && message.end_turn !== true &&
-        (message.channel == null || message.channel === "final") &&
-        (message.recipient == null || message.recipient === "all") &&
-        Array.isArray(message.content?.parts) && message.content.parts.length === 1 &&
-        typeof message.content.parts[0] === "string" && message.content.parts[0] === direct[0] &&
-        Object.keys(payload).every(key=>allowedOuter.has(key)) &&
-        Object.keys(envelope).every(key=>allowedInner.has(key)) &&
-        sameExplicitId(payload) && sameExplicitId(envelope));
+      const counterPresent = Boolean(payload && Object.prototype.hasOwnProperty.call(payload,"c"));
+      // A bounded outer transport counter is permitted only on the explicit
+      // v-message envelope. It neither supplies identity nor changes proof.
+      // Record only the first failed eligibility category; never its value.
+      let blockedBy="none";
+      if (!envelope) blockedBy="ambiguous-envelope";
+      else if (patches.length !== 0) blockedBy="patch-present";
+      else if (direct.length !== 1) blockedBy="multiple-direct";
+      else if (message?.author?.role !== "assistant" || !exactMessageId(message.id)) blockedBy="message-identity";
+      else if (message.status !== "in_progress") blockedBy="message-status";
+      else if (message.end_turn === true) blockedBy="message-terminal";
+      else if (message.channel != null && message.channel !== "final") blockedBy="message-channel";
+      else if (message.recipient != null && message.recipient !== "all") blockedBy="message-recipient";
+      else if (!Array.isArray(message.content?.parts) || message.content.parts.length !== 1 ||
+               typeof message.content.parts[0] !== "string") blockedBy="message-parts";
+      else if (message.content.parts[0] !== direct[0]) blockedBy="message-body";
+      else if (counterPresent && (kind !== "v-message" || !Number.isSafeInteger(payload.c) ||
+               payload.c < 0 || payload.c > 2147483647)) blockedBy="outer-counter";
+      else if (!Object.keys(payload).every(key=>allowedOuter.has(key))) blockedBy="outer-shape";
+      else if (!Object.keys(envelope).every(key=>allowedInner.has(key))) blockedBy="inner-shape";
+      else if (!sameExplicitId(payload)) blockedBy="outer-identity";
+      else if (!sameExplicitId(envelope)) blockedBy="inner-identity";
+      const eligible=blockedBy==="none";
       return {envelope:eligible ? envelope : null,
-        evidence:{kind,id_present:messageRole(candidate)==="assistant" && exactMessageId(candidate?.id),eligible,rebound:false}};
+        evidence:{kind,id_present:messageRole(candidate)==="assistant" && exactMessageId(candidate?.id),
+          eligible,rebound:false,blocked_by:blockedBy,counter_present:counterPresent}};
     }
 
     function inspectPayload(payload) {
