@@ -1700,15 +1700,28 @@
     if ((conversation.messages || []).some(message =>
       message?.role === "assistant" && message.pending === true
       && message.recoveryStatus === "tool_planning" && !message.requestId)) return;
-    // A fresh user edit starts a new retry budget; automatic backoff calls use
-    // a distinct delay and preserve the accumulated retry count.
-    if (delay === 450) state.remoteSyncRetryCounts.delete(conversationId);
+    const owner = String(state.user?.user_id || "");
+    const storageKey = state.storageKey;
+    const scheduledPayloads = state.remoteSyncScheduledPayloads ||= new WeakMap();
+    const fingerprint = JSON.stringify(serverConversationPayload(conversation));
     const previous = state.remoteSyncTimers.get(conversationId);
+    const scheduled = scheduledPayloads.get(conversation);
+    // saveHistory() is account-wide. A fragment or edit in one conversation
+    // must not continually postpone another unchanged row's retry, or reset
+    // its backoff. Only an actual changed payload gets a fresh edit budget.
+    if (delay === 450 && scheduled && scheduled.timer === previous &&
+        scheduled.owner === owner && scheduled.storageKey === storageKey &&
+        scheduled.fingerprint === fingerprint) return;
+    if (delay === 450) state.remoteSyncRetryCounts.delete(conversationId);
     if (previous) window.clearTimeout(previous);
     const timer = window.setTimeout(() => {
+      if (state.remoteSyncTimers.get(conversationId) !== timer) return;
       state.remoteSyncTimers.delete(conversationId);
+      if (scheduledPayloads.get(conversation)?.timer === timer) scheduledPayloads.delete(conversation);
+      if (state.storageKey !== storageKey || String(state.user?.user_id || "") !== owner) return;
       void syncConversationToServer(conversationId);
     }, delay);
+    scheduledPayloads.set(conversation,{timer,owner,storageKey,fingerprint});
     state.remoteSyncTimers.set(conversationId, timer);
   }
 
