@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.488
+
+- #1210/#1220/#1467：.487 真实纯文本请求终态已确认，仍记录 11 次 409；回归证实首次活跃版本冲突后旧代码会不断重发同一个旧 revision。候选仅在同一活跃内存会话对象上暂缓 PUT，原流、语音或回放结束后继续原冲突及墓碑处理，选中另一会话不解除保护。未变更终态、鉴权、归属、CAS 或正文保存规则。
+- 新增原版失败对照以及流/语音/回放、切换对话、墓碑终态回归；相关本地测试 85/85，PR 完整 CI 和生产镜像 Smoke 成功；真实 .488 部署验收仍待验证。混合终态保持开放。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.488；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.487
 
 - #1210/#1465：真实 .486-I 首直接 v-message、UUID presence=true、eligible=false、rebound=false，未证明具体失败条件。仅允许准确 v-message 外层有界非负整型 c transport counter，所有原身份/单段 final assistant 内容/patch/归属及终态门禁不变。新的首 blocked_by 类别与 counter_present 布尔双层白名单，无 raw 记录；真实 c 是否存在仍待验证。
