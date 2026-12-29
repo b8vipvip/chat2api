@@ -1,5 +1,12 @@
 # chat2api 版本契约
 
+## v0.22.481
+
+- #1210/#1449：Web Chat owner replay GET 的本地 reader.cancel 清理不再阻塞已经解析的结果或后续 replay slot；仅终止本次 GET，释放 reader，捕获原取消拒绝。原始请求不重发、不新增重试、服务端或 Worker 操作，保持身份、认证、EOF、可信终态和 ACK 规则。
+- #1210/#1450：.480 实机独立专用 owner 同一归档 stalled/id269，而正常事件重播 id269 为 generic delivery.error，partial28/fallback63 哈希不变。对已经 owner 核验的准确 archived stalled + generic journal error，仅普通 SSE 失败事件及 terminal replay.reset 投影 stalled，不重写 journal、不改 cursor、正文/预览或进行其他状态转换、完成晋升。
+- 精确旧代码本地红（reader cleanup 2；归档 status 2），候选11项平台 Response/ReadableStream、嵌入原 recovery harness、16项 FastAPI/SQLite 目标含其它状态/非 owner 404 与原 journal 保持，并通过各自 CI/Smoke/Observer。真实生产同一 owner replay 及登录浏览器视觉仍须独立复验；完整原生可信终态仍未验收。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.481；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.480
 
 - #1220/#1447：后台版本状态 GET 原3秒 deadline 覆盖正文读取完成，而非仅响应头；仅同源只读状态请求使用原有超时，读取 clone 后保持原 Response；显式 caller signal、非GET、其它 URL 和既有鉴权恢复不变，不改变更新器、Worker、重试或发布门禁。
