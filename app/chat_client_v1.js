@@ -1721,11 +1721,27 @@
     const inFlight = state.remoteSyncInFlight;
     const sameAccount = () => state.storageKey === storageKey &&
       String(state.user?.user_id || "") === owner && state.remoteSyncInFlight === inFlight;
+    // A live turn cannot safely merge a conflicting row. Remember that
+    // exact in-memory conversation until its stream/replay/voice work ends,
+    // so subsequent fragment saves do not resend the same stale revision.
+    const liveConflicts = state.remoteSyncLiveConflicts ||= new WeakSet();
+    const hasLiveTurn = conversation =>
+      (state.streaming && (state.streamingConversationId || state.activeConversationId) === conversationId) ||
+      (state.voiceActive && state.voiceConversationId === conversationId) ||
+      (conversation.messages || []).some(message => message.requestId &&
+        state.recoveryInFlight?.has(message.requestId + ":" + message.id));
     const task = (async () => {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         if (!sameAccount() || state.pendingConversationDeletes?.has(conversationId)) return;
         const conversation = state.conversations.find((row) => row.id === conversationId);
         if (!conversation) return;
+        if (liveConflicts.has(conversation)) {
+          if (hasLiveTurn(conversation)) {
+            scheduleConversationSync(conversationId, 2000);
+            return;
+          }
+          liveConflicts.delete(conversation);
+        }
         const body = serverConversationPayload(conversation);
         if (!body.messages.length) return;
         const fingerprint = JSON.stringify(body);
@@ -1747,11 +1763,8 @@
           // Do not replace live message objects still referenced by a stream,
           // Voice call or replay callback. Keep the original revision so the
           // next PUT must reconcile against the latest server row/tombstone.
-          const liveTurn = (state.streaming && state.activeConversationId === conversationId) ||
-            (state.voiceActive && state.voiceConversationId === conversationId) ||
-            (conversation.messages || []).some(message => message.requestId &&
-              state.recoveryInFlight?.has(message.requestId + ":" + message.id));
-          if (liveTurn) {
+          if (hasLiveTurn(conversation)) {
+            liveConflicts.add(conversation);
             scheduleConversationSync(conversationId, 2000);
             return;
           }
