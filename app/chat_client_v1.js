@@ -8576,7 +8576,7 @@
     try {return await refreshNativeSnapshot(requestId);}
     finally {state.nativeSnapshotHydrationInFlight.delete(requestId);}
   }
-  async function refreshNativeSnapshot(requestId) {
+  async function refreshNativeSnapshot(requestId,{preserveInterruptedPreview=false}={}) {
     const before = state.nativeSnapshots.get(requestId);
     const owner = String(state.user?.user_id || "");
     const storageKey = state.storageKey;
@@ -8600,8 +8600,15 @@
         markNativeSnapshotNotFound(requestId);
         const previous = state.nativeSnapshots.get(requestId);
         if (previous && previous === before && previous.finality !== "verified-final") {
-          state.nativeSnapshots.delete(requestId);
           const found = assistantMessageForRequest(requestId);
+          // Preserve only the already-received, explicitly interrupted,
+          // current-account local tree when the separate archive is not yet
+          // available. It remains inert through nativeSnapshotForMessage.
+          if (preserveInterruptedPreview && owner && storageKey &&
+              state.nativeInterruptedSnapshots.has(previous) &&
+              found?.message?.requestId === requestId &&
+              currentConversation()?.id === found.conversation.id) return false;
+          state.nativeSnapshots.delete(requestId);
           if (found) delete found.message.nativeFinality;
           if (found && currentConversation()?.id === found.conversation.id) renderMessages();
         }
@@ -8816,9 +8823,12 @@
     if (!requestId || state.nativeStreams.has(requestId)) return;
     const controller = new AbortController();
     state.nativeStreams.set(requestId,controller);
-    let reconnects = 0, ended = false;
+    let reconnects = 0, ended = false, retainedInterruptedPreview = false;
     const owner = state.user?.user_id;
     const storageKey = state.storageKey;
+    const streamCurrent = () => !controller.signal.aborted &&
+      owner === state.user?.user_id && storageKey === state.storageKey &&
+      state.nativeStreams.get(requestId) === controller;
     const retainInterruptedPreview = () => {
       if (!owner || owner !== state.user?.user_id || storageKey !== state.storageKey ||
           controller.signal.aborted || state.nativeStreams.get(requestId) !== controller) return;
@@ -8831,30 +8841,31 @@
       // An interrupted sidecar is evidence of a live preview, NOT a 404
       // from the owner-scoped archived recovery-preview endpoint. Do not
       // suppress the single terminal hydration of the inert projection.
+      retainedInterruptedPreview = true;
       renderMessages();
     };
     const maxReconnects = 8;
     try {
-      while (!ended && !controller.signal.aborted) {
+      while (!ended && streamCurrent()) {
         let reader = null;
         try {
           const response = await fetch("/api/user/chat/requests/" + encodeURIComponent(requestId) + "/native-content/events",
             {method:"GET",credentials:"same-origin",cache:"no-store",headers:{Accept:"text/event-stream"},signal:controller.signal});
           // Authentication/ownership failures are terminal for this observer;
           // retrying them would only create an endless request loop.
-          if ([401,403,404].includes(response.status)) break;
+          if (!streamCurrent() || [401,403,404].includes(response.status)) break;
           if (!response.ok || !response.body) {
             throw new Error("Native content stream unavailable: HTTP " + response.status);
           }
           reader = response.body.getReader();
           const decoder = new TextDecoder("utf-8");
           let buffer = "";
-          while (!ended) {
+          while (!ended && streamCurrent()) {
             const part = await reader.read();
-            if (part.done) break;
+            if (part.done || !streamCurrent()) break;
             buffer += decoder.decode(part.value,{stream:true});
             let boundary;
-            while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
+            while (streamCurrent() && (boundary = /\r?\n\r?\n/.exec(buffer))) {
               const frame = buffer.slice(0,boundary.index);
               buffer = buffer.slice(boundary.index + boundary[0].length);
               if (consumeNativeSseFrame(frame,requestId,retainInterruptedPreview)) { ended = true; break; }
@@ -8870,7 +8881,7 @@
             try { reader.releaseLock(); } catch (_) {}
           }
         }
-        if (ended || controller.signal.aborted) break;
+        if (ended || !streamCurrent()) break;
         reconnects += 1;
         await refreshNativeSnapshot(requestId);
         if (reconnects > maxReconnects) break;
@@ -8886,7 +8897,7 @@
       // ordinary hydration already verifies owner, revision, finality and
       // the distinct inert recovery endpoint, and caches actual 404s.
       if (!controller.signal.aborted && ownsStream && sameAccount)
-        await refreshNativeSnapshot(requestId);
+        await refreshNativeSnapshot(requestId,{preserveInterruptedPreview:retainedInterruptedPreview});
     }
   }
 
