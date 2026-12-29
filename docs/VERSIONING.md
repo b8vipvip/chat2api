@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.482
+
+- #1210/#1452：Web Chat 普通 Markdown 字面转义修复，保留正常格式和代码负对照；本地 renderer 12/12、主线 CI/Smoke 通过，真实浏览器视觉验收待完成。
+- #1241/#1453：Linux 安装依赖时对 apt/dpkg 锁使用原生 120 秒有界等待；保留失败退出，不杀进程或删除锁。实际旧升级退出 100；候选独立 shell 回归 3/3 与 PR CI/Smoke 通过，真实新版 Worker 安装尚待验收。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.482；Agent 0.3.20、Python package 0.7.4 保持。生产部署、实际升级、完整原生富内容终态与联合验收待独立验证。
+
 ## v0.22.481
 
 - #1210/#1449：Web Chat owner replay GET 的本地 reader.cancel 清理不再阻塞已经解析的结果或后续 replay slot；仅终止本次 GET，释放 reader，捕获原取消拒绝。原始请求不重发、不新增重试、服务端或 Worker 操作，保持身份、认证、EOF、可信终态和 ACK 规则。
