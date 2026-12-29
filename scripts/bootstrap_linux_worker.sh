@@ -159,7 +159,9 @@ fi
 set_stage "packages" "安装 Worker 基础依赖（沿用系统现有 APT 镜像）"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y ca-certificates curl wget git jq unzip xvfb xauth x11-apps xdotool imagemagick procps iproute2 lsof fonts-liberation python3 python3-venv sudo
+# Let APT wait for unattended upgrades instead of failing immediately on dpkg locks.
+# Keep the wait bounded and let a persistent lock fail normally; never remove lock files.
+apt-get install -y -o DPkg::Lock::Timeout=120 ca-certificates curl wget git jq unzip xvfb xauth x11-apps xdotool imagemagick procps iproute2 lsof fonts-liberation python3 python3-venv sudo
 # Keep the regular Google Chrome package installed for its Linux runtime
 # dependencies. The Worker itself runs Chrome for Testing because official
 # branded Chrome 137+ no longer honors --load-extension.
@@ -167,7 +169,7 @@ if ! command -v google-chrome >/dev/null; then
   LAST_MESSAGE="下载并安装 Google Chrome 运行依赖"
   report_progress "installing" "$STAGE" "$LAST_MESSAGE"
   curl -fSL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 15 --max-time 300 -o /tmp/google-chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
-  apt-get install -y /tmp/google-chrome.deb
+  apt-get install -y -o DPkg::Lock::Timeout=120 /tmp/google-chrome.deb
   rm -f /tmp/google-chrome.deb
 fi
 
