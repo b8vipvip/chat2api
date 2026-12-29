@@ -1310,3 +1310,61 @@ def test_server_fallback_reconciles_exact_owner_terminal_without_redispatch():
     subprocess.run(["node", str(ROOT / "tests" / "web_chat_fallback_terminal_reconciliation_v1.mjs")],
                    cwd=ROOT, check=True, timeout=20)
 
+
+
+@pytest.mark.parametrize("archive_status,expected", [
+    ("stalled", "stalled"), ("error", "error"),
+    ("cancelled", "error"), ("completed", "error"),
+])
+@pytest.mark.parametrize("cursor_gap", [False, True])
+def test_replay_generic_error_projects_only_archived_stalled_status(
+    tmp_path, monkeypatch, archive_status, expected, cursor_gap,
+):
+    if cursor_gap:
+        monkeypatch.setattr(event_journal_module, "_MAX_EVENTS_PER_REQUEST", 1)
+    app = make_app(tmp_path)
+    request_id = "req_replay_archived_failure_1210"
+    key_id = "key_replay_archived_1210"
+    partial = "fixture partial"
+    fallback = "fixture server fallback"
+    with TestClient(app) as client, TestClient(app) as other:
+        owner_id = register(client, "archive-failure-owner@example.org")
+        app.state.user_accounts.attach_key(owner_id, key_id)
+        register(other, "archive-failure-other@example.org")
+        remember(
+            app, request_id, key_id, status=archive_status, web_chat_mode=True,
+            response_text_provisional=partial, response_text_available=False,
+            web_chat_fallback_available=True, web_chat_fallback_text=fallback,
+        )
+        journal = app.state.web_chat_event_journal
+        first_id = asyncio.run(journal.append_worker_event(request_id, key_id, {
+            "type": "chat.delta", "delta": partial,
+        }))
+        terminal_id = asyncio.run(journal.append_terminal(request_id, key_id, "error", "fixture failure"))
+        path = f"/api/user/chat/requests/{request_id}"
+        if archive_status == "stalled":
+            snapshot = client.get(path + "/recovery")
+            assert snapshot.status_code == 200 and snapshot.json()["status"] == "stalled"
+        cursor = 0 if cursor_gap else first_id
+        replay = client.get(path + f"/events?after={cursor}")
+        assert replay.status_code == 200, replay.text
+        assert replay.headers["cache-control"] == "private, no-store"
+        frames = [
+            (next((line.split(": ", 1)[1] for line in frame.splitlines() if line.startswith("id: ")), ""),
+             next((line.split(": ", 1)[1] for line in frame.splitlines() if line.startswith("event: ")), ""),
+             json.loads(next(line.removeprefix("data: ") for line in frame.splitlines() if line.startswith("data: "))))
+            for frame in replay.text.split("\n\n") if "data: " in frame
+        ]
+        event = "replay.reset" if cursor_gap else "delivery." + expected
+        assert len(frames) == 1
+        event_id, event_name, data = frames[0]
+        assert event_id == str(terminal_id)
+        assert event_name == event
+        assert data["status"] == expected
+        assert data["partial_text"] == partial and data["partial_text_unverified"] is True
+        assert data["fallback_text"] == fallback and data["fallback_text_available"] is True
+        assert "response_text" not in data
+        assert "delivery.completed" not in replay.text
+        assert asyncio.run(journal.snapshot(request_id, key_id))["terminal_status"] == "error"
+        denied = other.get(path + "/events")
+        assert denied.status_code == 404 and denied.headers["cache-control"] == "private, no-store"
