@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.510
+
+- #1210/#1511：自有 Web Chat 手动读取已保存未完成正文，单次 owner-scoped GET 与响应体使用 10 秒截止；按钮及定时器正常释放，仅原会话/消息/请求身份且仍为失败状态可接受结果，已完成或恢复中的迟到内容不写入预览。原 GET 与归属、权限、终态/ACK 不变。
+- 精确 .509 隔离回归基线失败，候选 98/98 Node、1/1 定向 Python、语法检查、PR/main CI/Smoke/Observer 通过；原有 fixture 补真实浏览器标准 abort/timer globals，不降低原断言。真实混合完整终态仍未通过。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.510；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.509
 
 - #1210/#1509：自有 Web Chat 回答复制排除本地 delivery-state 状态徽标；当现有纯文本和清理后的可见内容为空时不写剪贴板、不误报成功，已有合法富内容和普通纯文本复制保留，原始 DOM/现有 URL 安全过滤不改。
