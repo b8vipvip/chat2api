@@ -1,5 +1,12 @@
 # chat2api 版本契约
 
+## v0.22.496
+
+- #1210/#1483：旧 journal 行无精确数字 UTF-16 offset 时，不再猜测追加未确认 delta。服务端每页一次有界 owner-scoped Worker 未确认快照，原事件 cursor 保留；客户端仅接受数字非负安全整数 offset，合法 offset、精确前缀、正式 delivery 与终态/归属校验不变。
+- 准确 .495 客户端与 SSE endpoint 两个隔离回归红；候选五组 Node 80/80、Python 恢复/日志 57/57，PR CI、生产镜像 Smoke、Observer 成功。此为自有恢复修复，真实混合/代码完整终态仍未通过。
+- .495 服务器及指定 Worker GHCR 实机更新已验；.496 正式发布及真实验收待正常流程。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.496；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.495
 
 - #1210/#1481：自有 Web Chat 客户端未确认 SSE replay snapshot/reset 及 recovery polling 不能仅凭较长/等长正文覆盖已有前缀。只有与已经显示文本精确前缀一致的候选才增长；分歧证据仍留 owner-scoped journal，不推断补齐缺失文本。轮询接受的未确认增长明确标记 provisional，正式 delivery 替换而非拼接，completed 正式正文清除标记。
