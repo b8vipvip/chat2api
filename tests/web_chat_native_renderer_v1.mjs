@@ -2693,3 +2693,37 @@ console.log("native-renderer-bounded-dialog-text-input-passed");
   invalid.root.children[0].children[1].children=[{tag:"script",text:"unsupported"}];
   assert.equal(renderer.validateSnapshot(invalid),false);
 }
+
+// A validated mixed reply can contain explicit HTML line breaks inside code.
+// Copy must match the rendered code, not concatenate lines, and must not copy
+// surrounding prose/table text. Interrupted projections remain action-free.
+{
+  const body={tag:"code",children:[
+    {tag:"span",text:"def greet():"},{tag:"br"},
+    {tag:"span",text:"    return '你好'"},{tag:"br"},{tag:"br"},
+    {tag:"span",text:"greet()\n"},
+  ]};
+  const expected="def greet():\n    return '你好'\n\ngreet()\n";
+  const mixed={version:1,revision:100,finality:"verified-final",assets:[],files:[],root:{tag:"div",children:[
+    {tag:"p",text:"Before"}, {tag:"pre",children:[body]},
+    {tag:"table",children:[{tag:"tbody",children:[{tag:"tr",children:[{tag:"td",text:"Table cell"}]}]}]},
+    {tag:"p",text:"After"},
+  ]}};
+  const host=new FakeElement("host");
+  assert(interactiveRenderer.validateSnapshot(mixed));
+  assert(interactiveRenderer.renderNativeSnapshot(host,mixed));
+  assert.equal(host.querySelectorAll("pre").length,1);
+  assert.equal(host.querySelectorAll("br").length,3);
+  assert.equal(host.querySelectorAll("table").length,1);
+  assert.equal(host.querySelectorAll(".native-code-copy").length,1);
+  copied="sentinel";
+  await host.querySelector(".native-code-copy").click();
+  assert.equal(copied,expected,"copy must preserve every explicit code line break and literal newline");
+  const interrupted={...mixed,finality:"live-provisional",interrupted_preview:true};
+  const preview=new FakeElement("host");
+  assert(interactiveRenderer.renderNativeSnapshot(preview,interrupted,[],null,{interruptedPreview:true}));
+  assert.equal(preview.querySelectorAll("br").length,3);
+  assert.equal(preview.querySelectorAll("table").length,1);
+  assert.equal(preview.querySelectorAll(".native-code-copy").length,0);
+  assert.match(preview.textContent,/未确认完整/);
+}

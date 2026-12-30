@@ -269,3 +269,61 @@ def test_mode1_interrupted_preview_table_keyboard_and_replay(engine_name: str) -
             assert requests == [("GET", origin + "/api/user/chat/requests/req_fixture_v1/events?after=7")]
         finally:
             browser.close()
+
+
+@pytest.mark.parametrize("engine_name", ["chromium", "firefox", "webkit"])
+def test_mode1_mixed_native_code_copy_preserves_explicit_line_breaks(engine_name: str) -> None:
+    """Exercise the actual local renderer/copy button in three browser engines."""
+    assets = Path(__file__).resolve().parents[1] / "app"
+    origin = "http://127.0.0.1:8765"
+    expected = "def greet():\n    return '你好'\n\ngreet()\n"
+    snapshot = {
+        "version": 1, "revision": 1, "finality": "verified-final", "assets": [], "files": [],
+        "root": {"tag": "div", "children": [
+            {"tag": "p", "text": "Before"},
+            {"tag": "pre", "children": [{"tag": "code", "children": [
+                {"tag": "span", "text": "def greet():"}, {"tag": "br"},
+                {"tag": "span", "text": "    return '你好'"}, {"tag": "br"}, {"tag": "br"},
+                {"tag": "span", "text": "greet()\n"},
+            ]}]},
+            {"tag": "table", "children": [{"tag": "tbody", "children": [
+                {"tag": "tr", "children": [{"tag": "td", "text": "Table cell"}]},
+            ]}]},
+            {"tag": "p", "text": "After"},
+        ]},
+    }
+    with sync_playwright() as playwright:
+        browser = getattr(playwright, engine_name).launch(
+            headless=True, args=["--no-sandbox"] if engine_name == "chromium" else [],
+        )
+        try:
+            page = browser.new_page()
+            page.route(origin + "/fixture", lambda route: route.fulfill(
+                content_type="text/html", body='<main id="host"></main>',
+            ))
+            page.goto(origin + "/fixture")
+            page.add_style_tag(path=str(assets / "chat_client_v1.css"))
+            page.add_script_tag(path=str(assets / "chat_native_renderer_v1.js"))
+            # Use a scoped clipboard sink instead of relying on host-machine
+            # clipboard permissions. The real renderer and click handler run.
+            page.evaluate("""() => Object.defineProperty(navigator, 'clipboard', {
+                configurable:true, value:{writeText:async text=>{window.fixtureCopy=text;}}})""")
+            assert page.evaluate("""snapshot => Chat2APINativeRendererV1.renderNativeSnapshot(
+                document.querySelector('#host'),snapshot)""", snapshot)
+            assert page.locator("pre code br").count() == 3
+            assert page.locator("table td").inner_text() == "Table cell"
+            page.get_by_role("button", name="复制代码").click()
+            page.wait_for_function("typeof window.fixtureCopy === 'string'")
+            assert page.evaluate("window.fixtureCopy") == expected
+            # Inert interrupted recovery remains explicitly nonfinal and
+            # never turns this local copy action on.
+            interrupted = {**snapshot, "finality": "live-provisional", "interrupted_preview": True}
+            assert page.evaluate("""snapshot => Chat2APINativeRendererV1.renderNativeSnapshot(
+                document.querySelector('#host'),snapshot,[],null,{interruptedPreview:true})""", interrupted)
+            assert page.locator("pre code br").count() == 3
+            assert page.locator("table td").inner_text() == "Table cell"
+            assert page.get_by_role("button", name="复制代码").count() == 0
+            assert "未确认完整" in page.locator(".native-delivery-state").inner_text()
+            assert page.evaluate("window.fixtureCopy") == expected
+        finally:
+            browser.close()

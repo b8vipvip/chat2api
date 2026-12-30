@@ -2060,10 +2060,16 @@
   function nativeElementText(node) {
     if(!node || typeof node!=="object")return "";
     if(node.nodeType===3)return String(node.textContent || "");
+    // Explicit BR nodes are visual line breaks but have no textContent.
+    // Preserve them in the local code copy without normalizing literal
+    // whitespace, adding block-element separators, or copying toolbar text.
+    if(String(node.tagName || "").toLowerCase()==="br")return "\n";
     return Array.from(node.childNodes || []).map(nativeElementText).join("");
   }
   function nativeSnapshotText(value) {
     if (!value || typeof value !== "object") return "";
+    // Match preformatted rendered text for language inference as well.
+    if(value.tag==="br")return "\n";
     return (typeof value.text === "string" ? value.text : "") +
       (value.children || []).map(nativeSnapshotText).join("");
   }
