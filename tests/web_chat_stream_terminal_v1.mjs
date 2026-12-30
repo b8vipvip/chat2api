@@ -1354,3 +1354,59 @@ test("nonterminal recovery read failure keeps original reply retryable without a
   await runOne({response:new Response("",{status:404}),status:"not_found",pending:false});
   await runOne({response:new Response(JSON.stringify({request_id:"req_another_request_1234",status:"completed",terminal:true,response_text_available:true,response_text:"must not display"})),status:"request_mismatch",pending:false});
 });
+
+test("failed recovery read followed by a verified completion reconciles text provenance and exact-reply references", async()=>{
+  const api=vm.runInNewContext(recoverySource+"\nwindow.Chat2APIStreamRecoveryV1",
+    {window:{},AbortController,TextDecoder,setTimeout,clearTimeout});
+  const ref={id:"local_source",url:"https://docs.example.org/source",title:"Owned fixture",snippet:""};
+  const assistant={id:"msg_combined_1234",role:"assistant",requestId:"req_combined_1234",
+    content:"provisional",pending:true,lastEventId:3,provisionalRecoveryText:true,references:[]};
+  const conversation={id:"conversation-1",messages:[assistant]};
+  const other={id:assistant.id,role:"assistant",requestId:"req_different_1234",content:"unrelated",references:[]};
+  const unrelated={id:"conversation-2",messages:[other]};
+  let active=unrelated;
+  const requests=[];
+  const state={recoveryInFlight:new Set(),user:{user_id:"test-owner"},storageKey:"test-owner-history"};
+  const refStart=source.indexOf("  function cleanToolReferenceText(");
+  const refEnd=source.indexOf("  function referencesForMessage(",refStart);
+  const applyStart=source.indexOf("  const messageReferenceRenderSignatures = new WeakMap();");
+  const applyEnd=source.indexOf("\n  function ",source.indexOf("  function applyMessageReferences(",applyStart)+1);
+  const start=source.indexOf("  async function recoverPendingMessage(");
+  const end=source.indexOf("  function assistantMessageForRequest(",start);
+  const ctx=vm.createContext({state,URL,currentConversation:()=>active,saveHistory(){},renderMessages(){},resizeComposer(){},
+    limitAssistantText:productionLimit});
+  const helpers=vm.runInContext(source.slice(refStart,refEnd)+"\n"+source.slice(applyStart,applyEnd)+"\n"+
+    source.slice(start,end)+"\n({recoverPendingMessage,applyMessageReferences})",ctx);
+  const recordRequest=(url,options)=>{requests.push([url,options.method]);};
+  const failing=api.create({fetcher:async(url,options)=>{
+    recordRequest(url,options);
+    return url.includes("/events?")?new Response("",{status:503}):new Response("{",{status:200});
+  }});
+  assert.equal((await helpers.recoverPendingMessage(conversation,assistant,failing)).status,"invalid_response");
+  assert.equal(assistant.pending,true);
+  assert.equal(assistant.content,"provisional");
+  assert.equal(assistant.lastEventId,3);
+  assert.equal(assistant.provisionalRecoveryText,true);
+  const payload={status:"completed",terminal:true,response_text:"verified fixture answer",references:[ref]};
+  const completed=api.create({
+    onEvent:()=>{throw new Error("transient local observer failure");},
+    fetcher:async(url,options)=>{
+      recordRequest(url,options);
+      return new Response("id: 4\nevent: replay.reset\ndata: "+JSON.stringify(payload)+"\n\n");
+    },
+  });
+  const result=await helpers.recoverPendingMessage(conversation,assistant,completed);
+  assert.equal(result.status,"completed");
+  assert.equal(assistant.pending,false);
+  assert.equal(assistant.content,"verified fixture answer");
+  assert.equal(assistant.provisionalRecoveryText,false,"verified final text must clear the live provisional marker, even without an observer");
+  assert.deepEqual(JSON.parse(JSON.stringify(assistant.references)),[ref]);
+  assert.equal(other.content,"unrelated");
+  assert.deepEqual(other.references,[]);
+  active=conversation;
+  helpers.applyMessageReferences(assistant,[ref]);
+  assert.equal(helpers.applyMessageReferences(assistant,[ref]),false);
+  assert.equal(assistant.references.length,1);
+  assert.equal(requests.length,3);
+  assert.ok(requests.every(([url,method])=>url.includes(assistant.requestId)&&method==="GET"));
+});

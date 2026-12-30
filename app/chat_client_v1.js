@@ -8124,7 +8124,12 @@
         if(Number.isFinite(Date.parse(result.finished_at||result.finishedAt)))assistant.finishedAt=result.finished_at || result.finishedAt;
         if(Number.isFinite(Date.parse(result.started_at))&&!assistant.toolEvents?.length&&!String(assistant.requestId||'').startsWith('req_plugin_'))assistant.startedAt=result.started_at;
         assistant.recoveryStatus = status;
-        if (status === "completed" && typeof result.response_text === "string") assistant.content = limitAssistantText(result.response_text);
+        if (status === "completed" && typeof result.response_text === "string") {
+          assistant.content = limitAssistantText(result.response_text);
+          // Reconcile the live provenance even if the optional update/event
+          // observer did not run. Only the already-terminal result owns this.
+          assistant.provisionalRecoveryText = false;
+        }
         else if (result.partial_text_unverified === true && ["error","cancelled","stalled"].includes(status)) {
           if (typeof rememberFailedRecoveryPreview === "function")
             rememberFailedRecoveryPreview(conversation, assistant, result, owner, storageKey);
