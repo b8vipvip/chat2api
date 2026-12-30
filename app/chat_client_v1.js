@@ -2986,6 +2986,8 @@
     if(typeof ClipboardItem==="function"&&typeof navigator.clipboard?.write==="function"&&body?.cloneNode){
       try{
         const clone=body.cloneNode(true);
+        // Delivery badges describe local state, not the copied answer.
+        clone.querySelectorAll(".native-delivery-state").forEach(node=>node.remove());
         clone.querySelectorAll("script,style,iframe,object,embed,form,button,input,select,textarea,video,audio,canvas,svg").forEach(node=>node.remove());
         clone.querySelectorAll("img").forEach(node=>node.replaceWith(document.createTextNode("[图片]")));
         clone.querySelectorAll("*").forEach(node=>{
@@ -2993,13 +2995,16 @@
           for(const attr of [...node.attributes])if(!["colspan","rowspan"].includes(attr.name))node.removeAttribute(attr.name);
           if(href&&/^https?:\/\//i.test(href)&&! /\/api\//i.test(href))node.setAttribute("href",href);
         });
+        if(!String(plain||"").trim()&&!String(clone.textContent||"").trim())return false;
         await navigator.clipboard.write([new ClipboardItem({
           "text/plain":new Blob([plain],{type:"text/plain"}),
           "text/html":new Blob([clone.innerHTML],{type:"text/html"}),
-        })]);return;
+        })]);return true;
       }catch{}
     }
+    if(!String(plain||"").trim())return false;
     await navigator.clipboard.writeText(plain);
+    return true;
   }
 
   function showMessageShareDialog(conversation,message) {
@@ -3387,8 +3392,12 @@
             ...messageFileAttachments(message).map((file) => "[文件附件: " + file.filename + "]"),
             ...(referenceLines.length ? ["", "引用来源", ...referenceLines] : []),
           ].filter(Boolean).join("\n");
-          if(typeof copyMessageRichText==="function")await copyMessageRichText(body,copied);
-          else await navigator.clipboard.writeText(copied);
+          if(typeof copyMessageRichText==="function"){
+            if(await copyMessageRichText(body,copied)===false){toast("没有可复制的内容");return;}
+          }else{
+            if(!copied.trim()){toast("没有可复制的内容");return;}
+            await navigator.clipboard.writeText(copied);
+          }
           toast("消息已复制");
         }
         catch { toast("无法访问剪贴板"); }

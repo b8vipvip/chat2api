@@ -1538,3 +1538,69 @@ test("unavailable replay reader falls back to the owned snapshot instead of inva
     }finally{held.releaseLock();}
   }
 });
+
+test("copying a reply excludes delivery-status UI and never clears clipboard for a textless status",async()=>{
+  const start=source.indexOf("  async function copyMessageRichText(");
+  const end=source.indexOf("  function showMessageShareDialog(",start);
+  assert.ok(start>=0&&end>start);
+  const writes=[];
+  const clipboard={write:async items=>writes.push(items),writeText:async text=>writes.push(text)};
+  class ClipboardItemFixture{constructor(data){this.data=data}}
+  const context={ClipboardItem:ClipboardItemFixture,Blob,navigator:{clipboard}};
+  const copy=vm.runInNewContext(source.slice(start,end)+"\ncopyMessageRichText",context);
+  const body=(content)=>{
+    const original=[{tag:"div",className:"native-delivery-state",text:"终态快照已校验"},...content];
+    return {cloneNode(){
+      const nodes=original.map(x=>({...x}));
+      const toElement=n=>({tagName:n.tag.toUpperCase(),attributes:[],getAttribute:()=>null,removeAttribute(){},
+        remove(){const i=nodes.indexOf(n);if(i>=0)nodes.splice(i,1)}});
+      return {
+        get textContent(){return nodes.map(n=>n.text).join("")},
+        get innerHTML(){return nodes.map(n=>"<"+n.tag+">"+n.text+"</"+n.tag+">").join("")},
+        querySelectorAll(selector){
+          return nodes.filter(n=>selector==="*"||selector.split(",").some(s=>s.startsWith(".")
+             ?n.className===s.slice(1):n.tag===s)).map(toElement);
+        },
+      };
+    },original};
+  };
+  const statusOnly=body([]);
+  const emptyResult=await copy(statusOnly,"");
+  assert.equal(writes.length,0,"a status-only reply must not overwrite clipboard");
+  assert.equal(emptyResult,false);
+  assert.equal(statusOnly.original[0].text,"终态快照已校验");
+  const actual=body([{tag:"p",text:"verified fixture"}]);
+  assert.equal(await copy(actual,"verified fixture"),true);
+  assert.equal(writes.length,1);
+  assert.equal(await writes[0][0].data["text/plain"].text(),"verified fixture");
+  assert.equal(await writes[0][0].data["text/html"].text(),"<p>verified fixture</p>");
+  assert.equal(actual.original.length,2,"the visible source DOM is unchanged");
+  assert.equal(await copy(actual,""),true,"existing native-only visible content can still be copied in HTML");
+  assert.equal(await writes[1][0].data["text/html"].text(),"<p>verified fixture</p>");
+  assert.equal(await writes[1][0].data["text/plain"].text(),"");
+  context.ClipboardItem=undefined;
+  assert.equal(await copy(statusOnly,""),false);
+  assert.equal(writes.length,2);
+  assert.equal(await copy(actual,"fallback fixture"),true);
+  assert.equal(writes.at(-1),"fallback fixture");
+});
+
+test("copy button reports unavailable text instead of claiming a clipboard write",async()=>{
+  const start=source.indexOf('      copy.addEventListener("click", async () => {');
+  const end=source.indexOf("      if(!interruptedUnverified)actions.appendChild(copy);",start);
+  assert.ok(start>=0&&end>start);
+  let click;
+  const notices=[];
+  let available=false;
+  vm.runInNewContext(source.slice(start,end),{
+    copy:{addEventListener:(_type,fn)=>{click=fn}},body:{},message:{},
+    referencesForMessage:()=>[],citationTextForMessage:()=>available?"existing reply":"",
+    messageImageIds:()=>[],messageFileAttachments:()=>[],
+    copyMessageRichText:async()=>available,toast:value=>notices.push(value),
+  });
+  await click();
+  assert.deepEqual(notices,["没有可复制的内容"]);
+  available=true;
+  await click();
+  assert.deepEqual(notices,["没有可复制的内容","消息已复制"]);
+});
