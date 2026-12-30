@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.503
+
+- #1210/#1497：自有 Web Chat 原有已验证 completed 终态且 response_text 为字符串时，直接恢复分支清理 live provisionalRecoveryText 标记，即使可选 UI observer 未执行；不改终态判据、身份、授权及安全门。
+- 精确 .502 联合隔离回归基线失败；候选 90/90 Node、语法检查、PR/main CI/Smoke/Observer 通过，非终态原正文/标记/游标保留，准确引用隔离及去重。无新外部模型请求，真实混合完整终态仍未通过。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.503；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.502
 
 - #1210/#1495：自有 Web Chat 晚到引用只允许原 assistant 对象或 message ID、request ID 双标识都精确一致的 assistant 替换对象，防止引用写入不同回复或非 assistant 行；原引用清洗、去重及身份、权限、终态门槛不变。
