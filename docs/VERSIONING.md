@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.498
+
+- #1210/#1487：同一请求、同一有效 replay cursor、明确未确认的两个待恢复正文如果为严格前缀关系，保留较长已收到正文，而非由工具元数据权重选中较短正文；元数据仍合并，不改变终态、归属或安全门槛。
+- 准确 .497 隔离回归失败，候选五组 Node 84/84、PR CI/Smoke/Observer 通过；实际混合内容完整终态仍未通过。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.498；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.497
 
 - #1210/#1485：刷新及跨设备会话同步保留 exact pending/request-bound 未确认正文的显式 marker，服务端须已通过原 owner 检查；仅相同 requestId、正文、cursor 的 pending 快照可合并该标记，终态及不同身份、正文或游标不推断转移。
