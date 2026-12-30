@@ -1,5 +1,12 @@
 # chat2api 版本契约
 
+## v0.22.497
+
+- #1210/#1485：刷新及跨设备会话同步保留 exact pending/request-bound 未确认正文的显式 marker，服务端须已通过原 owner 检查；仅相同 requestId、正文、cursor 的 pending 快照可合并该标记，终态及不同身份、正文或游标不推断转移。
+- 准确 .496 客户端恢复后正式 delta 错误拼接、merge 与服务端 normalize 三项新回归失败；候选五组 Node 82/82、Python 会话/恢复/journal 99/99、PR CI/Smoke/Observer 通过。正式流原替换/终态及鉴权规则不变，真实混合终态仍开放。
+- .496 服务端和指定 Worker 实机更新成功，immutable renderer pull 有界超时后正常本地构建回退；新版本发布与实机验收待正常流程。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.497；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.496
 
 - #1210/#1483：旧 journal 行无精确数字 UTF-16 offset 时，不再猜测追加未确认 delta。服务端每页一次有界 owner-scoped Worker 未确认快照，原事件 cursor 保留；客户端仅接受数字非负安全整数 offset，合法 offset、精确前缀、正式 delivery 与终态/归属校验不变。
