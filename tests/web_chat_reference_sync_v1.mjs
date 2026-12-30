@@ -115,6 +115,31 @@ assert.equal(stableRenders,1);
 assert.equal(applyStaleReferences(staleAssistant,[sourceRef]),false);
 assert.equal(stableRenders,1,"duplicate stale-object citation events must not repaint again");
 
+// A late citation belongs to an exact assistant/request identity, not to
+// an unrelated active row which happens to share either identifier.
+for (const mismatched of [
+  {role:"assistant",id:"assistant-stable",requestId:"req-other"},
+  {role:"assistant",id:"assistant-other",requestId:"req-stable"},
+  {role:"user",id:"assistant-stable",requestId:"req-stable"},
+  {role:"assistant",id:"assistant-stable",requestId:""},
+]) {
+  const incomingAssistant={role:"assistant",id:"assistant-stable",requestId:"req-stable",references:[]};
+  const activeRow={...mismatched,references:[]};
+  let unrelatedRenders=0;
+  const applyIsolatedReferences=runInNewContext("(" + applyReferencesMatch[0] + ")",{
+    normalizeToolReferences:normalizeMergeReferences,
+    toolReferencesEqual:(left,right)=>JSON.stringify(left)===JSON.stringify(right),
+    messageReferenceRenderSignatures:new WeakMap(),
+    saveHistory:()=>{},
+    currentConversation:()=>({messages:[activeRow]}),
+    renderMessages:()=>{unrelatedRenders+=1;},
+  });
+  assert.equal(applyIsolatedReferences(incomingAssistant,[sourceRef]),true);
+  assert.deepEqual(incomingAssistant.references,[sourceRef]);
+  assert.deepEqual(activeRow.references,[], "a mismatched active row must not receive citations");
+  assert.equal(unrelatedRenders,0);
+}
+
 const persistedAssistant={role:"assistant",id:"assistant-persisted",requestId:"req-persisted",references:[sourceRef]};
 const stalePersistedAssistant={...persistedAssistant,references:[sourceRef]};
 let persistedRenders=0;
