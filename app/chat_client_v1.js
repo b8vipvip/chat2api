@@ -7126,10 +7126,12 @@
     const incoming = normalizeToolReferences(value);
     if (!incoming.length) return false;
     const activeConversation=currentConversation();
+    // A replaced UI object may still represent the same reply, but neither
+    // identifier alone establishes that a late reference belongs to it.
     const activeMessage=activeConversation?.messages?.find(item =>
       item===assistant ||
-      (assistant.id && item?.id===assistant.id) ||
-      (assistant.requestId && item?.requestId===assistant.requestId)
+      (item?.role==="assistant" && assistant.id && assistant.requestId &&
+        item.id===assistant.id && item.requestId===assistant.requestId)
     ) || null;
     const targets=activeMessage && activeMessage!==assistant
       ? [assistant,activeMessage] : [assistant];
