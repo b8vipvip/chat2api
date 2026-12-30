@@ -1744,3 +1744,39 @@ def test_exact_current_revision_resync_does_not_generate_a_new_revision(tmp_path
     assert ok and foreign["revision"]==1
     assert store.get_for_user("usr_owner",row["id"])==updated
     assert store.get_for_user("usr_other",row["id"])==foreign
+
+
+def test_pending_recovery_provenance_is_owner_bound_and_durable(tmp_path):
+    import pytest
+    conversation = _conversation("c2a_pending_recovery_1234")
+    rid = "req_pending_recovery_1234"
+    message = conversation["messages"][1]
+    message.update(content="A😀B", requestId=rid, pending=True,
+                   recoveryStatus="recovering", lastEventId=3, provisionalRecoveryText=True)
+    accounts = SimpleNamespace(owns_key=lambda user,key: user=="owner" and key=="native-key")
+    telemetry = {rid:{"api_key_id":"native-key"}}
+    def normalized(user="owner", records=telemetry):
+        return normalize_conversation(conversation["id"],conversation,accounts=accounts,
+                                      telemetry=records,user_id=user)
+    row = normalized()
+    assert row["messages"][1]["provisionalRecoveryText"] is True
+    assert row["messages"][1]["lastEventId"] == 3
+    store = WebChatConversationStoreV1(tmp_path)
+    assert store.upsert("owner",row,0)[0]
+    reopened=WebChatConversationStoreV1(tmp_path)
+    assert reopened.list_for_user("owner")[0]["messages"][1]["provisionalRecoveryText"] is True
+    assert not reopened.list_for_user("other")
+    with pytest.raises(LookupError):
+        normalized("other")
+    assert "provisionalRecoveryText" not in normalized(records={})["messages"][1]
+    for changes in (
+        {"pending":False,"recoveryStatus":"completed"},
+        {"requestId":""},
+        {"provisionalRecoveryText":"true"},
+        {"content":""},
+    ):
+        previous=dict(message)
+        message.update(changes)
+        assert "provisionalRecoveryText" not in normalized()["messages"][1]
+        message.clear()
+        message.update(previous)

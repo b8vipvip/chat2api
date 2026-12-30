@@ -1024,6 +1024,12 @@
         lastEventId: Number.isSafeInteger(message.lastEventId) && message.lastEventId >= 0
           ? Math.min(message.lastEventId, Number.MAX_SAFE_INTEGER) : 0,
       };
+      // The replay cursor can survive reload beyond the provisional checkpoint.
+      // Keep its text provenance with that exact pending reply, never a final.
+      if (message.role === "assistant" && pending && /^req_[A-Za-z0-9_-]{8,120}$/.test(requestId)
+          && typeof content === "string" && content && message.provisionalRecoveryText === true) {
+        normalized.provisionalRecoveryText = true;
+      }
       if(message.role==="assistant"&&typeof message.retryOf==="string")normalized.retryOf=message.retryOf.slice(0,128);
       if(message.role==="user"&&typeof message.selectedReplyId==="string"&&Number.isSafeInteger(message.replySelectionUpdatedAt)){
         normalized.selectedReplyId=message.selectedReplyId.slice(0,128);
@@ -1201,6 +1207,9 @@
           recoveryStatus: typeof message.recoveryStatus === "string" ? message.recoveryStatus : "",
           lastEventId: Number.isSafeInteger(message.lastEventId) && message.lastEventId >= 0
             ? Math.min(message.lastEventId, Number.MAX_SAFE_INTEGER) : 0,
+          ...(message.role === "assistant" && pending && /^req_[A-Za-z0-9_-]{8,120}$/.test(requestId)
+            && typeof content === "string" && content && message.provisionalRecoveryText === true
+              ? {provisionalRecoveryText:true} : {}),
           ...(message.role==="assistant"&&typeof message.retryOf==="string"?{retryOf:message.retryOf}:{}),
           ...(message.role==="user"&&typeof message.selectedReplyId==="string"&&Number.isSafeInteger(message.replySelectionUpdatedAt)
             ?{selectedReplyId:message.selectedReplyId,replySelectionUpdatedAt:message.replySelectionUpdatedAt}:{}),
@@ -1353,7 +1362,8 @@
       const mergedThinkingSummary = thinkingSource.thinkingSummary || message.thinkingSummary || existing.thinkingSummary || "";
       const feedbackSource=Number(message.feedbackUpdatedAt||0)>Number(existing.feedbackUpdatedAt||0)?message:existing;
       const selectionSource=Number(message.replySelectionUpdatedAt||0)>Number(existing.replySelectionUpdatedAt||0)?message:existing;
-      const withMergedReferences = row => ({
+      const withMergedReferences = row => {
+        const merged = {
         ...row,
         lastEventId: mergedEventCursor,
         ...(existing.retryOf||message.retryOf?{retryOf:existing.retryOf||message.retryOf}:{}),
@@ -1369,7 +1379,24 @@
         ...(mergedPlayback.length ? {mediaPlayback:mergedPlayback} : {}),
         ...(mergedThinkingSummary ? {thinkingSummary:mergedThinkingSummary} : {}),
         ...(mergedThinkingSteps.length ? {thinkingSteps:mergedThinkingSteps} : {}),
-      });
+        };
+        // An older server/client may omit the presentation marker. Transfer
+        // it only for an identical pending request, body and durable cursor;
+        // never infer provenance from a divergent or terminal snapshot.
+        if (row.role === "assistant" && row.pending === true
+            && /^req_[A-Za-z0-9_-]{8,120}$/.test(row.requestId || "")
+            && typeof row.content === "string" && row.content
+            && (row.provisionalRecoveryText === true || [existing,message].some(other =>
+              other.role === "assistant" && other.pending === true
+              && other.requestId === row.requestId && other.content === row.content
+              && other.lastEventId === row.lastEventId && row.lastEventId === mergedEventCursor
+              && other.provisionalRecoveryText === true))) {
+          merged.provisionalRecoveryText = true;
+        } else {
+          delete merged.provisionalRecoveryText;
+        }
+        return merged;
+      };
 
       // Voice checkpoints are intentionally not marked pending (a crashed
       // tab must not block new turns), so the generic pending merge rules

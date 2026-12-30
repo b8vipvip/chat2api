@@ -446,6 +446,11 @@ def normalize_conversation(
             "recoveryStatus": recovery_status,
             "lastEventId": last_event_id,
         }
+        # Presentation provenance only: a pending reply with an already
+        # owner-checked request may carry its unverified-text marker across
+        # devices. It never establishes completion or authorizes anything.
+        if native_only and pending and isinstance(content, str) and content and message.get("provisionalRecoveryText") is True:
+            normalized_message["provisionalRecoveryText"] = True
         if role == "assistant" and isinstance(message.get("retryOf"), str) and _MESSAGE_ID_RE.fullmatch(message["retryOf"]):
             normalized_message["retryOf"] = message["retryOf"]
         if role == "user":
@@ -1156,6 +1161,7 @@ class WebChatConversationStoreV1:
             row,payload,message = pending
             message.update(content=_limit_assistant_text(text), requestId=request_id,
                            pending=False,recoveryStatus="completed" if success else "error",lastEventId=0,finishedAt=_now())
+            message.pop("provisionalRecoveryText", None)
             checkpoint_row = conn.execute(
                 "SELECT payload FROM web_chat_plugin_checkpoints WHERE user_id=? AND conversation_id=? AND message_id=?",
                 key,
@@ -1271,6 +1277,7 @@ class WebChatConversationStoreV1:
                 """,(owner_key_id,now,now,*key,owner_key_id,now,now,*key))
             message.update(content="已停止插件任务；正在核对已派发请求的停止状态。",pending=False,
                            recoveryStatus="cancelled",requestId="",lastEventId=0)
+            message.pop("provisionalRecoveryText", None)
             payload["updatedAt"] = _now()
             conn.execute("UPDATE web_chat_conversations SET revision=?,updated_at=?,payload=? "
                          "WHERE user_id=? AND conversation_id=?",

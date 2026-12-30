@@ -1407,3 +1407,60 @@ test("unchanged global autosaves preserve a conversation's scheduled retry while
   assert.equal(syncs,0,"old account timer must not dispatch against another account");
   assert.equal(state.remoteSyncTimers.has(row.id),false);
 });
+
+test("pending recovery provenance survives local and server conversation serialization",()=>{
+  const start=source.indexOf("  function hasPersistableMessageContent(");
+  const end=source.indexOf("  function messageContentWeight(",start);
+  const api=vm.runInNewContext(source.slice(start,end)+"\n({normalizeConversationRow,serverConversationPayload})",{
+    MAX_MESSAGES:100,state:{selectedModel:"default"},id:()=>"generated",
+    normalizeMessageContent:value=>value,normalizeToolEvents:value=>value||[],
+    normalizeToolReferences:value=>value||[],messageAttachmentIds:()=>[],normalizeMediaPlayback:value=>value||[],
+  });
+  const eventStart=source.indexOf("  function consumeSseFrame(");
+  const eventEnd=source.indexOf("  function recoveryStatusLabel(",eventStart);
+  const parser=vm.runInNewContext(source.slice(eventStart,eventEnd)+"\nconsumeSseFrame",{
+    appendDelta:(assistant,value)=>{assistant.content += String(value || "");},
+    limitAssistantText:x=>x,Number,JSON,Array,String,Object,
+  });
+  const response={id:"reply_pending",role:"assistant",content:"A😀B",pending:true,
+    requestId:"req_pending_recovery_1234",recoveryStatus:"recovering",lastEventId:3,provisionalRecoveryText:true};
+  const row={id:"pending-recovery",messages:[response]};
+  for(const stored of [row,api.serverConversationPayload(row)]){
+    const restored=api.normalizeConversationRow(JSON.parse(JSON.stringify(stored))).messages[0];
+    assert.equal(restored.lastEventId,3);
+    parser("id: 4\nevent: delivery.delta\ndata: "+JSON.stringify({delta:"canonical"})+"\n\n",restored);
+    assert.equal(restored.content,"canonical","first canonical chunk must replace the persisted provisional body");
+    assert.equal(restored.provisionalRecoveryText,false);
+  }
+  for(const value of [
+    {...response,pending:false,recoveryStatus:"completed"},
+    {...response,role:"user"},
+    {...response,requestId:""},
+    {...response,content:""},
+    {...response,provisionalRecoveryText:"true"},
+  ]){
+    const normalized=api.normalizeConversationRow({id:"invalid-recovery",messages:[value]});
+    const payload=api.serverConversationPayload({id:"invalid-recovery",messages:[value]});
+    assert.notEqual(normalized.messages[0]?.provisionalRecoveryText,true);
+    assert.notEqual(payload.messages[0]?.provisionalRecoveryText,true);
+  }
+});
+
+test("equal pending snapshots merge the exact same body and cursor provenance only",()=>{
+  const pending={id:"reply",role:"assistant",requestId:"req_recovery_merge_1234",
+    content:"partial",pending:true,recoveryStatus:"recovering",lastEventId:8};
+  const row=message=>({id:"conv",messages:[message],serverRevision:2});
+  const marked={...pending,provisionalRecoveryText:true};
+  assert.equal(mergeConversation(row(pending),row(marked)).messages[0].provisionalRecoveryText,true);
+  assert.equal(mergeConversation(row(marked),row(pending)).messages[0].provisionalRecoveryText,true);
+  for(const other of [
+    {...marked,requestId:"req_other_recovery_1234"},
+    {...marked,lastEventId:7},
+    {...marked,content:"another"},
+  ]){
+    assert.notEqual(mergeConversation(row(pending),row(other)).messages[0].provisionalRecoveryText,true);
+  }
+  const completed={...pending,pending:false,recoveryStatus:"completed",content:"official"};
+  assert.notEqual(mergeConversation(row(completed),row(marked)).messages[0].provisionalRecoveryText,true);
+  assert.equal(mergeConversation(row(completed),row(marked)).messages[0].content,"official");
+});
