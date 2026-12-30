@@ -8012,7 +8012,8 @@
     if (!recoveryApi || typeof recoveryApi.create !== "function") return null;
     const owner = state.user?.user_id, storageKey = state.storageKey, requestId = assistant.requestId;
     const sameRecovery = () => state.user?.user_id === owner && state.storageKey === storageKey
-      && assistant.requestId === requestId;
+      && assistant.requestId === requestId
+      && state.conversations.includes(conversation) && conversation.messages.includes(assistant);
     return recoveryApi.create({
       onUpdate(update) {
         if (!sameRecovery() || !update || update.request_id !== assistant.requestId || update.assistant_message_id !== assistant.id) return;
@@ -8076,8 +8077,14 @@
     if (!assistant || assistant.pending !== true || !assistant.requestId) return {status:"not_pending"};
     const record = {request_id:String(assistant.requestId),assistant_message_id:String(assistant.id || "")};
     const owner = state.user?.user_id, storageKey = state.storageKey;
-    const sameRecovery = () => state.user?.user_id === owner && state.storageKey === storageKey &&
+    const sameIdentity = () => state.user?.user_id === owner && state.storageKey === storageKey &&
       assistant.requestId === record.request_id && String(assistant.id || "") === record.assistant_message_id;
+    // A deleted or replaced UI row cannot receive late updates. Navigating to
+    // another conversation alone does not detach the original reply.
+    const sameRecovery = () => sameIdentity() && state.conversations.includes(conversation)
+      && conversation.messages.includes(assistant);
+    const detachedResult = () => ({status:sameIdentity() ? "not_pending" : "auth_required"});
+    if (!sameRecovery()) return detachedResult();
     const recoveryKey = record.request_id + ":" + record.assistant_message_id;
     if (state.recoveryInFlight.has(recoveryKey)) return {status:"already_recovering"};
     const controller = existingController || makeRecoveryController(conversation, assistant);
@@ -8098,6 +8105,7 @@
       let result = null;
       if (typeof controller.replay === "function") {
         const replay = await controller.replay(record, Number(assistant.lastEventId || 0));
+        if (!sameRecovery()) return detachedResult();
         if (replay?.terminal === true) {
           result = replay;
           // A delivery.completed journal event is a terminal marker, not
@@ -8116,7 +8124,7 @@
         }
       }
       if (!result) result = await controller.resume(record);
-      if (!sameRecovery()) return {status:"auth_required"};
+      if (!sameRecovery()) return detachedResult();
       const status = String(result?.status || "recovery_failed");
       if (result?.terminal === true) {
         if (Array.isArray(result.references)) applyMessageReferences(assistant, result.references);
@@ -8155,7 +8163,7 @@
       }
       return result;
     } catch (error) {
-      if (!sameRecovery()) return {status:"auth_required"};
+      if (!sameRecovery()) return detachedResult();
       assistant.pending = !(error && error.name === "TypeError");
       assistant.recoveryStatus = assistant.pending ? "recovery_error" : "invalid_request";
       return {status:assistant.recoveryStatus};
@@ -8166,8 +8174,8 @@
         saveHistory();
         if (currentConversation()?.id === conversation.id) renderMessages();
         resizeComposer();
-        if (typeof drainPendingConversationDelta === "function") drainPendingConversationDelta();
       }
+      if (sameIdentity() && typeof drainPendingConversationDelta === "function") drainPendingConversationDelta();
     }
   }
 
@@ -9921,6 +9929,7 @@
         saveHistory();
         const recoveryController = state.recoveryController;
         void recoverPendingMessage(conversation, assistant, recoveryController).then((result) => {
+          if (result?.status === "not_pending") return;
           if (result?.status === "completed") toast("连接中断，已从服务端恢复最终回复。");
           else toast("连接已结束但未收到流结束标记；请求状态：" + recoveryStatusLabel(result?.status));
         });
@@ -9969,6 +9978,7 @@
         saveHistory();
         const recoveryController = state.recoveryController;
         void recoverPendingMessage(conversation, assistant, recoveryController).then((result) => {
+          if (result?.status === "not_pending") return;
           if (result?.status === "completed") toast("连接中断，已恢复服务端最终回复。");
           else if (result?.status === "cancelled") toast("请求已取消。");
           else if (result?.status === "completed_without_text") toast("请求已完成，但服务端没有可恢复的文本。");

@@ -64,6 +64,7 @@ async function send(chunks, close = true, onCancel = () => {}, scenario = {}) {
       remoteSyncReady:pluginScenario,storageKey:"user-a",
       remoteSyncInFlight:new Map(),remoteSyncTimers:new Map(),remoteSyncFingerprints:new Map(),
       recoveryInFlight: new Set(),
+      conversations:[conversation],
       nativeSnapshots: new Map(),
       pendingImages: [],
       pendingImagesConversationId: "",
@@ -514,8 +515,9 @@ test("keeps nonterminal recovery-unavailable turns pending for a later retry", a
     id:"message-recovery",role:"assistant",requestId:"req_12345678",
     pending:true,content:"partial",lastEventId:0,
   };
+  conversation.messages.push(assistant);
   const context = vm.createContext({
-    state:{recoveryInFlight:new Set()},
+    state:{recoveryInFlight:new Set(),conversations:[conversation]},
     MAX_ASSISTANT_MESSAGE_CHARS:assistantLimit,
     ASSISTANT_TRUNCATION_NOTICE:assistantNotice,
     limitAssistantText:productionLimit,
@@ -560,8 +562,9 @@ test("hydrates the authoritative answer snapshot after a replay terminal marker"
     pending:true,content:"",lastEventId:0,
   };
   let snapshotCalls = 0;
+  conversation.messages.push(assistant);
   const context = vm.createContext({
-    state:{recoveryInFlight:new Set()},
+    state:{recoveryInFlight:new Set(),conversations:[conversation]},
     MAX_ASSISTANT_MESSAGE_CHARS:assistantLimit,
     ASSISTANT_TRUNCATION_NOTICE:assistantNotice,
     limitAssistantText:productionLimit,
@@ -937,7 +940,7 @@ test("replay callbacks deliver new events before advancing the cursor", () => {
 test("a terminal replay marker without a retrievable final snapshot stays recoverable",async()=>{
   const assistant={id:"message-1",requestId:"req_replay_1234",content:"partial",pending:true,lastEventId:4};
   const conversation={id:"conversation-1",messages:[assistant]};
-  const ctx=vm.createContext({state:{recoveryInFlight:new Set()},currentConversation:()=>conversation,
+  const ctx=vm.createContext({state:{recoveryInFlight:new Set(),conversations:[conversation]},currentConversation:()=>conversation,
     saveHistory(){},renderMessages(){},resizeComposer(){},
   });
   const start=source.indexOf("  async function recoverPendingMessage(");
@@ -1285,7 +1288,7 @@ test("compacted completed replay returns existing citations even if the UI event
   const start=source.indexOf("  async function recoverPendingMessage(");
   const end=source.indexOf("  function assistantMessageForRequest(",start);
   const run=vm.runInNewContext(source.slice(start,end)+"\nrecoverPendingMessage",{
-    state:{recoveryInFlight:new Set(),user:{user_id:"test-owner"},storageKey:"test-owner-history"},
+    state:{recoveryInFlight:new Set(),user:{user_id:"test-owner"},storageKey:"test-owner-history",conversations:[conversation]},
     currentConversation:()=>conversation,saveHistory(){},renderMessages(){},resizeComposer(){},
     limitAssistantText:productionLimit,
     applyMessageReferences:(message,references)=>{message.references=references;},
@@ -1335,7 +1338,7 @@ test("nonterminal recovery read failure keeps original reply retryable without a
       return url.includes("/events?")?new Response("",{status:503}):response;
     }});
     const run=vm.runInNewContext(source.slice(start,end)+"\nrecoverPendingMessage",{
-      state:{recoveryInFlight:new Set(),user:{user_id:"test-owner"},storageKey:"test-owner-history"},
+      state:{recoveryInFlight:new Set(),user:{user_id:"test-owner"},storageKey:"test-owner-history",conversations:[conversation]},
       currentConversation:()=>conversation,saveHistory(){},renderMessages(){},resizeComposer(){},
     });
     const result=await run(conversation,assistant,controller);
@@ -1366,7 +1369,7 @@ test("failed recovery read followed by a verified completion reconciles text pro
   const unrelated={id:"conversation-2",messages:[other]};
   let active=unrelated;
   const requests=[];
-  const state={recoveryInFlight:new Set(),user:{user_id:"test-owner"},storageKey:"test-owner-history"};
+  const state={recoveryInFlight:new Set(),user:{user_id:"test-owner"},storageKey:"test-owner-history",conversations:[conversation,unrelated]};
   const refStart=source.indexOf("  function cleanToolReferenceText(");
   const refEnd=source.indexOf("  function referencesForMessage(",refStart);
   const applyStart=source.indexOf("  const messageReferenceRenderSignatures = new WeakMap();");
@@ -1409,4 +1412,55 @@ test("failed recovery read followed by a verified completion reconciles text pro
   assert.equal(assistant.references.length,1);
   assert.equal(requests.length,3);
   assert.ok(requests.every(([url,method])=>url.includes(assistant.requestId)&&method==="GET"));
+});
+
+test("late recovery callbacks cannot complete a deleted or replaced reply",async()=>{
+  for(const action of ["delete","replace","navigate"]){
+    const assistant={id:"msg_detached_123",role:"assistant",requestId:"req_detached_1234",
+      content:"pending text",pending:true,lastEventId:3};
+    const conversation={id:"conversation-1",messages:[assistant],updatedAt:"initial"};
+    const other={id:"conversation-2",messages:[]};
+    const state={user:{user_id:"owner"},storageKey:"owner-history",conversations:[conversation,other],recoveryInFlight:new Set()};
+    let active=conversation,handlers,finish,saves=0,renders=0,drains=0,events=0;
+    const controller={
+      replay:()=>new Promise(resolve=>{finish=resolve;}),
+      resume:async()=>{throw new Error("unexpected recovery read");},
+    };
+    const start=source.indexOf("  function makeRecoveryController(");
+    const end=source.indexOf("  function assistantMessageForRequest(",start);
+    const helpers=vm.runInNewContext(source.slice(start,end)+"\n({makeRecoveryController,recoverPendingMessage})",{
+      state,window:{Chat2APIStreamRecoveryV1:{create:options=>{handlers=options;return controller;}}},
+      currentConversation:()=>active,saveHistory(){saves++;},renderMessages(){renders++;},resizeComposer(){},
+      drainPendingConversationDelta(){drains++;},limitAssistantText:productionLimit,
+      consumeSseFrame(){events++;return false;},applyMessageReferences(){},
+    });
+    const pending=helpers.recoverPendingMessage(conversation,assistant);
+    assert.equal(typeof finish,"function");
+    active=other;
+    if(action==="delete")state.conversations=[other];
+    if(action==="replace")conversation.messages=[{...assistant}];
+    const previousSaves=saves,previousRenders=renders,previousUpdated=conversation.updatedAt;
+    handlers.onUpdate({request_id:assistant.requestId,assistant_message_id:assistant.id,
+      status:"running",last_event_id:4,partial_text_unverified:true,partial_text:"pending text extended"});
+    handlers.onEvent({request_id:assistant.requestId,assistant_message_id:assistant.id,id:5,event:"fixture",data:{}});
+    finish({status:"completed",terminal:true,response_text:"confirmed fixture"});
+    const result=await pending;
+    assert.equal(state.recoveryInFlight.size,0);
+    assert.equal(drains,1,"settling an own-account recovery releases the deferred sync gate");
+    if(action==="navigate"){
+      assert.equal(result.status,"completed");
+      assert.equal(assistant.content,"confirmed fixture");
+      assert.equal(assistant.pending,false);
+      assert.equal(events,1);
+    }else{
+      assert.equal(result.status,"not_pending","detached recovery must not claim completion");
+      assert.equal(assistant.content,"pending text");
+      assert.equal(assistant.lastEventId,3);
+      assert.equal(assistant.pending,true);
+      assert.equal(events,0);
+      assert.equal(saves,previousSaves);
+      assert.equal(renders,previousRenders);
+      assert.equal(conversation.updatedAt,previousUpdated);
+    }
+  }
 });
