@@ -277,6 +277,13 @@
         // A valid JSON scalar is not a valid journal event body, and must
         // not swallow a later authoritative terminal or advance its cursor.
         if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
+        // Generic owner-scoped snapshots carry explicit terminal status.
+        // Reject contradictory envelopes before they reach the UI or move
+        // its cursor; transport EOF and unknown states cannot close a turn.
+        if (eventName === "recovery.terminal" &&
+            (payload.terminal !== true || !TERMINAL.has(String(payload.status || "")))) return;
+        if (eventName === "replay.reset" &&
+            ((payload.terminal === true) !== TERMINAL.has(String(payload.status || "")))) return;
         try {
           notifyEvent(Object.freeze({
             ...safeRecord, id:eventId, event:eventName,
