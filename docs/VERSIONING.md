@@ -1,5 +1,12 @@
 # chat2api 版本契约
 
+## v0.22.494
+
+- #1210/#1479：.493 实机混合请求自然 error，刷新初期在 owner-scoped inert recovery projection 到达前普通 Markdown fallback 暂时呈现代码复制和引用链接。对非 pending、带 requestId、error/stalled 且没有成功渲染 verified-final 的 assistant，仅以明确未确认标签和逐字纯文本呈现部分正文，保留 tab checkpoint，不显示普通代码/消息复制、分享及独立引用链接；投影到达后仍按原结构显示。完成态、已验证原生终态、旧无 requestId 对话与普通重试保留。
+- 准确 .493 旧 renderMessages + 真实 Markdown 回归红，候选五组本地 Node 测试通过，GitHub-hosted Chromium、Firefox、WebKit 延迟投影 fixture 3/3 成功，PR CI/Smoke/Observer 全绿；这是自有客户端的前后状态回归，不是模型服务完整终态，权限、归属、终态和恢复接口不变。
+- .493 已验证 GHCR 不可变镜像真实部署和指定 Worker .493，真实混合 U 仅中断预览、表格/代码刷新后可恢复；当前仍未通过实际混合/代码完整终态。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.494；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.493
 
 - #1210/#1477：自有原生渲染器的混合内容代码块复制，显式 BR 视觉换行此前没有进入剪贴板，导致代码行连接。现在准确保留每处 BR 为 LF，保留其他字面文本和空白，不推断块分隔、不改变权限、终态/归属/ACK 或中断预览禁用复制规则。

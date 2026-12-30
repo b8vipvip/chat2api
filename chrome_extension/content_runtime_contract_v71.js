@@ -5,7 +5,7 @@
     try { chrome.runtime.onMessage.removeListener(prior.listener); } catch (_) {}
   }
 
-  const REQUIRED_BUNDLE = "0.22.493";
+  const REQUIRED_BUNDLE = "0.22.494";
   const REQUIRED_REVISION = 71;
 
   function snapshot() {
