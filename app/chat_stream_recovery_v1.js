@@ -325,6 +325,9 @@
             ...(payload.fallback_text_available === true && typeof payload.fallback_text === "string"
               ? {fallback_text:payload.fallback_text, fallback_text_available:true} : {}),
             ...(typeof payload.response_text === "string" ? {response_text:payload.response_text} : {}),
+            // Preserve references already present in the authoritative reset
+            // result, even if the optional event observer failed.
+            references:Array.isArray(payload.references) ? payload.references : [],
           };
         }
       }
