@@ -1434,6 +1434,24 @@
         messages.set(message.id, withMergedReferences(merged));
         return;
       }
+      // Metadata weight must not discard a longer matching preview at the
+      // same explicitly provisional, request-bound replay checkpoint.
+      if (localPending && serverPending
+          && message.role === "assistant" && existing.role === "assistant"
+          && /^req_[A-Za-z0-9_-]{8,120}$/.test(message.requestId || "")
+          && message.requestId === existing.requestId
+          && message.provisionalRecoveryText === true && existing.provisionalRecoveryText === true
+          && Number.isSafeInteger(message.lastEventId) && message.lastEventId > 0
+          && message.lastEventId === existing.lastEventId
+          && typeof message.content === "string" && typeof existing.content === "string"
+          && message.content !== existing.content) {
+        const longer = message.content.length > existing.content.length ? message : existing;
+        const shorter = longer === message ? existing : message;
+        if (shorter.content && longer.content.startsWith(shorter.content)) {
+          messages.set(message.id, withMergedReferences(longer));
+          return;
+        }
+      }
       if (messageContentWeight(message) > messageContentWeight(existing)) {
         messages.set(message.id, withMergedReferences(message));
       } else if (localToolWeight > serverToolWeight) {

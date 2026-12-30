@@ -1464,3 +1464,39 @@ test("equal pending snapshots merge the exact same body and cursor provenance on
   assert.notEqual(mergeConversation(row(completed),row(marked)).messages[0].provisionalRecoveryText,true);
   assert.equal(mergeConversation(row(completed),row(marked)).messages[0].content,"official");
 });
+
+test("same pending request checkpoint keeps its longer matching text independently of tool metadata",()=>{
+  const short={id:"reply",role:"assistant",requestId:"req_merge_body_123456",
+    content:"A😀",pending:true,recoveryStatus:"recovering",lastEventId:8,
+    provisionalRecoveryText:true,toolEvents:[{callId:"call_1",status:"completed",output:"metadata ".repeat(40)}]};
+  const long={...short,content:"A😀B",toolEvents:[]};
+  const row=message=>({id:"conv",messages:[message],serverRevision:2});
+  for(const [remote,local] of [[short,long],[long,short]]){
+    const result=mergeConversation(row(remote),row(local)).messages[0];
+    assert.equal(result.content,"A😀B");
+    assert.equal(result.lastEventId,8);
+    assert.equal(result.provisionalRecoveryText,true);
+    assert.equal(result.toolEvents[0].callId,"call_1");
+  }
+});
+
+test("preview prefix merge does not infer provenance or replace divergent or terminal text",()=>{
+  const short={id:"reply",role:"assistant",requestId:"req_merge_body_123456",
+    content:"A😀",pending:true,recoveryStatus:"recovering",lastEventId:8,
+    provisionalRecoveryText:true,toolEvents:[{callId:"call_1",status:"completed",output:"metadata ".repeat(40)}]};
+  const row=message=>({id:"conv",messages:[message],serverRevision:2});
+  for(const other of [
+    {...short,content:"A😀B",lastEventId:9,toolEvents:[]},
+    {...short,content:"A😀B",provisionalRecoveryText:false,toolEvents:[]},
+    {...short,content:"different",toolEvents:[]},
+  ]){
+    const result=mergeConversation(row(short),row(other)).messages[0];
+    assert.equal(result.content,"A😀");
+    assert.equal(result.provisionalRecoveryText,true);
+  }
+  const terminal={...short,pending:false,recoveryStatus:"completed",content:"final",provisionalRecoveryText:false};
+  const result=mergeConversation(row(terminal),row({...short,content:"A😀B"})).messages[0];
+  assert.equal(result.content,"final");
+  assert.equal(result.pending,false);
+  assert.notEqual(result.provisionalRecoveryText,true);
+});
