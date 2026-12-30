@@ -42,7 +42,7 @@ let fetchCalls=[],renders=0;
 const context={state,sessionStorage,document,limitAssistantText:String,
   currentConversation:()=>conversation,renderMessages:()=>renders++,toast:()=>{},
   fetch:async(url,options)=>{fetchCalls.push({url,options});return {ok:true,json:async()=>payload};},
-  applyMessageReferences(){},window:{},Date,JSON,Boolean,String,Array,Object,Number,Math};
+  applyMessageReferences(){},window:{},Date,JSON,Boolean,String,Array,Object,Number,Math,AbortController,setTimeout,clearTimeout};
 const api=vm.runInNewContext(extract('  const previewCacheKey =','  function consumeNativeSseFrame(')+
   extract('  function consumeSseFrame(','  function recoveryStatusLabel(')+
   '\n({interruptedTextCache,rememberFailedRecoveryPreview,renderFailedRecoveryPreview,consumeSseFrame})',context);
@@ -103,6 +103,8 @@ const api=vm.runInNewContext(extract('  const previewCacheKey =','  function con
   assert.equal(fetchCalls[0].url,"/api/user/chat/requests/"+rid+"/recovery");
   assert.equal(fetchCalls[0].options.method,"GET");
   assert.equal(fetchCalls[0].options.credentials,"same-origin");
+  assert.ok(fetchCalls[0].options.signal instanceof AbortSignal);
+  assert.equal(fetchCalls[0].options.signal.aborted,false);
   assert.equal(renders,1);
   assert.equal(api.interruptedTextCache("read-worker",conversation.id,rid),partial.slice(0,32000));
   // A previously opened callback cannot read/write after switching accounts.

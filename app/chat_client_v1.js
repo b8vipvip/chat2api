@@ -8949,8 +8949,9 @@
 
   function renderFailedRecoveryPreview(conversation, assistant) {
     const owner = state.user?.user_id, storageKey = state.storageKey, requestId = assistant?.requestId;
-    if (assistant.pending || !["error","cancelled","stalled"].includes(assistant.recoveryStatus) ||
-        !ownsFailedRecoveryPreview(conversation,assistant,owner,storageKey,requestId)) return null;
+    const sameFailure = () => !assistant.pending && ["error","cancelled","stalled"].includes(assistant.recoveryStatus)
+      && ownsFailedRecoveryPreview(conversation,assistant,owner,storageKey,requestId);
+    if (!sameFailure()) return null;
     const area = document.createElement("aside");
     area.className = "native-interrupted-preview";
     const text = interruptedTextCache("read-worker",conversation.id,requestId);
@@ -8978,22 +8979,24 @@
       load.className = "recovery-action";
       load.textContent = "查看已保存的未完成正文";
       load.addEventListener("click", async () => {
-        if (!ownsFailedRecoveryPreview(conversation,assistant,owner,storageKey,requestId)) return;
+        if (!sameFailure() || load.disabled) return;
         load.disabled = true;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(),10000);
         try {
           const response = await fetch("/api/user/chat/requests/" + encodeURIComponent(requestId) + "/recovery",
-            {method:"GET",credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}});
+            {method:"GET",credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"},signal:controller.signal});
+          if (controller.signal.aborted || !sameFailure()) return;
           const payload = await response.json();
-          if (!ownsFailedRecoveryPreview(conversation,assistant,owner,storageKey,requestId)) return;
+          if (controller.signal.aborted || !sameFailure()) return;
           if (!response.ok || payload?.request_id !== requestId ||
               !rememberFailedRecoveryPreview(conversation,assistant,payload,owner,storageKey)) {
             toast("暂无可恢复的未完成正文"); return;
           }
           if (currentConversation() === conversation) renderMessages();
         } catch {
-          if (ownsFailedRecoveryPreview(conversation,assistant,owner,storageKey,requestId))
-            toast("未完成正文暂时无法读取，可稍后重试");
-        } finally { load.disabled = false; }
+          if (sameFailure()) toast("未完成正文暂时无法读取，可稍后重试");
+        } finally { clearTimeout(timeout); load.disabled = false; }
       });
       area.appendChild(load);
     }
