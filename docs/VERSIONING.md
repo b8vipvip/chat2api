@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.507
+
+- #1210/#1505：自有 Web Chat 刷新及会话合并仅在请求身份相符时融合两侧回复；两条 assistant 具有同一 message ID 但明确 request ID 冲突时，保留原服务器行，防止正文、状态或元数据混淆。相同请求及旧无 ID 记录保留现有行为。
+- 精确 .506 隔离回归基线失败，候选 94/94 Node、语法检查、PR/main CI/Smoke/Observer 通过。未修改认证、终态/ACK、上游请求机制，真实混合完整终态仍未通过。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.507；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.506
 
 - #1210/#1503：自有 Web Chat 回放 HTTP 成功但 reader 获取异常时，不再将原请求误判为 invalid_request。结束本次 GET，记为非终态 transport 问题，保留原有 owner-scoped snapshot GET；合法完成、无效响应保留 pending、不同请求身份拒绝。
