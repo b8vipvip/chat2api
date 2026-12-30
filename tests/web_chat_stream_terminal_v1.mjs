@@ -1147,3 +1147,62 @@ test("retains only an already received, read-only native preview after an author
     assert.equal(result.misses,0);
   }
 });
+
+// Mixed interruption can expose an initial prefix and then a longer, divergent
+// unverified checkpoint. Length alone cannot prove either text is canonical.
+test("provisional replay snapshots preserve the existing exact prefix",()=>{
+  const start=source.indexOf("  function consumeSseFrame(");
+  const end=source.indexOf("  function recoveryStatusLabel(",start);
+  const parser=vm.runInNewContext(source.slice(start,end)+"\nconsumeSseFrame",{
+    appendDelta:(row,value)=>{row.content+=String(value||"");},limitAssistantText:productionLimit,Number,JSON,Array,String,Object,
+  });
+  const prefix="493-U 验收",row={content:prefix,lastEventId:10,provisionalRecoveryText:true};
+  const frame=(id,event,data)=>`id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  assert.equal(parser(frame(11,"recovery.partial.snapshot",{partial_text_unverified:true,partial_text:"-U 验收\n| Item | Result |"}),row),false);
+  assert.equal(row.content,prefix,"a longer divergent snapshot must not silently replace previously shown text");
+  assert.equal(row.lastEventId,11,"validated divergent evidence still advances its replay cursor once");
+  parser(frame(12,"replay.reset",{status:"running",partial_text_unverified:true,partial_text:"494-U 验收"}),row);
+  assert.equal(row.content,prefix,"same-length but different reset is not replacement evidence");
+  parser(frame(13,"recovery.partial.snapshot",{partial_text_unverified:true,partial_text:"493-U"}),row);
+  assert.equal(row.content,prefix,"shorter prefix cannot regress visible text");
+  parser(frame(14,"recovery.partial.snapshot",{partial_text_unverified:true,partial_text:prefix+"\nmore"}),row);
+  assert.equal(row.content,prefix+"\nmore");assert.equal(row.provisionalRecoveryText,true);
+  parser(frame(15,"delivery.delta",{delta:"authoritative final"}),row);
+  assert.equal(row.content,"authoritative final");assert.equal(row.provisionalRecoveryText,false);
+  assert.equal(parser(frame(16,"delivery.completed",{}),row),true);
+});
+
+test("polling accepts only exact provisional extensions and reconciles authoritative delivery",()=>{
+  const assistant={id:"fixture-message",requestId:"req_fixture_prefix",content:"",pending:true,lastEventId:0};
+  const conversation={id:"fixture-conversation",messages:[assistant]};
+  const state={user:{user_id:"a"},storageKey:"fixture-owner-a",conversations:[conversation]};
+  let handlers;
+  const ctx=vm.createContext({state,window:{Chat2APIStreamRecoveryV1:{create:o=>{handlers=o;return {};}}},
+    appendDelta:(row,v)=>{row.content+=String(v||"");},limitAssistantText:productionLimit,
+    saveHistory(){},currentConversation:()=>conversation,renderMessages(){},Number,JSON,Array,String,Object});
+  const sseStart=source.indexOf("  function consumeSseFrame(");
+  const sseEnd=source.indexOf("  function recoveryStatusLabel(",sseStart);
+  const start=source.indexOf("  function makeRecoveryController(");
+  const end=source.indexOf("  async function recoverPendingMessage(",start);
+  vm.runInContext(source.slice(sseStart,sseEnd)+"\n"+source.slice(start,end)+"\nmakeRecoveryController",ctx)(conversation,assistant);
+  const update=(text,id)=>({request_id:assistant.requestId,assistant_message_id:assistant.id,status:"running",terminal:false,partial_text_unverified:true,partial_text:text,last_event_id:id});
+  handlers.onUpdate(update("493-U 验收",1));
+  assert.equal(assistant.content,"493-U 验收");
+  assert.equal(assistant.provisionalRecoveryText,true,"poll-derived unverified content must be explicitly provisional");
+  handlers.onUpdate(update("-U 验收\nlonger conflicting checkpoint",2));
+  assert.equal(assistant.content,"493-U 验收");
+  assert.equal(assistant.lastEventId,2);
+  handlers.onUpdate(update("493-U 验收\nmore",3));
+  assert.equal(assistant.content,"493-U 验收\nmore");
+  state.storageKey="other-owner-history";
+  handlers.onUpdate(update("493-U 验收\nmore\nforbidden owner",4));
+  assert.equal(assistant.content,"493-U 验收\nmore");assert.equal(assistant.lastEventId,3);
+  state.storageKey="fixture-owner-a";
+  handlers.onEvent({request_id:assistant.requestId,assistant_message_id:assistant.id,id:5,event:"delivery.delta",data:{delta:"canonical body"}});
+  assert.equal(assistant.content,"canonical body","authoritative delivery replaces, not appends to, provisional polling text");
+  assert.equal(assistant.provisionalRecoveryText,false);
+  assistant.provisionalRecoveryText=true;
+  handlers.onUpdate({...update("irrelevant provisional",6),status:"completed",terminal:true,response_text:"canonical completed body"});
+  assert.equal(assistant.content,"canonical completed body");
+  assert.equal(assistant.provisionalRecoveryText,false);
+});

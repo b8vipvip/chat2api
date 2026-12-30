@@ -7796,9 +7796,11 @@
       }
       if (event.partial_text_unverified === true && typeof event.partial_text === "string") {
         const candidate = limitAssistantText(event.partial_text);
-        // Worker and delivery snapshots are unverified candidates. Never let
-        // a shorter replay page overwrite progress already shown to the user.
-        if (candidate.length > String(assistant.content || "").length) {
+        // Worker and delivery snapshots are unverified candidates. Length
+        // alone cannot establish identity; extend only the exact visible
+        // prefix. Divergent evidence remains in the owner-scoped journal.
+        const current=String(assistant.content || "");
+        if (candidate.length > current.length && candidate.startsWith(current)) {
           assistant.content = candidate;
           assistant.provisionalRecoveryText = true;
         }
@@ -7868,7 +7870,8 @@
         && typeof event.partial_text === "string"
       ) {
         const candidate = limitAssistantText(event.partial_text);
-        if (candidate.length >= String(assistant.content || "").length) {
+        const current=String(assistant.content || "");
+        if (candidate.length >= current.length && candidate.startsWith(current)) {
           assistant.content = candidate;
           assistant.provisionalRecoveryText = true;
         }
@@ -7975,6 +7978,7 @@
         }
         if (update.status === "completed" && update.terminal === true && typeof update.response_text === "string") {
           assistant.content = limitAssistantText(update.response_text);
+          assistant.provisionalRecoveryText = false;
         } else if (update.terminal === true && update.partial_text_unverified === true
             && ["error","cancelled","stalled"].includes(update.status)) {
           if (typeof rememberFailedRecoveryPreview === "function")
@@ -7985,11 +7989,16 @@
         } else if (update.status === "stalled" && update.terminal === true
             && typeof update.partial_text === "string" && update.partial_text) {
           assistant.content = limitAssistantText(update.partial_text);
-        } else if (update.partial_text_unverified === true
-            && typeof update.partial_text === "string" && update.partial_text.length > assistant.content.length) {
-          // Show durable Worker/delivery progress during the restart grace,
-          // but keep it explicitly provisional until terminal reconciliation.
-          assistant.content = limitAssistantText(update.partial_text);
+        } else if (update.partial_text_unverified === true && typeof update.partial_text === "string") {
+          // Polling and SSE replay share the same provisional-text rule:
+          // only exact prefix growth may change what is already shown, and
+          // canonical delivery must replace that provisional text, not append.
+          const candidate=limitAssistantText(update.partial_text);
+          const current=String(assistant.content || "");
+          if(candidate.length>current.length && candidate.startsWith(current)) {
+            assistant.content=candidate;
+            assistant.provisionalRecoveryText=true;
+          }
         }
         saveHistory();
         if (currentConversation()?.id === conversation.id) renderMessages();
