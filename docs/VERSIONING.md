@@ -1,5 +1,12 @@
 # chat2api 版本契约
 
+## v0.22.495
+
+- #1210/#1481：自有 Web Chat 客户端未确认 SSE replay snapshot/reset 及 recovery polling 不能仅凭较长/等长正文覆盖已有前缀。只有与已经显示文本精确前缀一致的候选才增长；分歧证据仍留 owner-scoped journal，不推断补齐缺失文本。轮询接受的未确认增长明确标记 provisional，正式 delivery 替换而非拼接，completed 正式正文清除标记。
+- 准确 .494 旧 consumeSseFrame 与 makeRecoveryController 两个合成回归红，候选 31/31 SSE及四组关联 Node 全过、PR CI/Smoke/Observer 成功。cursor、归属、权限、terminal 门与原生恢复协议不变。仅为自有客户端修复，不断言真实 U 前缀缺失必由此路径引起，也不宣称实际混合/代码原生完整终态通过。
+- .494 真实 Server/指定 Worker .494、GHCR 镜像、既有 U 刷新后中断结构恢复与复制/分享隔离已核验；真实原生完整终态仍待验证。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.495；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.494
 
 - #1210/#1479：.493 实机混合请求自然 error，刷新初期在 owner-scoped inert recovery projection 到达前普通 Markdown fallback 暂时呈现代码复制和引用链接。对非 pending、带 requestId、error/stalled 且没有成功渲染 verified-final 的 assistant，仅以明确未确认标签和逐字纯文本呈现部分正文，保留 tab checkpoint，不显示普通代码/消息复制、分享及独立引用链接；投影到达后仍按原结构显示。完成态、已验证原生终态、旧无 requestId 对话与普通重试保留。
