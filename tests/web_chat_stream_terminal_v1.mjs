@@ -1319,3 +1319,38 @@ test("terminal reset references tolerate absent or nonarray metadata without cha
     assert.equal(result.references.length,0);
   }
 });
+
+test("nonterminal recovery read failure keeps original reply retryable without a new request",async()=>{
+  const api=vm.runInNewContext(recoverySource+"\nwindow.Chat2APIStreamRecoveryV1",
+    {window:{},AbortController,TextDecoder,setTimeout,clearTimeout});
+  const start=source.indexOf("  async function recoverPendingMessage(");
+  const end=source.indexOf("  function assistantMessageForRequest(",start);
+  const runOne=async({response,status,pending})=>{
+    const assistant={id:"msg_failed_read_123",role:"assistant",requestId:"req_failed_read_1234",
+      pending:true,content:"already received",lastEventId:3};
+    const conversation={id:"conversation",messages:[assistant]};
+    const requests=[];
+    const controller=api.create({fetcher:async(url,options)=>{
+      requests.push([url,options.method]);
+      return url.includes("/events?")?new Response("",{status:503}):response;
+    }});
+    const run=vm.runInNewContext(source.slice(start,end)+"\nrecoverPendingMessage",{
+      state:{recoveryInFlight:new Set(),user:{user_id:"test-owner"},storageKey:"test-owner-history"},
+      currentConversation:()=>conversation,saveHistory(){},renderMessages(){},resizeComposer(){},
+    });
+    const result=await run(conversation,assistant,controller);
+    assert.equal(result.status,status);
+    assert.equal(result.terminal,false);
+    assert.equal(assistant.pending,pending,status+" must preserve its intended recovery state");
+    assert.equal(assistant.recoveryStatus,status);
+    assert.equal(assistant.content,"already received");
+    assert.equal(assistant.lastEventId,3);
+    assert.equal(requests.length,2);
+    assert.ok(requests.every(([url,method])=>url.includes(assistant.requestId)&&method==="GET"));
+  };
+  await runOne({response:new Response("{",{status:200}),status:"invalid_response",pending:true});
+  await runOne({response:new Response("",{status:422}),status:"recovery_failed",pending:true});
+  await runOne({response:new Response("",{status:403}),status:"auth_required",pending:true});
+  await runOne({response:new Response("",{status:404}),status:"not_found",pending:false});
+  await runOne({response:new Response(JSON.stringify({request_id:"req_another_request_1234",status:"completed",terminal:true,response_text_available:true,response_text:"must not display"})),status:"request_mismatch",pending:false});
+});
