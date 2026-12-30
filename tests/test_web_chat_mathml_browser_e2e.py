@@ -327,3 +327,86 @@ def test_mode1_mixed_native_code_copy_preserves_explicit_line_breaks(engine_name
             assert page.evaluate("window.fixtureCopy") == expected
         finally:
             browser.close()
+
+
+@pytest.mark.parametrize("engine_name", ["chromium", "firefox", "webkit"])
+def test_mode1_interrupted_fallback_is_inert_before_native_hydration(engine_name: str) -> None:
+    """Run the production renderMessages/presenters with a delayed synthetic recovery tree."""
+    assets = Path(__file__).resolve().parents[1] / "app"
+    source = (assets / "chat_client_v1.js").read_text(encoding="utf-8")
+    start = source.index("  function appendTabInterruptedPreview(")
+    end = source.index("  function syncSidebarNav(", start)
+    component = source[start:end]
+    origin = "http://127.0.0.1:8765"
+    text = "partial marker\n\n```python\nx = 1\nprint(x)\n```\n\n[unconfirmed link](https://example.org/preview)"
+    checkpoint = "493-U recovered original\n" + text
+    projection = {
+        "version": 1, "revision": 1, "finality": "live-provisional", "interrupted_preview": True,
+        "assets": [], "files": [], "root": {"tag": "div", "children": [
+            {"tag": "p", "text": "493-U recovered original"},
+            {"tag": "table", "children": [{"tag": "tbody", "children": [
+                {"tag": "tr", "children": [{"tag": "td", "text": "Table cell"}]},
+            ]}]},
+            {"tag": "pre", "children": [{"tag": "code", "text": "x = 1\nprint(x)"}]},
+        ]},
+    }
+    with sync_playwright() as playwright:
+        browser = getattr(playwright, engine_name).launch(
+            headless=True, args=["--no-sandbox"] if engine_name == "chromium" else [],
+        )
+        try:
+            page = browser.new_page()
+            page.route(origin + "/fixture", lambda route: route.fulfill(
+                content_type="text/html", body='<main id="chatScreen"><div id="messages"></div></main>',
+            ))
+            page.goto(origin + "/fixture")
+            page.add_style_tag(path=str(assets / "chat_client_v1.css"))
+            page.add_script_tag(path=str(assets / "chat_renderer_v2.js"))
+            page.add_script_tag(path=str(assets / "chat_native_renderer_v1.js"))
+            # Only unrelated shell/storage/network operations are fixture
+            # stubs. The production message renderer and both presenters
+            # execute on real browser DOM nodes. No external provider calls.
+            page.evaluate("""({component,text,checkpoint}) => {
+              const message={id:'fixture-message',role:'assistant',requestId:'req_fixture_493_U',
+                pending:false,recoveryStatus:'error',content:text};
+              const conversation={id:'fixture-conversation',messages:[message]};
+              const state={storageKey:'fixture-owner',nativeSnapshots:new Map(),streaming:false};
+              let snapshot=null;
+              const $=id=>document.getElementById(id), currentConversation=()=>conversation;
+              const shouldAutoScroll=()=>false,showOnly=()=>{},nativeSnapshotForMessage=()=>snapshot;
+              const referencesForMessage=()=>[], nativePlaybackOptions=()=>null,recoveryStatusLabel=s=>s;
+              const interruptedTextCache=(op,c,r)=>op==='read'&&c===conversation.id&&r===message.requestId?checkpoint:'';
+              const createThinkingSummaryNode=()=>null,buildPluginResumeEvidence=()=>[],renderToolActivity=()=>{};
+              const renderStandaloneMessageReferences=body=>{const a=document.createElement('a');a.href='https://example.org/source';a.textContent='Unconfirmed source';body.append(a);};
+              const reconcileMessageArticles=(root,articles)=>root.replaceChildren(...articles);
+              const ensureNativeSnapshotObserver=()=>null,observeNativeSnapshotArticle=()=>{},hydrateNativeSnapshotsNearViewport=()=>{};
+              const bindNativeSnapshotScrollPruning=()=>{},pruneActiveNativeSnapshots=()=>false;
+              const nativeSnapshotCanDeferLayout=()=>false,nativeSnapshotCanEvict=()=>false;
+              const render=eval('(function(){'+component+'\\nreturn renderMessages;})()');
+              window.fixtureHydrate=tree=>{snapshot=tree;render();};
+              window.fixtureComplete=()=>{message.recoveryStatus='completed';snapshot=null;render();};
+              render();
+            }""", {"component": component, "text": text, "checkpoint": checkpoint})
+            body = page.locator(".message-body")
+            assert "未确认完整" in body.inner_text()
+            assert text in body.text_content()
+            assert checkpoint in body.text_content()
+            assert body.locator("a, .code-copy, .native-code-copy").count() == 0
+            assert page.get_by_role("button", name="复制", exact=True).count() == 0
+            assert page.get_by_role("button", name="分享回复", exact=True).count() == 0
+            assert page.get_by_role("button", name="重新生成此回复", exact=True).count() == 1
+            # A separate browser task supplies the inert native tree only
+            # after the pre-hydration assertions have completed.
+            page.evaluate("tree=>window.fixtureHydrate(tree)", projection)
+            assert body.locator("table td").inner_text() == "Table cell"
+            assert body.locator("pre code").text_content() == "x = 1\nprint(x)"
+            assert "未确认完整" in body.inner_text()
+            assert body.locator("a, .code-copy, .native-code-copy").count() == 0
+            assert page.get_by_role("button", name="复制", exact=True).count() == 0
+            # An independently completed canonical text reply remains normal.
+            page.evaluate("window.fixtureComplete()")
+            assert body.locator(".code-copy").count() == 1
+            assert page.get_by_role("button", name="复制", exact=True).count() == 1
+            assert page.get_by_role("button", name="分享回复", exact=True).count() == 1
+        finally:
+            browser.close()

@@ -3049,6 +3049,28 @@
     body.appendChild(panel);
   }
 
+  function renderInterruptedFallback(body,primaryContent,tabText) {
+    // Until the separately authenticated native recovery projection arrives,
+    // saved partial Markdown is evidence, not an actionable answer. Preserve
+    // the original text verbatim; do not create code-copy, links or media.
+    const status=document.createElement("div");
+    status.className="native-delivery-state";
+    const primary=typeof primaryContent==="string" ? primaryContent : "";
+    const hasText=Boolean(primary.trim() || (typeof tabText==="string" && tabText.trim()));
+    status.textContent=hasText
+      ? "请求中断 · 下方是未确认完整的回复预览"
+      : "请求中断 · 暂无可显示的未完成正文，未确认完整";
+    body.appendChild(status);
+    if(primary) {
+      const preview=document.createElement("div");
+      preview.style.whiteSpace="pre-wrap";
+      preview.style.overflowWrap="anywhere";
+      preview.textContent=primary;
+      body.appendChild(preview);
+    }
+    appendTabInterruptedPreview(body,primary,tabText);
+  }
+
   function renderMessages() {
     const screen = $("chatScreen");
     const previousScrollTop = screen.scrollTop;
@@ -3146,6 +3168,7 @@
       const body = document.createElement("div");
       body.className = "message-body";
       let nativeRendered = false;
+      let interruptedUnverified = false;
       if (message.role === "user") {
         const text = messageText(message);
         if (text) {
@@ -3229,16 +3252,20 @@
           body.setAttribute("data-chat2api-native-render-finality",nativeSnapshot.finality);
           body.setAttribute("data-chat2api-native-render-revision",String(nativeSnapshot.revision));
         }
+        interruptedUnverified=Boolean(message.role==="assistant" && message.requestId && !message.pending &&
+          ["error","stalled"].includes(message.recoveryStatus) &&
+          (!nativeRendered || nativeSnapshot?.finality!=="verified-final"));
         if (!nativeRendered) {
-          const renderer = window.Chat2APISafeRenderer;
-          if (renderer && typeof renderer.renderMarkdown === "function") {
-            renderer.renderMarkdown(body,message.content,messageReferences);
-          }
-          else body.textContent = message.content;
-          if (!message.pending && ["error","stalled"].includes(message.recoveryStatus) && message.requestId &&
-              typeof interruptedTextCache === "function") {
-            const text=interruptedTextCache("read",conversation.id,message.requestId);
-            appendTabInterruptedPreview(body,message.content,text);
+          if(interruptedUnverified) {
+            const text=typeof interruptedTextCache==="function"
+              ? interruptedTextCache("read",conversation.id,message.requestId) : "";
+            renderInterruptedFallback(body,message.content,text);
+          } else {
+            const renderer = window.Chat2APISafeRenderer;
+            if (renderer && typeof renderer.renderMarkdown === "function") {
+              renderer.renderMarkdown(body,message.content,messageReferences);
+            }
+            else body.textContent = message.content;
           }
           if (!message.pending && message.recoveryStatus === "completed" &&
               message.requestId && !String(message.content || "").trim() && !message.toolEvents?.length) {
@@ -3255,7 +3282,7 @@
         const thinkingSummaryNode = createThinkingSummaryNode(message);
         if (thinkingSummaryNode) body.insertBefore(thinkingSummaryNode, body.firstChild);
         renderToolActivity(body,message);
-        if (!nativeRendered) renderStandaloneMessageReferences(body,message);
+        if (!nativeRendered && !interruptedUnverified) renderStandaloneMessageReferences(body,message);
       }
       if (state.streaming && message.id === state.streamingMessageId) {
         const caret = document.createElement("span");
@@ -3307,7 +3334,7 @@
         }
         catch { toast("无法访问剪贴板"); }
       });
-      actions.appendChild(copy);
+      if(!interruptedUnverified)actions.appendChild(copy);
       if(message.role==='assistant' && !message.pending){
         const paths={
           copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
@@ -3330,7 +3357,7 @@
         function updateFeedback(){const value=currentFeedback();up.setAttribute('aria-pressed',String(value==='up'));down.setAttribute('aria-pressed',String(value==='down'));}
         updateFeedback();
         const speak=action('speak','朗读',()=>toggleMessageReadAloud(message));speak.dataset.readAloudId=message.id;
-        action('share','分享回复',()=>showMessageShareDialog(conversation,message));
+        if(!interruptedUnverified)action('share','分享回复',()=>showMessageShareDialog(conversation,message));
         const retryUser=()=>typeof retryUserForMessage==="function"?retryUserForMessage(conversation,message):null;
         const canRetry=()=>!state.streaming&&!state.voiceActive&&currentConversation()?.id===conversation.id
           &&!!retryUser()&&!state.selectedPlugins?.length&&!state.pendingImages?.length&&!state.pendingFiles?.length;

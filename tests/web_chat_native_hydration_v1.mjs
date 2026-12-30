@@ -873,3 +873,94 @@ console.log("Interrupted sidecar hydrates the owner-scoped archive exactly once"
   assert.equal(body.children[0].children[1].textContent,hostile,"never parse preview HTML or restore controls");
   assert.equal(body.children[0].children[1].children.length,0);
 }
+
+// Exercise actual renderMessages and the real Markdown presenter before an
+// owner-scoped native recovery response arrives. This is the .493 mixed
+// error/reload window, not a simulated successful native terminal.
+{
+  class FixtureNode {
+    constructor(tagName, text="") {
+      this.tagName=tagName;this.nodeType=tagName==="#text"?3:1;this._text=String(text);
+      this.childNodes=[];this.style={};this.attributes={};this.dataset={};this.className="";
+      this.classList={add:name=>{if(!this.className.split(/\s+/).includes(name))this.className+=` ${name}`;},
+        contains:name=>this.className.split(/\s+/).includes(name),remove:name=>{this.className=this.className.split(/\s+/).filter(x=>x!==name).join(" ");}};
+    }
+    get children(){return this.childNodes.filter(n=>n.nodeType===1);}
+    get textContent(){return this._text+this.childNodes.map(n=>n.textContent).join("");}
+    set textContent(value){this._text=String(value);this.childNodes=[];}
+    appendChild(child){child.parentElement=this;this.childNodes.push(child);return child;}
+    append(...children){children.forEach(n=>this.appendChild(n));}
+    insertBefore(child,before){const i=this.childNodes.indexOf(before);if(i<0)return this.appendChild(child);this.childNodes.splice(i,0,child);return child;}
+    replaceChildren(...children){this._text="";this.childNodes=[];this.append(...children);}
+    setAttribute(name,value){this.attributes[name]=String(value);}
+    getAttribute(name){return Object.hasOwn(this.attributes,name)?this.attributes[name]:null;}
+    removeAttribute(name){delete this.attributes[name];}
+    addEventListener(){}
+    querySelectorAll(selector){const matches=selector.split(",").map(x=>x.trim());return this.children.flatMap(n=>[
+      ...(matches.some(x=>x[0]==="."?n.className.split(/\s+/).includes(x.slice(1)):n.tagName===x)?[n]:[]),...n.querySelectorAll(selector)]);}
+    querySelector(selector){return this.querySelectorAll(selector)[0]||null;}
+  }
+  const doc={baseURI:"https://fixture.example/",body:new FixtureNode("body"),
+    createElement:tag=>new FixtureNode(tag),createTextNode:t=>new FixtureNode("#text",t),
+    querySelector:()=>null,querySelectorAll:()=>[],addEventListener(){}};
+  const win={location:{origin:"https://fixture.example"},addEventListener(){}};
+  const root=new FixtureNode("main"),screen={scrollTop:0,scrollHeight:0};
+  const text="partial marker\n\n| Item | Result |\n| --- | --- |\n| U | OK |\n\n```python\nx = 1\nprint(x)\n```\n\n[unconfirmed link](https://example.org/preview)";
+  const requestId="req_fixture_493_U",tabText="493-U recovered original\n"+text;
+  const message={id:"assistant-fixture",role:"assistant",requestId,pending:false,recoveryStatus:"error",content:text};
+  const conversation={id:"fixture-conversation",messages:[message]};
+  let snapshot=null,refsRendered=0;
+  const state={storageKey:"fixture-owner",nativeSnapshots:new Map(),streaming:false,forceScrollToBottom:false};
+  const env={window:win,document:doc,URL,Set,Map,WeakMap,state,
+    $:name=>name==="messages"?root:screen,shouldAutoScroll:()=>false,currentConversation:()=>conversation,
+    showOnly(){},nativeSnapshotForMessage:()=>snapshot,referencesForMessage:()=>[],
+    nativePlaybackOptions:()=>null,recoveryStatusLabel:s=>s,interruptedTextCache:(op,c,r)=>op==="read"&&c===conversation.id&&r===requestId?tabText:"",
+    createThinkingSummaryNode:()=>null,buildPluginResumeEvidence:()=>[],renderToolActivity(){},renderStandaloneMessageReferences(b){refsRendered++;const a=doc.createElement("a");a.textContent="unconfirmed source";b.appendChild(a);},
+    localStorage:{getItem:()=>null},reconcileMessageArticles:(r,items)=>r.replaceChildren(...items),
+    ensureNativeSnapshotObserver:()=>null,observeNativeSnapshotArticle(){},hydrateNativeSnapshotsNearViewport(){},
+    bindNativeSnapshotScrollPruning(){},pruneActiveNativeSnapshots:()=>false,nativeSnapshotCanDeferLayout:()=>false,nativeSnapshotCanEvict:()=>false};
+  vm.runInNewContext(readFileSync("app/chat_renderer_v2.js","utf8"),env);
+  vm.runInNewContext(readFileSync("app/chat_native_renderer_v1.js","utf8"),env);
+  const start=source.indexOf("  function appendTabInterruptedPreview(");
+  const end=source.indexOf("  function syncSidebarNav(",start);
+  const render=vm.runInNewContext(source.slice(start,end)+"\nrenderMessages",env);
+  const body=()=>root.querySelector(".message-body");
+  const buttons=()=>root.querySelectorAll("button").map(n=>n.getAttribute("aria-label")||n.textContent);
+  render();
+  assert.equal(body().querySelectorAll(".code-copy").length,0,"error fallback before hydration must not expose the ordinary Markdown code-copy action");
+  assert.equal(body().querySelectorAll("a").length,0,"unconfirmed markdown and standalone citations must be inert");
+  assert.match(body().textContent,/未确认完整/);
+  assert.ok(body().textContent.includes(text),"partial archive remains readable verbatim");
+  assert.ok(body().textContent.includes(tabText),"tab-only checkpoint remains readable, not a final answer");
+  assert.equal(refsRendered,0);
+  assert(!buttons().includes("复制"));assert(!buttons().includes("分享回复"));
+  assert(buttons().includes("重新生成此回复"));
+
+  // The same message may be re-rendered when the inert projection arrives.
+  // Missing, empty and stalled fallback cases are independent of the cache.
+  snapshot={version:1,revision:1,finality:"live-provisional",interrupted_preview:true,assets:[],files:[],
+    root:{tag:"div",children:[{tag:"p",text:"493-U recovered original"},{tag:"pre",children:[{tag:"code",text:"x = 1\nprint(x)"}]}]}};
+  render();
+  assert.equal(body().querySelectorAll("pre").length,1);
+  assert.equal(body().querySelectorAll(".native-code-copy").length,0);
+  assert.match(body().textContent,/未确认完整/);
+  assert(!buttons().includes("复制"));assert(!buttons().includes("分享回复"));
+  snapshot=null;message.recoveryStatus="stalled";message.content="";render();
+  assert.match(body().textContent,/未确认完整/);
+  assert.ok(body().textContent.includes(tabText));
+  message.requestId="req_fixture_no_cache";render();
+  assert.match(body().textContent,/暂无可显示的未完成正文/);
+  assert(!buttons().includes("复制"));
+  message.requestId=requestId;message.content=text;
+  // Normal final/statusless legacy answers retain normal actions and markup.
+  message.recoveryStatus="completed";render();
+  assert.equal(body().querySelectorAll(".code-copy").length,1);
+  assert(buttons().includes("复制"));assert(buttons().includes("分享回复"));
+  snapshot={version:1,revision:2,finality:"verified-final",assets:[],files:[],root:{tag:"pre",children:[{tag:"code",text:"x = 1\nprint(x)"}]}};
+  render();
+  assert.equal(body().querySelectorAll(".native-code-copy").length,1,"verified-final native code copy remains available");
+  assert(buttons().includes("复制"));assert(buttons().includes("分享回复"));
+  snapshot=null;message.recoveryStatus="error";message.requestId="";render();
+  assert.equal(body().querySelectorAll(".code-copy").length,1,"unrelated legacy conversation without a request identity is unchanged");
+  assert(buttons().includes("复制"));
+}
