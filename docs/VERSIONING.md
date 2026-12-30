@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.504
+
+- #1210/#1499：自有 Web Chat 恢复回调只作用于仍属于原会话和消息集合的对象；已确认删除或已替换的目标不再写入、渲染或误报完成，正常活动会话导航不影响原回复，deferred sync gate 正常释放。不改身份、权限、终态或外部传输。
+- 精确 .503 隔离回归基线失败；候选 91/91 Node、语法检查与 PR/main CI/Smoke/Observer 通过。没有真实会话删除或新外部模型请求，真实混合完整终态仍未通过。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.504；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.503
 
 - #1210/#1497：自有 Web Chat 原有已验证 completed 终态且 response_text 为字符串时，直接恢复分支清理 live provisionalRecoveryText 标记，即使可选 UI observer 未执行；不改终态判据、身份、授权及安全门。
