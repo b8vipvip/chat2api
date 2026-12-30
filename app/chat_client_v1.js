@@ -8135,9 +8135,10 @@
             && typeof result.fallback_text === "string" && result.fallback_text) {
           assistant.content = limitAssistantText(result.fallback_text);
         }
-      } else if (["recovery_timeout", "polling_stopped", "auth_required", "recovery_unavailable"].includes(status)) {
-        // An unknown Broker lease is not a terminal result. A Worker outbox may
-        // still reconcile it later, so keep the turn pending and allow a retry.
+      } else if (["recovery_timeout", "polling_stopped", "auth_required", "recovery_unavailable",
+          "invalid_response", "recovery_failed"].includes(status)) {
+        // A failed or invalid recovery read is not an authoritative terminal
+        // result. Keep the original request and the explicit recovery action.
         assistant.pending = true;
         assistant.recoveryStatus = status;
       } else {
