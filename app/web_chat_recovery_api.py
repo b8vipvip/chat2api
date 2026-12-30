@@ -590,6 +590,7 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                 recovering_after_restart = latest_status == "recovering"
                 replay_running = latest_status in {"queued", "running"}
                 recovery_partial_sent = False
+                legacy_worker_snapshot_sent = False
                 for item in events:
                     sequence = int(item.get("id") or 0)
                     if sequence <= cursor:
@@ -651,12 +652,32 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                             payload = {}
                     elif event_type == "worker.delta":
                         if replay_running and isinstance(payload.get("delta"), str):
-                            event_type = "recovery.delta"
-                            payload = {
-                                "delta": payload["delta"],
-                                "offset": payload.get("offset"),
-                                "partial_text_unverified": True,
-                            }
+                            offset = payload.get("offset")
+                            if type(offset) is int and 0 <= offset <= 9_007_199_254_740_991:
+                                event_type = "recovery.delta"
+                                payload = {
+                                    "delta": payload["delta"],
+                                    "offset": offset,
+                                    "partial_text_unverified": True,
+                                }
+                            else:
+                                # Old journal rows lack an exact UTF-16 offset.
+                                # Do not make the browser guess where a suffix
+                                # belongs after reload. Project one bounded
+                                # owner-scoped Worker snapshot per replay page;
+                                # retain the original event cursors.
+                                event_type = "cursor"
+                                payload = {}
+                                if not legacy_worker_snapshot_sent:
+                                    legacy_worker_snapshot_sent = True
+                                    snapshot = await journal.snapshot(request_id, key_id)
+                                    partial_text = _best_partial_text(snapshot.get("worker_partial_text"))
+                                    if partial_text:
+                                        event_type = "recovery.partial.snapshot"
+                                        payload = {
+                                            "partial_text": partial_text,
+                                            "partial_text_unverified": True,
+                                        }
                         else:
                             event_type = "cursor"
                             payload = {}

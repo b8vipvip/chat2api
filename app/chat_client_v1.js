@@ -7756,8 +7756,10 @@
     if (eventName === "recovery.delta") {
       if (event.partial_text_unverified === true && typeof event.delta === "string") {
         const current = String(assistant.content || "");
-        const offset = event.offset === null || event.offset === undefined
-          ? Number.NaN : Number(event.offset);
+        // Replay offsets are numeric UTF-16 positions. Missing or malformed
+        // legacy offsets cannot establish where a fragment belongs. The
+        // server projects such rows as a bounded unverified snapshot instead.
+        const offset = event.offset;
         if (Number.isSafeInteger(offset) && offset >= 0) {
           if (current.length === offset) {
             appendDelta(assistant, event.delta);
@@ -7772,9 +7774,6 @@
           }
           // If the current text is shorter than the offset, or diverges at
           // that offset, fail closed rather than append a corrupt fragment.
-        } else {
-          appendDelta(assistant, event.delta);
-          assistant.provisionalRecoveryText = true;
         }
       }
       return false;

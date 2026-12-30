@@ -252,6 +252,49 @@ def test_running_sse_replay_resumes_durable_worker_deltas_from_cursor(tmp_path):
         assert '"partial_text_unverified":true' in body
 
 
+def test_running_sse_legacy_worker_delta_replays_owner_snapshot_not_unlocated_suffix(tmp_path):
+    app = make_app(tmp_path)
+    request_id = "req_legacy_worker_delta_replay"
+    key_id = "key_legacy_worker_delta"
+    with TestClient(app) as client:
+        user_id = register(client, "legacy-worker-delta@example.org")
+        app.state.user_accounts.attach_key(user_id, key_id)
+        remember(app, request_id, key_id, status="running", web_chat_mode=True,
+                 response_text="", response_text_available=False)
+        journal = app.state.web_chat_event_journal
+        ids = [
+            asyncio.run(journal.append_worker_event(
+                request_id, key_id,
+                {"type": "chat.delta", "worker_event_id": f"{request_id}:{index}", "delta": delta},
+            ))
+            for index, delta in enumerate(["A😀", "B", "C"], 1)
+        ]
+        # Model actual legacy rows from before the journal persisted offsets.
+        # Only the isolated fixture database is changed, never live records.
+        with journal._connect() as conn:
+            for sequence, data in zip(ids[:2], [{"delta": "A😀"}, {"delta": "B", "offset": False}]):
+                conn.execute(
+                    "UPDATE web_chat_events SET payload=? WHERE request_id=? AND sequence=?",
+                    (json.dumps(data, ensure_ascii=False), request_id, sequence),
+                )
+        with client.stream("GET", f"/api/user/chat/requests/{request_id}/events",
+                           headers={"Last-Event-ID": "0"}) as replay:
+            assert replay.status_code == 200
+            received = []
+            for line in replay.iter_lines():
+                received.append(line)
+                if line.startswith("data: ") and '"offset":4' in line:
+                    break
+        body = "\n".join(received)
+        assert f"id: {ids[0]}\nevent: recovery.partial.snapshot" in body
+        assert '"partial_text":"A😀BC"' in body
+        assert '"partial_text_unverified":true' in body
+        assert f"id: {ids[1]}\nevent: cursor" in body
+        assert f"id: {ids[2]}\nevent: recovery.delta" in body
+        assert '"offset":4' in body
+        assert '"status":"completed"' not in body
+
+
 def test_replay_cursor_gap_restores_latest_unverified_worker_snapshot(tmp_path, monkeypatch):
     monkeypatch.setattr(event_journal_module, "_MAX_EVENTS_PER_REQUEST", 1)
     app = make_app(tmp_path)
