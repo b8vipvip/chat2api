@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.500
+
+- #1210/#1491：自有 Web Chat 完成态 journal compaction reset 的终态返回保留已经合法提供的 references 数组，与其他恢复终态一致；UI 事件观察处理瞬态异常时仍可在最终回复恢复引用，非数组/缺失为空，不创造引用或改变身份、终态、安全门。
+- 精确 .499 控制器与实际 recoverPendingMessage 隔离回归基线红，候选 87/87 Node、40/40 Python recovery（含原有 compaction/citation 服务端契约）、PR CI/Smoke/Observer 通过；真实混合完整终态仍未通过。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.500；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.499
 
 - #1210/#1489：自有 Web Chat 恢复控制器拒绝 generic recovery.terminal / replay.reset 中不一致的终态与状态组合，不向 UI 交付该帧、不推进其游标；合法 running reset、明确失败终态及后续一致完成保留。原请求不重发，权限、终态与安全校验不变。
