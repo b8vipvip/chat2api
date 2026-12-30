@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.501
+
+- #1210/#1493：自有 Web Chat 原请求恢复读取非终态 invalid_response / recovery_failed 不再隐藏恢复入口，保留请求身份、已收到正文和游标，不重发用户消息。404、403、request_mismatch 保持现有行为，不修改身份、认证、终态或安全门。
+- 精确 .500 控制器及实际 recoverPendingMessage 隔离回归基线红，候选 88/88 Node、PR CI/Smoke/Observer 通过。真实混合内容完整终态仍未通过。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.501；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.500
 
 - #1210/#1491：自有 Web Chat 完成态 journal compaction reset 的终态返回保留已经合法提供的 references 数组，与其他恢复终态一致；UI 事件观察处理瞬态异常时仍可在最终回复恢复引用，非数组/缺失为空，不创造引用或改变身份、终态、安全门。
