@@ -1604,3 +1604,73 @@ test("copy button reports unavailable text instead of claiming a clipboard write
   await click();
   assert.deepEqual(notices,["没有可复制的内容","消息已复制"]);
 });
+
+test("manual interrupted preview reads are bounded and ignore late results after a reply changes state",async()=>{
+  const start=source.indexOf("  function renderFailedRecoveryPreview(");
+  const end=source.indexOf("  function consumeNativeSseFrame(",start);
+  assert.ok(start>=0&&end>start);
+  const requestId="req_preview_read_1234";
+  const assistant={role:"assistant",id:"reply",requestId,pending:false,recoveryStatus:"error"};
+  const conversation={id:"conv",messages:[assistant]};
+  const state={user:{user_id:"owner"},storageKey:"owner-history",conversations:[conversation]};
+  let timer, cleared=0, renders=0, saved=0, fetches=0, mode="stall", finish, startedBody;
+  const bodyStarted=new Promise(resolve=>{startedBody=resolve});
+  const notices=[];
+  const payload={request_id:requestId,status:"error",terminal:true,partial_text_unverified:true,partial_text:"existing fixture"};
+  const doc={createElement(tag){return{tag,children:[],disabled:false,style:{},
+    appendChild(node){this.children.push(node)},addEventListener(_type,fn){this.click=fn}}}};
+  const ctx={state,document:doc,AbortController,
+    ownsFailedRecoveryPreview:(c,m,o,k,r)=>c===conversation&&m===assistant&&o===state.user.user_id&&k===state.storageKey&&r===assistant.requestId,
+    interruptedTextCache:()=>"",rememberFailedRecoveryPreview:()=>{saved++;return true;},
+    currentConversation:()=>conversation,renderMessages:()=>{renders++;},toast:value=>notices.push(value),
+    setTimeout:(fn,ms)=>{assert.equal(ms,10000);timer=fn;return 1;},clearTimeout:id=>{assert.equal(id,1);cleared++;},
+    fetch:(url,options)=>{
+      fetches++;
+      assert.equal(url,"/api/user/chat/requests/"+requestId+"/recovery");
+      assert.equal(options.method,"GET");
+      if(mode==="stall")return new Promise((resolve,reject)=>{
+        if(!options.signal){finish=()=>reject(new Error("unbounded old read"));return;}
+        options.signal.addEventListener("abort",()=>reject(new Error("aborted")),{once:true});
+      });
+      if(mode==="body_stall")return Promise.resolve({ok:true,json:()=>new Promise((_resolve,reject)=>{
+        options.signal.addEventListener("abort",()=>reject(new Error("aborted body")),{once:true});
+        startedBody();
+      })});
+      if(mode==="late")return new Promise(resolve=>{finish=()=>resolve({ok:true,json:async()=>payload})});
+      return Promise.resolve({ok:true,json:async()=>payload});
+    }
+  };
+  const render=vm.runInNewContext(source.slice(start,end)+"\nrenderFailedRecoveryPreview",ctx);
+  const button=render(conversation,assistant).children[0];
+  const pending=button.click();
+  assert.equal(button.disabled,true);
+  if(!timer){finish();await pending;assert.fail("preview GET had no deadline");}
+  timer();await pending;
+  assert.equal(button.disabled,false);
+  assert.equal(saved,0);
+  assert.equal(cleared,1);
+  assert.equal(notices.length,1);
+  mode="body_stall";
+  const bodyPending=button.click();
+  await bodyStarted;
+  timer();await bodyPending;
+  assert.equal(button.disabled,false);
+  assert.equal(saved,0);
+  assert.equal(notices.length,2);
+  assert.equal(cleared,2);
+  mode="success";await button.click();
+  assert.equal(saved,1);
+  assert.equal(renders,1);
+  assert.equal(fetches,3);
+  mode="late";
+  const late=button.click();
+  assistant.recoveryStatus="completed";
+  finish();await late;
+  assert.equal(saved,1,"a completed reply cannot acquire late failure-preview evidence");
+  assert.equal(renders,1);
+  assert.equal(notices.length,2);
+  assert.equal(cleared,4);
+  assert.equal(button.disabled,false);
+  await button.click();
+  assert.equal(fetches,4,"a stale failed-preview button cannot start a read for a completed reply");
+});
