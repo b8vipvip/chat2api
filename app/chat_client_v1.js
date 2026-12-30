@@ -1313,6 +1313,13 @@
         messages.set(message.id, message);
         return;
       }
+      // A message id alone cannot establish that two explicitly bound
+      // replies are the same request. Keep the authoritative stored row
+      // intact rather than merging different reply bodies or replay cursors.
+      if (existing.role === "assistant" && message.role === "assistant"
+          && /^req_[A-Za-z0-9_-]{8,120}$/.test(existing.requestId || "")
+          && /^req_[A-Za-z0-9_-]{8,120}$/.test(message.requestId || "")
+          && existing.requestId !== message.requestId) return;
       const localPending = message.pending === true;
       const serverPending = existing.pending === true;
       const localCompleted = !localPending && message.recoveryStatus === "completed";
