@@ -1530,3 +1530,52 @@ test("conflicting explicit request identities cannot contaminate the stored conv
   assert.equal(merged.lastEventId,99);
   assert.deepEqual(Array.from(merged.toolEvents,event=>event.callId),["server_call","local_call"]);
 });
+
+test("request-bound terminal textless conversations survive local history save and reload",()=>{
+  const terminalStatuses=["completed","completed_without_text","error","stalled","cancelled"];
+  const conversations=terminalStatuses.map((status,index)=>({id:"terminal_"+status,updatedAt:"2026-12-30T20:00:00Z",
+    messages:[{id:"reply_"+index,role:"assistant",content:"",requestId:"req_terminal_fixture_"+index,
+      pending:false,recoveryStatus:status,lastEventId:4}]}));
+  const excluded=[
+    {id:"empty_draft",messages:[]},
+    {id:"orphan",messages:[{id:"orphan_reply",role:"assistant",content:"",requestId:"req_orphan_fixture_123",pending:false}]},
+    {id:"invalid_request",messages:[{id:"invalid_reply",role:"assistant",content:"",requestId:"bad-id",
+      pending:false,recoveryStatus:"completed"}]},
+    {id:"unknown_status",messages:[{id:"unknown_reply",role:"assistant",content:"",requestId:"req_unknown_fixture_123",
+      pending:false,recoveryStatus:"unknown"}]},
+    {id:"nonterminal",messages:[{id:"nonterminal_reply",role:"assistant",content:"",requestId:"req_nonterminal_fixture_123",
+      pending:false,recoveryStatus:"running"}]},
+  ];
+  const state={storageKey:"fixture_history",selectedModel:"default",conversations:[...conversations,...excluded],
+    activeConversationId:"",remoteSyncReady:true};
+  const stored=new Map();
+  const localStorage={get length(){return stored.size},key:i=>[...stored.keys()][i],
+    getItem:key=>stored.get(key)||null,setItem:(key,value)=>stored.set(key,value)};
+  const begin=source.indexOf("  function hasPersistableMessageContent(");
+  const end=source.indexOf("  function messageContentWeight(",begin);
+  const api=vm.runInNewContext(source.slice(begin,end)+"\n({serverConversationPayload,persistHistorySnapshot,loadHistory,hasPersistableConversation})",{
+    state,localStorage,MAX_MESSAGES:100,MAX_CONVERSATIONS:15,MAX_LOCAL_MESSAGES:30,
+    MAX_LOCAL_HISTORY_CHARS:10000,MAX_LOCAL_MESSAGE_CHARS:10000,LOCAL_TRUNCATION_NOTICE:"[truncated]",
+    id:()=>"fixture_id",normalizeMessageContent:value=>value,normalizeToolEvents:value=>value||[],
+    normalizeToolReferences:value=>value||[],messageAttachmentIds:()=>[],normalizeMediaPlayback:value=>value||[],
+    toast:()=>{},
+  });
+  for(const row of conversations){
+    assert.equal(api.serverConversationPayload(row).messages[0].requestId,row.messages[0].requestId);
+    assert.equal(api.hasPersistableConversation(row),true,"explicit terminal state is a real history record");
+  }
+  for(const row of excluded)assert.equal(api.hasPersistableConversation(row),false);
+  api.persistHistorySnapshot();
+  const saved=JSON.parse(stored.get(state.storageKey));
+  assert.deepEqual(saved.map(row=>row.id).sort(),conversations.map(row=>row.id).sort());
+  const restored=api.loadHistory();
+  assert.deepEqual(Array.from(restored,row=>row.id).sort(),conversations.map(row=>row.id).sort());
+  for(const row of restored){
+    const original=conversations.find(item=>item.id===row.id).messages[0];
+    assert.equal(row.messages[0].requestId,original.requestId);
+    assert.equal(row.messages[0].recoveryStatus,original.recoveryStatus);
+    assert.equal(row.messages[0].pending,false);
+    assert.equal(row.messages[0].content,"");
+    assert.equal(row.messages[0].lastEventId,4);
+  }
+});

@@ -1238,7 +1238,13 @@
         : typeof content === "string" ? (message.role === "assistant" ? Boolean(content.trim()) : Boolean(content))
         : Boolean(content);
       if (message.role === "user") return hasContent;
-      return hasContent || message.pending === true ||
+      // A known terminal request may have no text (native-only content or
+      // a failed turn). Retain its existing identity/status for reload,
+      // without treating an unclassified empty placeholder as history.
+      const terminalRequest = message.pending !== true
+        && /^req_[A-Za-z0-9_-]{8,120}$/.test(message.requestId || "")
+        && ["completed","completed_without_text","error","stalled","cancelled"].includes(message.recoveryStatus);
+      return hasContent || message.pending === true || terminalRequest ||
         (Array.isArray(message.toolEvents) && message.toolEvents.length > 0) ||
         (Array.isArray(message.references) && message.references.length > 0);
     });
