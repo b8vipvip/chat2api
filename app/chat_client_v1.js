@@ -3047,9 +3047,10 @@
   function toggleMessageReadAloud(message) {
     if(!window.speechSynthesis||!window.SpeechSynthesisUtterance){toast("浏览器不支持朗读");return;}
     if(state.readAloud?.messageId===message.id){stopMessageReadAloud();return;}
-    stopMessageReadAloud();
     const value=messageText(message).trim();
     if(!value){toast("没有可朗读的文字");return;}
+    // A textless reply cannot replace an already playing reply.
+    stopMessageReadAloud();
     // Bound utterance length to avoid browser engines silently stopping long speech.
     const chunks=value.match(/[\s\S]{1,280}/gu)||[];
     const playback={messageId:message.id,owner:state.storageKey,utterance:null};

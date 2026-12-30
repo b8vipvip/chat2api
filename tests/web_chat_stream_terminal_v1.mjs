@@ -1464,3 +1464,36 @@ test("late recovery callbacks cannot complete a deleted or replaced reply",async
     }
   }
 });
+
+test("an empty failed or textless recovered reply does not stop another reply's read-aloud", () => {
+  const extract=name=>{
+    const start=source.indexOf("  function "+name+"(");
+    const end=source.indexOf("\n  function ",start+1);
+    assert.ok(start>=0 && end>start);
+    return source.slice(start,end);
+  };
+  const existing={messageId:"previous",owner:"account-1"};
+  const state={storageKey:"account-1",readAloud:existing};
+  const notices=[],spoken=[];
+  let cancels=0;
+  const window={speechSynthesis:{cancel(){cancels++},speak(utterance){spoken.push(utterance.text)}},
+    SpeechSynthesisUtterance:class{constructor(text){this.text=text}}};
+  const toggle=vm.runInNewContext([
+    extract("messageText"),extract("updateReadAloudButtons"),extract("stopMessageReadAloud"),extract("toggleMessageReadAloud"),
+    "toggleMessageReadAloud"
+  ].join("\n"),{state,window,document:{querySelectorAll:()=>[]},toast:text=>notices.push(text)});
+  for(const status of ["error","stalled","cancelled","completed_without_text"]){
+    toggle({id:"empty-"+status,role:"assistant",recoveryStatus:status,content:"  "});
+    assert.equal(state.readAloud,existing,"an empty reply must not interrupt a different reply");
+    assert.equal(cancels,0);
+    assert.equal(spoken.length,0);
+  }
+  assert.equal(notices.length,4);
+  toggle({id:"new",role:"assistant",recoveryStatus:"completed",content:"verified fixture"});
+  assert.equal(cancels,1);
+  assert.equal(state.readAloud.messageId,"new");
+  assert.deepEqual(spoken,["verified fixture"]);
+  toggle({id:"new",role:"assistant",recoveryStatus:"completed",content:"verified fixture"});
+  assert.equal(cancels,2);
+  assert.equal(state.readAloud,null);
+});
