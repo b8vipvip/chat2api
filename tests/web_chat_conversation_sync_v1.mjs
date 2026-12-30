@@ -1500,3 +1500,33 @@ test("preview prefix merge does not infer provenance or replace divergent or ter
   assert.equal(result.pending,false);
   assert.notEqual(result.provisionalRecoveryText,true);
 });
+
+test("conflicting explicit request identities cannot contaminate the stored conversation reply",()=>{
+  const serverReply={id:"same-message-id",role:"assistant",requestId:"req_server_owned_1234",
+    content:"server answer",pending:true,recoveryStatus:"recovering",lastEventId:4,
+    references:[{id:"server_ref",title:"Server fixture",url:"https://docs.example.org/server"}],
+    toolEvents:[{callId:"server_call",status:"completed",output:"server evidence"}],
+    thinkingSteps:["server step"],provisionalRecoveryText:true};
+  const conflicting={...serverReply,requestId:"req_local_conflict_1234",content:"unrelated completed reply",
+    pending:false,recoveryStatus:"completed",lastEventId:99,provisionalRecoveryText:false,
+    references:[{id:"local_ref",title:"Local fixture",url:"https://docs.example.org/local"}],
+    toolEvents:[{callId:"local_call",status:"completed",output:"local evidence"}],
+    thinkingSteps:["local step"],finishedAt:"2026-12-30T19:01:00Z"};
+  const server=message=>({id:"conv",messages:[message],updatedAt:"2026-12-30T19:00:00Z",serverRevision:8});
+  const local=message=>({id:"conv",messages:[message,{id:"local-only",role:"user",content:"next question"}],
+    updatedAt:"2026-12-30T19:01:00Z",serverRevision:7});
+  for(const remote of [serverReply,...["error","completed"].map(status=>({...serverReply,pending:false,
+    recoveryStatus:status,provisionalRecoveryText:false}))]){
+    const out=mergeConversation(server(remote),local(conflicting));
+    const reply=out.messages.find(m=>m.id===remote.id);
+    assert.deepEqual(JSON.parse(JSON.stringify(reply)),remote,"conflicting request cannot replace or contribute any metadata");
+    assert.equal(out.serverRevision,8);
+    assert.ok(out.messages.some(m=>m.id==="local-only"),"preserve unrelated local-only turns");
+  }
+  const sameRequest={...conflicting,requestId:serverReply.requestId};
+  const merged=mergeConversation(server(serverReply),local(sameRequest)).messages.find(m=>m.id===serverReply.id);
+  assert.equal(merged.content,sameRequest.content);
+  assert.equal(merged.pending,false);
+  assert.equal(merged.lastEventId,99);
+  assert.deepEqual(Array.from(merged.toolEvents,event=>event.callId),["server_call","local_call"]);
+});
