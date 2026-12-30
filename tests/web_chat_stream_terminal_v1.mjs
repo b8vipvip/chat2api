@@ -1238,3 +1238,39 @@ test("recovery delta requires an exact numeric UTF-16 offset and never guesses l
   assert.equal(empty.content,"canonical");
   assert.equal(empty.provisionalRecoveryText,false);
 });
+
+test("recovery replay ignores nonterminal or unknown status in generic terminal envelopes",async()=>{
+  const api=vm.runInNewContext(recoverySource+"\nwindow.Chat2APIStreamRecoveryV1",
+    {window:{},AbortController,TextDecoder,setTimeout,clearTimeout});
+  const bad=[
+    ["recovery.terminal",{status:"running",terminal:true}],
+    ["recovery.terminal",{status:"completed",terminal:false,response_text:"unconfirmed"}],
+    ["replay.reset",{status:"mystery",terminal:true}],
+    ["replay.reset",{status:"completed",terminal:false,response_text:"unconfirmed"}],
+  ];
+  const run=async(frames)=>{
+    const events=[];
+    const stream=frames.map(([name,data],index)=>"id: "+(index+1)+"\nevent: "+name+"\ndata: "+JSON.stringify(data)+"\n\n").join("");
+    const controller=api.create({onEvent:event=>events.push(event.event),
+      fetcher:async()=>new Response(stream,{headers:{"Content-Type":"text/event-stream"}})});
+    const result=await controller.replay({request_id:"req_test_replay_terminal_123",assistant_message_id:"msg_test_terminal_123"});
+    return {result,events};
+  };
+  for(const invalid of bad){
+    const alone=await run([invalid]);
+    assert.equal(alone.result.terminal,false);
+    assert.deepEqual(alone.events,[]);
+    const followed=await run([invalid,["recovery.terminal",{status:"completed",terminal:true,response_text:"confirmed"}]]);
+    assert.equal(followed.result.status,"completed");
+    assert.equal(followed.result.response_text,"confirmed");
+    assert.deepEqual(followed.events,["recovery.terminal"]);
+  }
+  const running=await run([["replay.reset",{status:"running",terminal:false,partial_text:"p",partial_text_unverified:true}]]);
+  assert.equal(running.result.terminal,false);
+  assert.deepEqual(running.events,["replay.reset"]);
+  for(const status of ["error","cancelled","stalled"]){
+    const valid=await run([["recovery.terminal",{status,terminal:true}]]);
+    assert.equal(valid.result.status,status);
+    assert.equal(valid.result.terminal,true);
+  }
+});
