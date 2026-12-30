@@ -364,7 +364,14 @@
         if (!response.body || typeof response.body.getReader !== "function") {
           return {status:"replay_unavailable",terminal:false,active:false};
         }
-        reader = response.body.getReader();
+        try { reader = response.body.getReader(); }
+        catch (error) {
+          // A response can arrive without an obtainable reader. This is a
+          // failed replay transport, not an invalid request identity.
+          const timedOut = controller.signal.aborted || error?.name === "AbortError";
+          controller.abort();
+          return {status:timedOut ? "replay_timeout" : "replay_unavailable",terminal:false,active:false};
+        }
         const decoder = new TextDecoder("utf-8");
         while (!terminal && Date.now() - startedAt < maxReplayDuration) {
           let part;

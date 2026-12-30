@@ -1497,3 +1497,44 @@ test("an empty failed or textless recovered reply does not stop another reply's 
   assert.equal(cancels,2);
   assert.equal(state.readAloud,null);
 });
+
+test("unavailable replay reader falls back to the owned snapshot instead of invalidating the request",async()=>{
+  const api=vm.runInNewContext(recoverySource+"\nwindow.Chat2APIStreamRecoveryV1",
+    {window:{},AbortController,TextDecoder,setTimeout,clearTimeout});
+  const start=source.indexOf("  async function recoverPendingMessage(");
+  const end=source.indexOf("  function assistantMessageForRequest(",start);
+  for(const scenario of ["completed","invalid_response","request_mismatch"]){
+    const assistant={id:"msg_locked_reader_123",role:"assistant",requestId:"req_locked_reader_123",
+      pending:true,content:"already received",lastEventId:3};
+    const conversation={id:"conversation",messages:[assistant]};
+    const requests=[];
+    const response=new Response("fixture replay");
+    const held=response.body.getReader();
+    try{
+      const controller=api.create({fetcher:async(url,options)=>{
+        requests.push({url,method:options.method,signal:options.signal});
+        if(url.includes("/events?"))return response;
+        if(scenario==="invalid_response")return new Response("{",{status:200});
+        return new Response(JSON.stringify({
+          request_id:scenario==="request_mismatch"?"req_different_1234":assistant.requestId,
+          assistant_message_id:assistant.id,status:"completed",terminal:true,
+          response_text_available:true,response_text:"verified local fixture",
+        }));
+      }});
+      const run=vm.runInNewContext(source.slice(start,end)+"\nrecoverPendingMessage",{
+        state:{recoveryInFlight:new Set(),user:{user_id:"test-owner"},storageKey:"test-owner-history",conversations:[conversation]},
+        currentConversation:()=>conversation,saveHistory(){},renderMessages(){},resizeComposer(){},
+        limitAssistantText:productionLimit,applyMessageReferences:(message,references)=>{message.references=references;},
+      });
+      const result=await run(conversation,assistant,controller);
+      assert.equal(result.status,scenario);
+      assert.equal(assistant.pending,scenario==="invalid_response");
+      assert.equal(assistant.content,scenario==="completed"?"verified local fixture":"already received");
+      assert.equal(assistant.lastEventId,3);
+      assert.equal(requests.length,2);
+      assert.ok(requests.every(({url,method})=>url.includes(assistant.requestId)&&method==="GET"));
+      assert.equal(requests[0].signal.aborted,true,"failed replay GET must release its own transport");
+      assert.equal(response.body.locked,true,"cannot release a reader owned by another consumer");
+    }finally{held.releaseLock();}
+  }
+});
