@@ -1206,3 +1206,35 @@ test("polling accepts only exact provisional extensions and reconciles authorita
   assert.equal(assistant.content,"canonical completed body");
   assert.equal(assistant.provisionalRecoveryText,false);
 });
+
+test("recovery delta requires an exact numeric UTF-16 offset and never guesses legacy text", () => {
+  const start = source.indexOf("  function consumeSseFrame(");
+  const end = source.indexOf("  function recoveryStatusLabel(", start);
+  const parser = vm.runInNewContext(source.slice(start,end) + "\nconsumeSseFrame", {
+    appendDelta:(assistant,value)=>{assistant.content += String(value || "");},
+    limitAssistantText:productionLimit, Number,JSON,Array,String,Object,
+  });
+  const replay = (assistant,id,eventName,data) =>
+    parser("id: "+id+"\nevent: "+eventName+"\ndata: "+JSON.stringify(data)+"\n\n",assistant);
+  for (const offset of [undefined, null, -1, 0.5, "4", "", false, [], {}, 9007199254740992]) {
+    const assistant={content:"A😀B",lastEventId:0,provisionalRecoveryText:true};
+    replay(assistant,1,"recovery.delta",{delta:"B",offset,partial_text_unverified:true});
+    assert.equal(assistant.content,"A😀B","invalid offset "+JSON.stringify(offset));
+    assert.equal(assistant.lastEventId,1);
+    replay(assistant,2,"recovery.partial.snapshot",{partial_text:"A😀BC",partial_text_unverified:true});
+    assert.equal(assistant.content,"A😀BC");
+  }
+  const empty={content:"",lastEventId:0};
+  replay(empty,1,"recovery.delta",{delta:"unlocated suffix",partial_text_unverified:true});
+  assert.equal(empty.content,"");
+  assert.notEqual(empty.provisionalRecoveryText,true);
+  replay(empty,2,"recovery.delta",{delta:"A😀B",offset:0,partial_text_unverified:true});
+  assert.equal(empty.content,"A😀B");
+  replay(empty,3,"recovery.delta",{delta:"B",offset:3,partial_text_unverified:true});
+  assert.equal(empty.content,"A😀B");
+  replay(empty,4,"recovery.delta",{delta:"C",offset:4,partial_text_unverified:true});
+  assert.equal(empty.content,"A😀BC");
+  replay(empty,5,"delivery.delta",{delta:"canonical"});
+  assert.equal(empty.content,"canonical");
+  assert.equal(empty.provisionalRecoveryText,false);
+});
