@@ -1274,3 +1274,48 @@ test("recovery replay ignores nonterminal or unknown status in generic terminal 
     assert.equal(valid.result.terminal,true);
   }
 });
+
+test("compacted completed replay returns existing citations even if the UI event observer fails",async()=>{
+  const api=vm.runInNewContext(recoverySource+"\nwindow.Chat2APIStreamRecoveryV1",
+    {window:{},AbortController,TextDecoder,setTimeout,clearTimeout});
+  const ref={id:"test_ref_1",url:"https://example.com/source",title:"Local test source"};
+  const assistant={id:"message_replay_ref_123",role:"assistant",requestId:"req_replay_ref_1234",
+    content:"",pending:true,lastEventId:0};
+  const conversation={id:"conversation-1",messages:[assistant]};
+  const start=source.indexOf("  async function recoverPendingMessage(");
+  const end=source.indexOf("  function assistantMessageForRequest(",start);
+  const run=vm.runInNewContext(source.slice(start,end)+"\nrecoverPendingMessage",{
+    state:{recoveryInFlight:new Set(),user:{user_id:"test-owner"},storageKey:"test-owner-history"},
+    currentConversation:()=>conversation,saveHistory(){},renderMessages(){},resizeComposer(){},
+    limitAssistantText:productionLimit,
+    applyMessageReferences:(message,references)=>{message.references=references;},
+  });
+  const payload={status:"completed",terminal:true,response_text:"Test answer",references:[ref]};
+  const frame="id: 4\nevent: replay.reset\ndata: "+JSON.stringify(payload)+"\n\n";
+  const controller=api.create({
+    onEvent:()=>{throw new Error("transient UI observer failure");},
+    fetcher:async(url)=>{assert.match(url,/\/events\?after=0$/);return new Response(frame);},
+  });
+  const result=await run(conversation,assistant,controller);
+  assert.equal(result.status,"completed");
+  assert.equal(assistant.content,"Test answer");
+  assert.equal(assistant.pending,false);
+  assert.ok(Array.isArray(result.references),"terminal reset must return its existing references");
+  assert.deepEqual(JSON.parse(JSON.stringify(result.references)),[ref]);
+  assert.deepEqual(JSON.parse(JSON.stringify(assistant.references)),[ref]);
+});
+
+test("terminal reset references tolerate absent or nonarray metadata without changing terminal status",async()=>{
+  const api=vm.runInNewContext(recoverySource+"\nwindow.Chat2APIStreamRecoveryV1",
+    {window:{},AbortController,TextDecoder,setTimeout,clearTimeout});
+  for(const references of [undefined,null,"untrusted scalar",{id:"not an array"}]){
+    const payload={status:"completed",terminal:true,response_text:"Test answer",references};
+    const controller=api.create({fetcher:async()=>new Response(
+      "id: 4\nevent: replay.reset\ndata: "+JSON.stringify(payload)+"\n\n")});
+    const result=await controller.replay({request_id:"req_reset_refs_1234",assistant_message_id:"msg_reset_refs_1234"});
+    assert.equal(result.status,"completed");
+    assert.equal(result.response_text,"Test answer");
+    assert.equal(result.terminal,true);
+    assert.equal(result.references.length,0);
+  }
+});
