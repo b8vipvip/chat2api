@@ -1971,3 +1971,38 @@ test("a clipped Markdown opening fence keeps the received delimiter visible, not
     assert.equal(collect(boundary,"button").length,2,"existing code actions unchanged");
   }
 });
+
+test("local assistant history truncation retains complete UTF-16 pairs even at the shared cache boundary",()=>{
+  const start=source.indexOf("  function persistHistorySnapshot(");
+  const end=source.indexOf("  function serverConversationPayload(",start);
+  assert.ok(start>=0&&end>start);
+  const notice="\n\n[本地缓存仅保留部分内容；完整回答会在服务端同步后恢复]";
+  const cases=[
+    {limit:80, prefix:79-notice.length, suffix:notice},
+    {limit:5,prefix:4,suffix:""},
+  ];
+  for(const {limit,prefix,suffix} of cases){
+    const raw="a".repeat(prefix)+"😀"+"b".repeat(90);
+    const prim={id:"reply",role:"assistant",content:raw};
+    const state={storageKey:"own-cache",activeConversationId:"own",conversations:[
+      {id:"own",updatedAt:"2026-01-01",messages:[prim]},
+    ]};
+    let saved="";
+    const persist=vm.runInNewContext(source.slice(start,end)+"\npersistHistorySnapshot",{
+      state,MAX_CONVERSATIONS:10,MAX_LOCAL_MESSAGES:10,MAX_LOCAL_MESSAGE_CHARS:256000,
+      MAX_LOCAL_HISTORY_CHARS:limit,LOCAL_TRUNCATION_NOTICE:notice,
+      hasPersistableConversation:()=>true,compareRecentConversations:()=>0,
+      normalizeMessageContent:(content,_role,n)=>content.slice(0,n),
+      localStorage:{setItem:(_key,value)=>{saved=value}},toast(){},
+    });
+    persist();
+    const actual=JSON.parse(saved)[0].messages[0].content;
+    assert.equal(actual,"a".repeat(prefix)+suffix,"must not persist the first half of the next character");
+    assert.equal(prim.content,raw,"in-memory received text must not change");
+    assert.ok(actual.length<=limit);
+    prim.content="a".repeat(prefix-1)+"😀"+"b".repeat(90);
+    persist();
+    assert.equal(JSON.parse(saved)[0].messages[0].content,"a".repeat(prefix-1)+"😀"+suffix,
+      "a complete pair at the boundary must remain intact");
+  }
+});

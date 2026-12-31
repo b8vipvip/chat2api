@@ -1152,8 +1152,15 @@
         if (limit <= 0) break;
         let content = normalizeMessageContent(message.content, message.role, limit);
         if (message.role === "assistant" && typeof message.content === "string" &&
-            message.content.length > limit && limit > LOCAL_TRUNCATION_NOTICE.length) {
-          content = message.content.slice(0,limit-LOCAL_TRUNCATION_NOTICE.length) + LOCAL_TRUNCATION_NOTICE;
+            message.content.length > limit) {
+          const notice = limit > LOCAL_TRUNCATION_NOTICE.length ? LOCAL_TRUNCATION_NOTICE : "";
+          const budget = limit - notice.length;
+          let prefix = message.content.slice(0,budget);
+          // Keep only already received complete characters in the local
+          // display cache; never persist half of a surrogate pair.
+          if (/[\uD800-\uDBFF]$/.test(prefix) &&
+              /[\uDC00-\uDFFF]/.test(message.content[budget] || "")) prefix = prefix.slice(0,-1);
+          content = prefix + notice;
         }
         const weight = typeof content === "string" ? content.length : JSON.stringify(content || "").length;
         remaining = Math.max(0,remaining-weight);
