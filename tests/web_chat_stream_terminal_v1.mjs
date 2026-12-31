@@ -2085,3 +2085,43 @@ test("cancelled unverified replies use the same inert presentation as interrupte
   assert.equal(verified.interruptedUnverified,false);
   assert.deepEqual(verified.calls,[["native","function",false]]);
 });
+
+test("overlong formula display preserves the exact complete Unicode prefix before its notice",()=>{
+  const rendererSource=readFileSync("app/chat_renderer_v2.js","utf8");
+  class Element{
+    constructor(tag){this.tag=tag;this.children=[];this.style={};this.value="";}
+    appendChild(child){this.children.push(child);return child;}
+    set textContent(value){this.value=String(value);}
+    get textContent(){return this.value+this.children.map(c=>c.textContent).join("");}
+  }
+  const doc={createElement:tag=>new Element(tag),createTextNode:text=>({textContent:text})};
+  const rendered=[];
+  const renderer=vm.runInNewContext(rendererSource+"\nwindow.Chat2APISafeRenderer",
+    {window:{katex:{render:(tex,target,options)=>{rendered.push([tex,options.displayMode]);target.textContent=tex;}}},document:doc});
+  const limit=4096, notice="\n[公式过长，未完整渲染]";
+  const prefix="a".repeat(limit-1), split=prefix+"😀"+"+b";
+  const renderers=[
+    (host,tex)=>renderer.renderMarkdown(host,"$$"+tex+"$$"),
+    (host,tex)=>renderer.renderMarkdown(host,"Formula $"+tex+"$"),
+    (host,tex)=>renderer.renderRichBlocks(host,[{type:"math",tex}]),
+  ];
+  for(const render of renderers){
+    rendered.length=0;
+    const host=new Element("host");
+    render(host,split);
+    assert.equal(rendered.length,0,"overlong formula must not invoke KaTeX");
+    assert.ok(host.textContent.endsWith(prefix+notice),"a partial Unicode character is not displayable formula source");
+    assert.ok(!host.textContent.includes("\uD83D"),"no unpaired high surrogate before the truncation notice");
+    const completePair=new Element("host");
+    render(completePair,"a".repeat(limit-2)+"😀"+"+b");
+    assert.ok(completePair.textContent.endsWith("a".repeat(limit-2)+"😀"+notice));
+    const ordinary=new Element("host");
+    render(ordinary,"a".repeat(limit)+"+b");
+    assert.ok(ordinary.textContent.endsWith("a".repeat(limit)+notice));
+    rendered.length=0;
+    const exact=new Element("host");
+    render(exact,"a".repeat(limit-2)+"😀");
+    assert.equal(rendered.length,1,"exactly bounded valid formula still reaches KaTeX");
+    assert.ok(exact.textContent.endsWith("a".repeat(limit-2)+"😀"));
+  }
+});
