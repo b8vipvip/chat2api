@@ -1,5 +1,7 @@
 # chat2api 版本契约
 
+- v0.22.526：自有 Web Chat 空正文恢复不可用状态（not_found、request_mismatch、invalid_request）保留原有请求 ID、状态、游标及本地记录；未确认状态不视作完整终态，非法/缺失 ID、未知状态与空草稿仍不持久化。精确 .525 回归失败；111 Node、1 定向 Python、1 精确静态契约和语法检查，PR/main CI/Smoke/Observer 全绿。真实混合终态仍待独立验收。Server/Chrome Bridge/Worker Bundle 0.22.526，Agent 0.3.20/Python 0.7.4 不变。
+
 ## v0.22.525
 
 - #1210/#1543：自有 Web Chat 恢复记录不可找到、身份不匹配或本地请求无效（not_found、request_mismatch、invalid_request）时，保留的未验证正文明确是未确认完整的只读预览，不暴露普通回复动作；不可确认原请求不发送原生交互/播放回调。已独立验证的本地原生内容正常显示及复制保持，原请求身份、状态、GET、404/403 判定及终态校验保持。
