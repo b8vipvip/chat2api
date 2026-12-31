@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.521
+
+- #1210/#1534：自有 Web Chat 已接收的独立只读中断文本预览保留真实开头缩进和行尾空白，仅省略投影自身生成的首尾分隔符。内部段落分隔、32,000 UTF-16 边界、空白-only 过滤、独立 Worker 预览保持。
+- 精确 .520 基线失败；候选 109/109 Node、1/1 定向 Python、语法检查、PR/main CI/Smoke/Observer 通过。另有 #1533 独立 Chromium/Firefox/WebKit 组合 DOM 回归在 PR/main 实跑通过，不等同生产登录混合终态。未修改外部协议、认证或终态验证；真实混合完整终态仍待验收。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.521；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.520
 
 - #1210/#1531：自有 Web Chat 本地会话缓存截断 assistant 正文时，保留已经收到的完整 UTF-16 前缀，不保存半个代理对。每条及全局预算、截断提示、完整字符与内存原文不变，覆盖大/极小剩余预算。
