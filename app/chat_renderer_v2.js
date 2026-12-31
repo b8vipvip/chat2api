@@ -986,7 +986,9 @@
         i = renderList(host,lines,i,references,truncated,lastLineComplete);
         continue;
       }
-      const tableLayout = markdownTableLayout(line, lines[i + 1]);
+      // A cutoff inside the delimiter cannot establish a table layout.
+      const tableLayout = (i + 1 < lines.length - 1 || lastLineComplete)
+        ? markdownTableLayout(line, lines[i + 1]) : null;
       if (tableLayout) {
         const {headers, alignment} = tableLayout;
         i += 2;
@@ -1003,12 +1005,19 @@
         thead.appendChild(headerRow);
         table.appendChild(thead);
         const tbody = node("tbody");
+        let partialRow = null;
         while (i < lines.length && lines[i].trim() && lines[i].includes("|") &&
             !atxHeading(lines[i]) &&
             blockquoteContent(lines[i]) === null &&
             !listMarker(lines[i]) && !codeFence(lines[i]) &&
             !/^\$\$[\s\S]+\$\$/.test(lines[i].trim()) &&
             !/^\\\[[\s\S]+\\\]$/.test(lines[i].trim())) {
+          // Do not pad a row cut by the display limit with apparent empty cells.
+          // Preserve the received fragment as literal text instead.
+          if (i === lines.length - 1 && !lastLineComplete) {
+            partialRow = lines[i++];
+            break;
+          }
           const values = tableCells(lines[i++]);
           const tr = node("tr");
           headers.forEach((_, index) => {
@@ -1021,6 +1030,7 @@
         }
         table.appendChild(tbody);
         host.appendChild(table);
+        if (partialRow !== null) host.appendChild(node("p", "", partialRow));
         continue;
       }
       const body = [];
