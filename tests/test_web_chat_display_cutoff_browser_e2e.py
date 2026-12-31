@@ -164,7 +164,7 @@ def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
                       buttons};
                   };
                   const out = {};
-                  for (const status of ["cancelled","error","stalled"]) {
+                  for (const status of ["cancelled","error","stalled","completed_without_text"]) {
                     message.recoveryStatus=status; snapshot=null; render();
                     const fallback=inspect();
                     snapshot={version:1,revision:1,finality:"live-provisional",interrupted_preview:true,
@@ -182,7 +182,7 @@ def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
                   return out;
                 }""", render_source)
                 normal_actions = {"复制", "赞同", "不赞同", "朗读", "分享回复"}
-                for status in ("cancelled", "error", "stalled"):
+                for status in ("cancelled", "error", "stalled", "completed_without_text"):
                     fallback = result[status]["fallback"]
                     projection = result[status]["projection"]
                     assert fallback["uncertain"] and fallback["exactText"] and fallback["separate"], (engine_name, status)

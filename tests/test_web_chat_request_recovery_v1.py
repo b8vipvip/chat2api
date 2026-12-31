@@ -135,9 +135,12 @@ def test_native_interrupted_preview_client_fallback_is_explicit_and_nonfinal():
     assert "snapshot.interrupted_preview === true" in source
     assert "state.nativeInterruptedSnapshots.add(accepted)" in source
     # Error, retired terminal stall and cancellation share the same local inert rendering lane.
-    # None may supply the native interaction callback or playback options.
-    assert 'message.requestId && !["error","stalled","cancelled"].includes(message.recoveryStatus)' in source
-    assert '["error","stalled","cancelled"].includes(message.recoveryStatus)\n              ? (!message.pending && nativeSnapshot.finality !== "verified-final"' in source
+    # A textless terminal receipt is also inert without a separate verified native snapshot.
+    # These preview states must not supply the native interaction callback or playback options.
+    assert 'message.requestId && !["error","stalled","cancelled"].includes(message.recoveryStatus) && !unverifiedTextless' in source
+    assert 'const completedWithoutText = !message.pending && message.recoveryStatus === "completed_without_text";' in source
+    assert 'const unverifiedTextless = completedWithoutText && nativeSnapshot?.finality !== "verified-final";' in source
+    assert '(["error","stalled","cancelled"].includes(message.recoveryStatus) || unverifiedTextless)\n              ? (!message.pending && nativeSnapshot.finality !== "verified-final"' in source
     assert '{interruptedPreview:true} : null' in source
     assert 'return !message.pending && ["error","stalled"].includes(message.recoveryStatus)' in source
     assert 'assets: [], files: []' in source or 'assets:[],files:[]' in source
