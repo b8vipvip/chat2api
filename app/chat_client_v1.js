@@ -3421,10 +3421,14 @@
           message.feedbackUpdatedAt=Math.max(Date.now(),Number(message.feedbackUpdatedAt||0)+1);
           try{localStorage.removeItem(feedbackKey);}catch{}
           updateFeedback();saveHistory();};
-        const up=action('up','赞同',()=>feedback('up')),down=action('down','不赞同',()=>feedback('down'));
-        function updateFeedback(){const value=currentFeedback();up.setAttribute('aria-pressed',String(value==='up'));down.setAttribute('aria-pressed',String(value==='down'));}
+        // An interrupted preview is not an answer to rate or read aloud
+        // as a completed reply. Its explicit recovery and retry remain.
+        const up=interruptedUnverified?null:action('up','赞同',()=>feedback('up'));
+        const down=interruptedUnverified?null:action('down','不赞同',()=>feedback('down'));
+        function updateFeedback(){if(!up||!down)return;const value=currentFeedback();up.setAttribute('aria-pressed',String(value==='up'));down.setAttribute('aria-pressed',String(value==='down'));}
         updateFeedback();
-        const speak=action('speak','朗读',()=>toggleMessageReadAloud(message));speak.dataset.readAloudId=message.id;
+        const speak=interruptedUnverified?null:action('speak','朗读',()=>toggleMessageReadAloud(message));
+        if(speak)speak.dataset.readAloudId=message.id;
         if(!interruptedUnverified)action('share','分享回复',()=>showMessageShareDialog(conversation,message));
         const retryUser=()=>typeof retryUserForMessage==="function"?retryUserForMessage(conversation,message):null;
         const canRetry=()=>!state.streaming&&!state.voiceActive&&currentConversation()?.id===conversation.id
@@ -3444,7 +3448,7 @@
           actions.append(previous,label,next);
         }
         article.chat2apiRefreshMessageActions=()=>{retry.disabled=!canRetry();updateFeedback();refreshVersionButtons();
-          const playing=state.readAloud?.messageId===message.id;speak.setAttribute('aria-pressed',String(playing));speak.title=playing?'停止朗读':'朗读';speak.setAttribute('aria-label',speak.title);};
+          if(speak){const playing=state.readAloud?.messageId===message.id;speak.setAttribute('aria-pressed',String(playing));speak.title=playing?'停止朗读':'朗读';speak.setAttribute('aria-label',speak.title);}};
         article.chat2apiRefreshMessageActions();
       }
       // A failed Worker checkpoint is an inert, separate preview, never part

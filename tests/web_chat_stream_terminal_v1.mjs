@@ -1674,3 +1674,32 @@ test("manual interrupted preview reads are bounded and ignore late results after
   await button.click();
   assert.equal(fetches,4,"a stale failed-preview button cannot start a read for a completed reply");
 });
+
+test("an explicitly unverified interrupted reply exposes only recovery actions, not answer feedback or read-aloud",()=>{
+  const start=source.indexOf('      const actions = document.createElement("div");');
+  const end=source.indexOf("      // A failed Worker checkpoint",start);
+  assert.ok(start>=0&&end>start);
+  class Element{
+    constructor(){this.children=[];this.attrs={};this.classList={add(){}};this.dataset={};}
+    appendChild(node){this.children.push(node);return node;}
+    append(...nodes){this.children.push(...nodes);}
+    setAttribute(name,value){this.attrs[name]=value;}
+    addEventListener(){}
+  }
+  for(const interruptedUnverified of [true,false]){
+    const message={id:"reply",role:"assistant",pending:false,recoveryStatus:interruptedUnverified?"error":"completed"};
+    const user={id:"prompt",role:"user",content:"fixture"},conversation={id:"conv",messages:[user,message]},article={};
+    const actions=vm.runInNewContext(source.slice(start,end)+"\nactions",{
+      message,conversation,article,interruptedUnverified,replyGroup:null,body:{},
+      document:{createElement:()=>new Element()},
+      state:{storageKey:"fixture-owner",streaming:false,voiceActive:false,selectedPlugins:[],pendingImages:[],pendingFiles:[]},
+      buildPluginResumeEvidence:()=>[],currentConversation:()=>conversation,retryUserForMessage:()=>user,
+      localStorage:{getItem:()=>null},saveHistory(){},toggleMessageReadAloud(){},showMessageShareDialog(){},
+    });
+    article.chat2apiRefreshMessageActions();
+    const labels=Array.from(actions.children,node=>node.attrs["aria-label"]||node.textContent);
+    assert.deepEqual(labels,interruptedUnverified?["重新生成此回复"]:
+      ["复制","赞同","不赞同","朗读","分享回复","重新生成此回复"]);
+    assert.equal(actions.children.at(-1).disabled,false);
+  }
+});
