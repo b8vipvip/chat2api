@@ -2078,6 +2078,17 @@ test("cancelled unverified replies use the same inert presentation as interrupte
     assert.equal(provisional.interruptedUnverified,true,status);
     assert.deepEqual(provisional.calls,[["native","object",true]],status);
   }
+  for(const status of ["not_found","request_mismatch","invalid_request"]){
+    const fallback=render(status,null);
+    assert.equal(fallback.interruptedUnverified,true,status);
+    assert.deepEqual(fallback.calls,[["inert","received fragment","independent partial"]],status);
+    const provisional=render(status,{finality:"live-provisional",revision:1});
+    assert.equal(provisional.interruptedUnverified,true,status);
+    assert.deepEqual(provisional.calls,[["native","object",true]],status);
+    const verified=render(status,{finality:"verified-final",revision:1});
+    assert.equal(verified.interruptedUnverified,false,status+": retain verified rendering");
+    assert.deepEqual(verified.calls,[["native","object",false]],status+": no remote interaction");
+  }
   const complete=render("completed",null);
   assert.equal(complete.interruptedUnverified,false);
   assert.deepEqual(complete.calls,[["ordinary"]]);

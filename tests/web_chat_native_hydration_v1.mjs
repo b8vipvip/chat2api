@@ -974,6 +974,27 @@ console.log("Interrupted sidecar hydrates the owner-scoped archive exactly once"
   render();
   assert.equal(body().querySelectorAll(".native-code-copy").length,1);
   assert(buttons().includes("复制"));
+  // A missing, mismatched, or locally invalid recovery record has no
+  // authority to promote already received partial text to an ordinary reply.
+  for(const status of ["not_found","request_mismatch","invalid_request"]){
+    message.recoveryStatus=status; snapshot=null; render();
+    assert.match(body().textContent,/未确认完整/,status);
+    assert.ok(body().textContent.includes(text),status+": retained original text");
+    assert.equal(body().querySelectorAll("a").length,0,status);
+    assert.equal(body().querySelectorAll(".code-copy").length,0,status);
+    for(const action of ["复制","分享回复","赞同","不赞同","朗读"])assert(!buttons().includes(action),status+" "+action);
+    assert(buttons().includes("重新生成此回复"),status);
+    snapshot={version:1,revision:1,finality:"live-provisional",interrupted_preview:true,assets:[],files:[],
+      root:{tag:"pre",children:[{tag:"code",text:"x = 1"}]}};
+    render();
+    assert.equal(body().querySelectorAll("pre").length,1,status);
+    assert.equal(body().querySelectorAll(".native-code-copy").length,0,status);
+    assert(!buttons().includes("复制"),status);
+    snapshot={version:1,revision:2,finality:"verified-final",assets:[],files:[],
+      root:{tag:"pre",children:[{tag:"code",text:"x = 1"}]}};
+    render();
+    assert.equal(body().querySelectorAll(".native-code-copy").length,1,status+": preserve verified local code");
+  }
   snapshot=null;
   delete message.provisionalRecoveryText;
   // Normal final/statusless legacy answers retain normal actions and markup.
