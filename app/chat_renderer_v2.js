@@ -427,7 +427,7 @@
     }
   }
 
-  function inline(parent, raw, references = [], depth = 0) {
+  function inline(parent, raw, references = [], depth = 0, incompleteEnd = false) {
     const text = String(raw || "");
     if (depth >= 4) {
       parent.appendChild(document.createTextNode(text));
@@ -504,6 +504,10 @@
       } else if (token.startsWith("[")) {
         const split = token.indexOf("](");
         appendLink(parent, token.slice(1, split), token.slice(split + 2, -1));
+      } else if (incompleteEnd && match.index + token.length === text.length) {
+        // A display-limit cut can change a bare URL's destination. Keep the
+        // received prefix visible without creating a link to a different URL.
+        parent.appendChild(document.createTextNode(token));
       } else {
         appendBareLink(parent, token);
       }
@@ -512,11 +516,11 @@
     if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
   }
 
-  function paragraph(host, lines, references = []) {
+  function paragraph(host, lines, references = [], incompleteEnd = false) {
     const p = node("p");
     lines.forEach((line, index) => {
       if (index) p.appendChild(node("br"));
-      inline(p, line, references);
+      inline(p, line, references, 0, incompleteEnd && index === lines.length - 1);
     });
     host.appendChild(p);
   }
@@ -732,7 +736,7 @@
     };
   }
 
-  function appendListItem(item, text, references) {
+  function appendListItem(item, text, references, incompleteEnd = false) {
     const task = String(text || "").match(/^\[([ xX])\]\s+(.*)$/);
     if (task) {
       const checkbox = node("input","task-checkbox");
@@ -741,10 +745,10 @@
       checkbox.disabled = true;
       checkbox.setAttribute("aria-label",checkbox.checked ? "已完成" : "未完成");
       item.appendChild(checkbox);
-      inline(item,task[2],references);
+      inline(item,task[2],references,0,incompleteEnd);
       return;
     }
-    inline(item,text,references);
+    inline(item,text,references,0,incompleteEnd);
   }
 
   function stripListIndent(line, width) {
@@ -816,7 +820,7 @@
           index = next;
           currentParagraph = null;
         } else {
-          appendListItem(item,marker.text,references);
+          appendListItem(item,marker.text,references,index === lines.length - 1 && !lastLineComplete);
           currentParagraph = item;
           index++;
         }
@@ -858,11 +862,11 @@
       }
       if (blankBeforeContinuation || !currentParagraph) {
         currentParagraph = node("p");
-        inline(currentParagraph,continuation,references);
+        inline(currentParagraph,continuation,references,0,index === lines.length - 1 && !lastLineComplete);
         lastItem.appendChild(currentParagraph);
       } else {
         currentParagraph.appendChild(document.createTextNode(" "));
-        inline(currentParagraph,continuation,references);
+        inline(currentParagraph,continuation,references,0,index === lines.length - 1 && !lastLineComplete);
       }
       blankBeforeContinuation = false;
       index++;
@@ -962,7 +966,7 @@
         let end = i + 1;
         while (end < lines.length && lines[end].trim() !== close) end++;
         if (end >= lines.length) {
-          paragraph(host, lines.slice(i), references);
+          paragraph(host, lines.slice(i), references, !lastLineComplete);
           break;
         }
         if (end === lines.length - 1 && !lastLineComplete) {
@@ -984,7 +988,7 @@
       const heading = atxHeading(line);
       if (heading) {
         const h = node("h" + heading.level);
-        inline(h, heading.value, references);
+        inline(h, heading.value, references, 0, i === lines.length - 1 && !lastLineComplete);
         host.appendChild(h);
         i++;
         continue;
@@ -1071,7 +1075,7 @@
         const h = node("h" + underline);
         inline(h, body.map(value => value.trim()).join(" "), references);
         host.appendChild(h);
-      } else if (body.length) paragraph(host, body, references);
+      } else if (body.length) paragraph(host, body, references, i === lines.length && !lastLineComplete);
       else i++;
     }
   }
