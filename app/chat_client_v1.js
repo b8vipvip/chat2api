@@ -8908,10 +8908,14 @@
       const keep = rows.filter(row => !matches(row) ||
         (operation === "save" && row.source === "worker-journal") ||
         (operation === "save-worker" && row.source !== "worker-journal"));
+      let workerPreviewAdded = false;
       if (operation === "save-worker" && requestId && typeof root === "string" && root) {
         const text = root.slice(0,32000);
-        if (text) keep.push({owner,scope:state.storageKey,conversationId,requestId,text,
-          source:"worker-journal",until:now+1800000});
+        if (text) {
+          keep.push({owner,scope:state.storageKey,conversationId,requestId,text,
+            source:"worker-journal",until:now+1800000});
+          workerPreviewAdded = true;
+        }
       }
       if (operation === "save" && requestId && root) {
         let text = "";
@@ -8929,6 +8933,8 @@
       }
       if (keep.length) sessionStorage.setItem(previewCacheKey,JSON.stringify(keep.slice(-4)));
       else sessionStorage.removeItem(previewCacheKey);
+      // Only acknowledge a Worker preview after the tab-local write succeeds.
+      if (workerPreviewAdded) return true;
     } catch (_) { /* Private browsing or quota denial must not break streaming. */ }
     return "";
   }
@@ -8947,8 +8953,7 @@
         !["error","cancelled","stalled"].includes(payload.status) ||
         (payload.request_id && payload.request_id !== requestId) ||
         typeof payload.partial_text !== "string" || !payload.partial_text) return false;
-    interruptedTextCache("save-worker",conversation.id,requestId,payload.partial_text);
-    return true;
+    return interruptedTextCache("save-worker",conversation.id,requestId,payload.partial_text) === true;
   }
 
   function renderFailedRecoveryPreview(conversation, assistant) {
@@ -8993,9 +8998,11 @@
           if (controller.signal.aborted || !sameFailure()) return;
           const payload = await response.json();
           if (controller.signal.aborted || !sameFailure()) return;
-          if (!response.ok || payload?.request_id !== requestId ||
-              !rememberFailedRecoveryPreview(conversation,assistant,payload,owner,storageKey)) {
+          if (!response.ok || payload?.request_id !== requestId) {
             toast("暂无可恢复的未完成正文"); return;
+          }
+          if (!rememberFailedRecoveryPreview(conversation,assistant,payload,owner,storageKey)) {
+            toast("未完成正文暂时无法显示，可稍后重试"); return;
           }
           if (currentConversation() === conversation) renderMessages();
         } catch {
