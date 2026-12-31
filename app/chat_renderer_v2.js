@@ -812,7 +812,11 @@
         lastContentIndent = marker.contentIndent;
         blankBeforeContinuation = false;
         const openingFence = codeFence(marker.text);
-        if (openingFence) {
+        if (openingFence && index === lines.length - 1 && !lastLineComplete) {
+          item.appendChild(document.createTextNode(marker.text));
+          index++;
+          currentParagraph = item;
+        } else if (openingFence) {
           // A fence may be the first block of a list item, on the marker line.
           const {code, next, closed} = readListFencedCode(lines,index + 1,openingFence,
             lastContentIndent,lastContentIndent,lastLineComplete);
@@ -852,6 +856,11 @@
       if (!lastItem || indent <= first.indent) break;
       const continuation = line.slice((String(line).match(/^[ \t]*/) || [""])[0].length);
       const fence = indent >= lastContentIndent ? codeFence(continuation) : null;
+      if (fence && index === lines.length - 1 && !lastLineComplete) {
+        lastItem.appendChild(node("p", "", continuation));
+        index++;
+        break;
+      }
       if (fence) {
         const {code, next, closed} = readListFencedCode(lines,index + 1,fence,lastContentIndent,indent,lastLineComplete);
         codeBlock(lastItem,fence.language,code,truncated && next === lines.length && !closed);
@@ -935,6 +944,17 @@
       const line = lines[i];
       if (!line.trim()) { i++; continue; }
       const promotedLanguage = codeLanguageLabelAhead(lines, i);
+      if (promotedLanguage && promotedLanguage.fenceIndex === lines.length - 1 && !lastLineComplete) {
+        // The incomplete opening line does not prove a code block or its
+        // language. Preserve every received marker, without an empty toolbar.
+        const raw = node("p");
+        lines.slice(i).forEach((value, index) => {
+          if (index) raw.appendChild(node("br"));
+          raw.appendChild(document.createTextNode(value));
+        });
+        host.appendChild(raw);
+        break;
+      }
       if (promotedLanguage) {
         const {code, next, closed} = readFencedCode(lines, promotedLanguage.fenceIndex + 1, promotedLanguage.marker, promotedLanguage.width, lastLineComplete);
         i = next;
@@ -942,6 +962,10 @@
         continue;
       }
       const fence = codeFence(line);
+      if (fence && i === lines.length - 1 && !lastLineComplete) {
+        host.appendChild(node("p", "", line));
+        break;
+      }
       if (fence) {
         const {code, next, closed} = readFencedCode(lines, i + 1, fence.marker, fence.width, lastLineComplete);
         i = next;

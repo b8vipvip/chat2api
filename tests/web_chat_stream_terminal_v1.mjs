@@ -1935,3 +1935,39 @@ test("a clipped Markdown line does not make the partial end of a URL clickable",
       ["https://example.test/complete","https://example.test/par"]);
   }
 });
+
+test("a clipped Markdown opening fence keeps the received delimiter visible, not an empty code toolbar",()=>{
+  const rendererSource=readFileSync("app/chat_renderer_v2.js","utf8");
+  class Element{
+    constructor(tag){this.tag=tag;this.children=[];this.style={};this.attrs={};this.value="";this.className="";}
+    appendChild(child){this.children.push(child);return child;}
+    append(...children){this.children.push(...children);}
+    setAttribute(key,value){this.attrs[key]=value;}
+    addEventListener(){}
+    set textContent(value){this.value=String(value);}
+    get textContent(){return this.value+this.children.map(c=>c.textContent).join("");}
+  }
+  const doc={createElement:tag=>new Element(tag),createTextNode:text=>({textContent:text})};
+  const renderer=vm.runInNewContext(rendererSource+"\nwindow.Chat2APISafeRenderer",
+    {window:{},document:doc});
+  const collect=(host,tag)=>[...(host.tag===tag?[host]:[]),...(host.children||[]).flatMap(c=>collect(c,tag))];
+  const fence=String.fromCharCode(96).repeat(3);
+  for(const [prefix,opening,suffix] of [
+    ["",fence+"py","thon"],["","~~~py","thon"],["- ",fence+"py","thon"],
+    ["- item\n  ",fence+"py","thon"],["> ",fence+"py","thon"],["Python\n",fence,"python"],
+  ]){
+    const tail=prefix+opening;
+    const render=suffix=>{
+      const host=new Element("host");
+      renderer.renderMarkdown(host,"x".repeat(120000-tail.length-2)+"\n\n"+tail+suffix);
+      return host;
+    };
+    const cut=render(suffix+"\nprint(1)");
+    assert.equal(collect(cut,"pre").length,0,"clipped opener is not a proven code block: "+prefix);
+    assert.equal(collect(cut,"button").length,0,"there is no empty code-copy toolbar");
+    assert.ok(cut.textContent.includes(opening),"visible received delimiter is preserved");
+    const boundary=render("\nprint(1)");
+    assert.equal(collect(boundary,"pre").length,1,"complete opening line still renders code");
+    assert.equal(collect(boundary,"button").length,2,"existing code actions unchanged");
+  }
+});
