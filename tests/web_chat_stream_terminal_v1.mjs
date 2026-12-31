@@ -1843,3 +1843,37 @@ test("a failed preview storage write is not reported as recovered, and the origi
   assert.equal(calls.length,2);
   assert.ok(calls.every(({url,options})=>url==="/api/user/chat/requests/"+requestId+"/recovery"&&options.method==="GET"));
 });
+
+test("valid interrupted previews remain readable when optional cache pruning fails",()=>{
+  const start=source.indexOf("  const previewCacheKey =");
+  const end=source.indexOf("  function consumeNativeSseFrame(",start);
+  assert.ok(start>=0&&end>start);
+  const state={user:{user_id:"owner"},storageKey:"scope"};
+  let now=100000,stored="",denied=false;
+  const sessionStorage={getItem:()=>stored,setItem:(_key,value)=>{
+    if(denied)throw Error("storage write denied");stored=value;
+  },removeItem:()=>{stored="";}};
+  const cache=vm.runInNewContext(source.slice(start,end)+"\ninterruptedTextCache",
+    {state,sessionStorage,Date:{now:()=>now}});
+  const request="req_preview_existing_1234",conversation="conv";
+  cache("save-worker",conversation,request,"expired previous fixture");
+  now+=1800001;
+  const expired=JSON.parse(stored)[0];
+  cache("save-worker",conversation,request,"existing received fragment");
+  cache("save",conversation,request,{tag:"p",text:"independent interrupted preview"});
+  const valid=JSON.parse(stored);
+  stored=JSON.stringify([expired,{...expired,owner:"other",scope:"other",until:now+1000,text:"other account"},...valid]);
+  denied=true;
+  assert.equal(cache("read-worker",conversation,request),"existing received fragment");
+  assert.equal(cache("read",conversation,request),"independent interrupted preview");
+  assert.equal(cache("read-worker",conversation,"req_different_1234"),"");
+  state.user.user_id="unrelated";state.storageKey="unrelated";
+  assert.equal(cache("read-worker",conversation,request),"");
+  state.user.user_id="owner";state.storageKey="scope";
+  now+=1800001;
+  assert.equal(cache("read-worker",conversation,request),"","expired text is still rejected");
+  assert.equal(cache("read",conversation,request),"");
+  denied=false;
+  assert.equal(cache("read-worker",conversation,request),"");
+  assert.equal(stored,"[]","normal optional pruning resumes");
+});

@@ -8895,8 +8895,12 @@
       const matches = row => row.conversationId === conversationId &&
         (operation === "delete" || row.requestId === requestId);
       if (operation === "read" || operation === "read-worker") {
-        if (Array.isArray(raw) && rows.length !== raw.length)
-          sessionStorage.setItem(previewCacheKey,JSON.stringify(rows));
+        if (Array.isArray(raw) && rows.length !== raw.length) {
+          // Filtering above already excludes expired and out-of-scope rows.
+          // Optional storage cleanup must not hide a valid, already saved preview.
+          try { sessionStorage.setItem(previewCacheKey,JSON.stringify(rows)); }
+          catch (_) { /* Storage may be read-only or over quota. */ }
+        }
         const row = rows.find(item => matches(item) &&
           (operation === "read-worker" ? item.source === "worker-journal" : item.source !== "worker-journal"));
         return requestId ? row?.text || "" : "";
