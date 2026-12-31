@@ -165,7 +165,8 @@
     const raw = String(source || "");
     if (!raw.trim()) return;
     if (raw.length > MAX_MATH_CHARS) {
-      mathFallback(host, raw.slice(0, MAX_MATH_CHARS) + "\n[公式过长，未完整渲染]", displayMode);
+      const {shown} = boundedPreview(raw, MAX_MATH_CHARS);
+      mathFallback(host, shown + "\n[公式过长，未完整渲染]", displayMode);
       return;
     }
     const tex = raw;
@@ -709,12 +710,12 @@
     host.appendChild(wrapper);
   }
 
-  function boundedPreview(raw) {
-    const truncated = raw.length > MAX_TEXT;
-    let shown = raw.slice(0, MAX_TEXT);
+  function boundedPreview(raw, limit = MAX_TEXT) {
+    const truncated = raw.length > limit;
+    let shown = raw.slice(0, limit);
     // Do not leave half a surrogate pair at the display/copy boundary.
     if (truncated && /[\uD800-\uDBFF]$/.test(shown) &&
-        /[\uDC00-\uDFFF]/.test(raw[MAX_TEXT])) shown = shown.slice(0, -1);
+        /[\uDC00-\uDFFF]/.test(raw[limit])) shown = shown.slice(0, -1);
     return {shown, truncated};
   }
 
