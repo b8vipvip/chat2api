@@ -952,6 +952,30 @@ console.log("Interrupted sidecar hydrates the owner-scoped archive exactly once"
   assert.match(body().textContent,/暂无可显示的未完成正文/);
   assert(!buttons().includes("复制"));
   message.requestId=requestId;message.content=text;
+  // A genuine completed-without-text recovery does not establish the
+  // retained partial body as an answer. It remains readable, not actionable.
+  message.recoveryStatus="completed_without_text";message.provisionalRecoveryText=true;
+  render();
+  assert.match(body().textContent,/未确认完整/);
+  assert.ok(body().textContent.includes(text),"received text remains visible verbatim");
+  assert.equal(body().querySelectorAll("a").length,0);
+  assert.equal(body().querySelectorAll(".code-copy").length,0);
+  for(const action of ["复制","分享回复","赞同","不赞同","朗读"])assert(!buttons().includes(action),action);
+  assert(buttons().includes("重新生成此回复"));
+  snapshot={version:1,revision:1,finality:"live-provisional",interrupted_preview:true,assets:[],files:[],
+    root:{tag:"div",children:[{tag:"p",text:"received fragment"},{tag:"pre",children:[{tag:"code",text:"x = 1"}]}]}};
+  render();
+  assert.equal(body().querySelectorAll("pre").length,1);
+  assert.equal(body().querySelectorAll(".native-code-copy").length,0);
+  assert(!buttons().includes("复制"));
+  // A verified native snapshot remains renderable, including without text.
+  snapshot={version:1,revision:2,finality:"verified-final",assets:[],files:[],
+    root:{tag:"pre",children:[{tag:"code",text:"x = 1"}]}};
+  render();
+  assert.equal(body().querySelectorAll(".native-code-copy").length,1);
+  assert(buttons().includes("复制"));
+  snapshot=null;
+  delete message.provisionalRecoveryText;
   // Normal final/statusless legacy answers retain normal actions and markup.
   message.recoveryStatus="completed";render();
   assert.equal(body().querySelectorAll(".code-copy").length,1);

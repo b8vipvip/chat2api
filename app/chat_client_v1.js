@@ -3120,7 +3120,7 @@
     body.appendChild(panel);
   }
 
-  function renderInterruptedFallback(body,primaryContent,tabText) {
+  function renderInterruptedFallback(body,primaryContent,tabText,completedWithoutText=false) {
     // Until the separately authenticated native recovery projection arrives,
     // saved partial Markdown is evidence, not an actionable answer. Preserve
     // the original text verbatim; do not create code-copy, links or media.
@@ -3128,9 +3128,11 @@
     status.className="native-delivery-state";
     const primary=typeof primaryContent==="string" ? primaryContent : "";
     const hasText=Boolean(primary.trim() || (typeof tabText==="string" && tabText.trim()));
-    status.textContent=hasText
-      ? "请求中断 · 下方是未确认完整的回复预览"
-      : "请求中断 · 暂无可显示的未完成正文，未确认完整";
+    status.textContent=completedWithoutText
+      ? (hasText ? "请求已结束 · 服务端无可恢复文本，下方保留的正文未确认完整"
+        : "请求已结束 · 服务端无可恢复文本，未确认完整")
+      : (hasText ? "请求中断 · 下方是未确认完整的回复预览"
+        : "请求中断 · 暂无可显示的未完成正文，未确认完整");
     body.appendChild(status);
     if(primary) {
       const preview=document.createElement("div");
@@ -3305,13 +3307,18 @@
         const nativeRenderer = window.Chat2APINativeRendererV1;
         const nativeSnapshot = snapshot;
         const messageReferences = referencesForMessage(message);
+        // A textless terminal receipt cannot certify any retained provisional
+        // Markdown. Preserve the body as a preview unless a separate verified
+        // native snapshot can actually be rendered.
+        const completedWithoutText = !message.pending && message.recoveryStatus === "completed_without_text";
+        const unverifiedTextless = completedWithoutText && nativeSnapshot?.finality !== "verified-final";
         nativeRendered = Boolean(nativeRenderer && typeof nativeRenderer.renderNativeSnapshot === "function" &&
           nativeSnapshot && nativeRenderer.renderNativeSnapshot(
             body,nativeSnapshot,messageReferences,
-            message.requestId && !["error","stalled","cancelled"].includes(message.recoveryStatus)
+            message.requestId && !["error","stalled","cancelled"].includes(message.recoveryStatus) && !unverifiedTextless
               ? interaction => submitNativeInteraction(message.requestId,interaction)
               : null,
-            ["error","stalled","cancelled"].includes(message.recoveryStatus)
+            (["error","stalled","cancelled"].includes(message.recoveryStatus) || unverifiedTextless)
               ? (!message.pending && nativeSnapshot.finality !== "verified-final"
                 ? {interruptedPreview:true} : null)
               : nativePlaybackOptions(conversation,message),
@@ -3324,13 +3331,13 @@
           body.setAttribute("data-chat2api-native-render-revision",String(nativeSnapshot.revision));
         }
         interruptedUnverified=Boolean(message.role==="assistant" && message.requestId && !message.pending &&
-          ["error","stalled","cancelled"].includes(message.recoveryStatus) &&
+          (["error","stalled","cancelled"].includes(message.recoveryStatus) || completedWithoutText) &&
           (!nativeRendered || nativeSnapshot?.finality!=="verified-final"));
         if (!nativeRendered) {
           if(interruptedUnverified) {
             const text=typeof interruptedTextCache==="function"
               ? interruptedTextCache("read",conversation.id,message.requestId) : "";
-            renderInterruptedFallback(body,message.content,text);
+            renderInterruptedFallback(body,message.content,text,completedWithoutText);
           } else {
             const renderer = window.Chat2APISafeRenderer;
             if (renderer && typeof renderer.renderMarkdown === "function") {
