@@ -2006,3 +2006,39 @@ test("local assistant history truncation retains complete UTF-16 pairs even at t
       "a complete pair at the boundary must remain intact");
   }
 });
+
+test("read-only interrupted text projection preserves already received leading and trailing whitespace",()=>{
+  const start=source.indexOf("  const previewCacheKey =");
+  const end=source.indexOf("  function consumeNativeSseFrame(",start);
+  assert.ok(start>=0&&end>start);
+  const state={user:{user_id:"owner"},storageKey:"scope"};
+  let stored="";
+  const sessionStorage={getItem:()=>stored,setItem:(_key,value)=>{stored=value;},removeItem:()=>{stored="";}};
+  const cache=vm.runInNewContext(source.slice(start,end)+"\ninterruptedTextCache",
+    {state,sessionStorage,Date:{now:()=>100000}});
+  const conversation="conv",request="req_preview_spaces_1234";
+  const code="    print('ok')\n  ";
+  cache("save-worker",conversation,request,"independent checkpoint");
+  cache("save",conversation,request,{tag:"div",children:[
+    {tag:"div",children:[]},
+    {tag:"pre",children:[{tag:"code",text:code}]},
+    {tag:"button",text:"must not enter preview",control:true},
+    {tag:"div",children:[]},
+  ]});
+  assert.equal(cache("read",conversation,request),code,
+    "original indentation and trailing whitespace are not projection delimiters");
+  cache("save",conversation,request,{tag:"div",children:[
+    {tag:"p",text:"ordinary first"},{tag:"p",text:"second  "},
+  ]});
+  assert.equal(cache("read",conversation,request),"ordinary first\nsecond  ",
+    "interior block delimiters remain, synthetic trailing delimiters do not");
+  const prefix="x".repeat(31999);
+  cache("save",conversation,request,{tag:"div",children:[
+    {tag:"div",children:[]},{tag:"pre",text:prefix+"😀tail"},
+  ]});
+  assert.equal(cache("read",conversation,request),prefix,
+    "leading synthetic separators cannot consume the UTF-16 lookahead");
+  cache("save",conversation,request,{tag:"div",text:"   \n  "});
+  assert.equal(cache("read",conversation,request),"","whitespace-only preview is still empty");
+  assert.equal(cache("read-worker",conversation,request),"independent checkpoint");
+});
