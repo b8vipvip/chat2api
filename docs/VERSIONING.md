@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.516
+
+- #1210/#1523：自有 Web Chat 已有的合法未完成正文预览，不再因可选清理过期或无效缓存记录的写入异常而消失；原 owner/scope/request/expiry 过滤、不同账号/请求及过期内容拒绝、正常清理均保持。
+- 精确 .515 隔离回归基线失败；候选 104/104 Node、1/1 定向 Python UI regression、语法检查、PR/main CI/Smoke/Observer 通过。无新网络请求、认证或终态验证变化。真实混合完整终态仍未通过。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.516；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.515
 
 - #1210/#1521：自有 Web Chat 未完成正文预览仅在当前标签页的缓存写入成功时确认已保存；写入拒绝时不误报成功或触发无效重绘，保留原 GET 重试入口和明确提示。原独立预览、消息身份与失败状态不变。
