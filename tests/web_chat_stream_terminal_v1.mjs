@@ -1800,3 +1800,46 @@ test("a display-limit cut cannot turn a formula fragment into a completed displa
     assert.deepEqual(math,[["a+b",true]],"normal equation behavior is unchanged");
   }
 });
+
+test("a failed preview storage write is not reported as recovered, and the original read can be retried",async()=>{
+  const start=source.indexOf("  const previewCacheKey =");
+  const end=source.indexOf("  function consumeNativeSseFrame(",start);
+  assert.ok(start>=0&&end>start);
+  const requestId="req_preview_storage_1234";
+  const assistant={role:"assistant",id:"reply",requestId,content:"failure notice",pending:false,recoveryStatus:"error"};
+  const conversation={id:"conv",messages:[assistant]};
+  const state={user:{user_id:"owner"},storageKey:"owner-history",conversations:[conversation]};
+  const payload={request_id:requestId,status:"error",terminal:true,partial_text_unverified:true,partial_text:"received fragment"};
+  const entries=new Map(),notices=[],calls=[];
+  let denied=false,renders=0;
+  const sessionStorage={getItem:key=>entries.get(key),setItem:(key,value)=>{
+    if(denied)throw Error("storage quota");entries.set(key,value);
+  },removeItem:key=>entries.delete(key)};
+  const document={createElement(tag){return{tag,children:[],disabled:false,style:{},
+    appendChild(node){this.children.push(node)},addEventListener(_type,fn){this.click=fn}}}};
+  const api=vm.runInNewContext(source.slice(start,end)+
+    "\n({interruptedTextCache,rememberFailedRecoveryPreview,renderFailedRecoveryPreview})",{
+      state,sessionStorage,document,window:{},AbortController,setTimeout,clearTimeout,
+      currentConversation:()=>conversation,renderMessages:()=>renders++,toast:value=>notices.push(value),
+      fetch:async(url,options)=>{calls.push({url,options});return {ok:true,json:async()=>payload}}
+    });
+  api.interruptedTextCache("save",conversation.id,requestId,{tag:"p",text:"existing independent preview"});
+  denied=true;
+  assert.equal(api.rememberFailedRecoveryPreview(conversation,assistant,payload,"owner","owner-history"),false,
+    "a thrown cache write cannot count as a stored preview");
+  const button=api.renderFailedRecoveryPreview(conversation,assistant).children[0];
+  await button.click();
+  assert.equal(renders,0,"do not imply the preview is visible when storage failed");
+  assert.equal(button.disabled,false,"the user can retry the original read");
+  assert.deepEqual(notices,["未完成正文暂时无法显示，可稍后重试"]);
+  assert.equal(api.interruptedTextCache("read-worker",conversation.id,requestId),"");
+  assert.equal(api.interruptedTextCache("read",conversation.id,requestId),"existing independent preview");
+  denied=false;await button.click();
+  assert.equal(renders,1);
+  assert.equal(api.interruptedTextCache("read-worker",conversation.id,requestId),"received fragment");
+  assert.equal(api.interruptedTextCache("read",conversation.id,requestId),"existing independent preview");
+  assert.equal(assistant.content,"failure notice");
+  assert.equal(assistant.recoveryStatus,"error");
+  assert.equal(calls.length,2);
+  assert.ok(calls.every(({url,options})=>url==="/api/user/chat/requests/"+requestId+"/recovery"&&options.method==="GET"));
+});
