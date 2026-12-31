@@ -1902,3 +1902,36 @@ test("bounded interrupted previews never retain half of a Unicode character at t
   cache("save",conversation,request,{tag:"span",text:"a".repeat(40000)});
   assert.equal(cache("read",conversation,request).length,32000);
 });
+
+test("a clipped Markdown line does not make the partial end of a URL clickable",()=>{
+  const rendererSource=readFileSync("app/chat_renderer_v2.js","utf8");
+  class Element{
+    constructor(tag){this.tag=tag;this.children=[];this.style={};this.attrs={};this.value="";}
+    appendChild(child){this.children.push(child);return child;}
+    setAttribute(key,value){this.attrs[key]=value;}
+    set textContent(value){this.value=String(value);}
+    get textContent(){return this.value+this.children.map(c=>c.textContent).join("");}
+  }
+  const doc={createElement:tag=>new Element(tag),createTextNode:text=>({textContent:text})};
+  const renderer=vm.runInNewContext(rendererSource+"\nwindow.Chat2APISafeRenderer",
+    {window:{},document:doc,URL});
+  const allLinks=host=>[...(host.tag==="a"?[host]:[]),...(host.children||[]).flatMap(allLinks)];
+  for(const prefix of ["","## ","- ","- [x] ","- item\n  ","- parent\n  - ","> "]){
+    const tail=prefix+"See https://example.test/complete and https://example.test/par";
+    const cut=suffix=>{
+      const host=new Element("host");
+      renderer.renderMarkdown(host,"x".repeat(120000-tail.length-2)+"\n\n"+tail+suffix);
+      return host;
+    };
+    const clipped=cut("tial");
+    assert.deepEqual(allLinks(clipped).map(a=>a.href),["https://example.test/complete"],
+      "the cutoff URL prefix must not become a different clickable destination: "+prefix);
+    assert.ok(clipped.textContent.includes("https://example.test/par"));
+    assert.deepEqual(allLinks(cut("\nnext line")).map(a=>a.href),
+      ["https://example.test/complete","https://example.test/par"]);
+    const complete=new Element("host");
+    renderer.renderMarkdown(complete,tail);
+    assert.deepEqual(allLinks(complete).map(a=>a.href),
+      ["https://example.test/complete","https://example.test/par"]);
+  }
+});
