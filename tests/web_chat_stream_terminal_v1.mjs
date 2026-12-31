@@ -1735,3 +1735,37 @@ test("an inert incomplete table preview requires a real closing separator, not a
     assert.equal(table.children[1].children[0].children[1].textContent,expected);
   }
 });
+
+test("a display-limit cut inside a table delimiter or row never invents a complete structure",()=>{
+  const rendererSource=readFileSync("app/chat_renderer_v2.js","utf8");
+  class Element{
+    constructor(tag){this.tag=tag;this.children=[];this.style={};this.attrs={};this.value="";}
+    appendChild(child){this.children.push(child);return child;}
+    setAttribute(key,value){this.attrs[key]=value;}
+    set textContent(value){this.value=String(value);}
+    get textContent(){return this.value+this.children.map(c=>c.textContent).join("");}
+  }
+  const doc={createElement:tag=>new Element(tag),createTextNode:text=>({textContent:text})};
+  const renderer=vm.runInNewContext(rendererSource+"\nwindow.Chat2APISafeRenderer",
+    {window:{},document:doc});
+  const cut=(tail,suffix)=>{
+    const text="x".repeat(120000-tail.length-2)+"\n\n"+tail+suffix;
+    const host=new Element("host");
+    renderer.renderMarkdown(host,text);
+    return host;
+  };
+  const header="| one | two |",delimiter="| --- | --- |",row="| a | b |";
+  let host=cut(header+"\n"+delimiter," trailing literal");
+  assert.equal(host.children.filter(c=>c.tag==="table").length,0,"cut delimiter is not a proven table");
+  assert.ok(host.textContent.includes(delimiter),"received delimiter remains visible");
+  host=cut([header,delimiter,row,"| partial |"].join("\n")," actual second value |");
+  const table=host.children.find(c=>c.tag==="table");
+  assert.ok(table);
+  assert.equal(table.children[1].children.length,1,"cut row is not padded with invented blank cells");
+  assert.ok(host.children.some(c=>c.tag==="p"&&c.textContent==="| partial |"),"received partial row is preserved verbatim");
+  host=cut([header,delimiter,row].join("\n"),"\nnext line");
+  assert.equal(host.children.find(c=>c.tag==="table").children[1].children.length,1,"complete boundary still renders table");
+  const complete=new Element("host");
+  renderer.renderMarkdown(complete,[header,delimiter,row].join("\n"));
+  assert.equal(complete.children.find(c=>c.tag==="table").children[1].children.length,1);
+});
