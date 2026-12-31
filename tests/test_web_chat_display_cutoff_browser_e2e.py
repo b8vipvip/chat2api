@@ -101,3 +101,99 @@ def test_bounded_markdown_display_in_chromium_firefox_webkit() -> None:
                     assert result[key]["truncated"] == 1, (engine_name, key)
             finally:
                 browser.close()
+
+
+def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
+    """Run the actual cancellation/failure render path in isolated browser DOMs."""
+    root = RENDERER.parent
+    client = (root / "chat_client_v1.js").read_text(encoding="utf-8")
+    start = client.index("  function appendTabInterruptedPreview(")
+    end = client.index("  function syncSidebarNav(", start)
+    # Only presentation functions are executed. Network, model access, native
+    # interaction dispatch, account state and persistence are not available.
+    render_source = client[start:end]
+    with sync_playwright() as playwright:
+        for engine_name in ("chromium", "firefox", "webkit"):
+            browser = getattr(playwright, engine_name).launch(
+                headless=True,
+                args=["--no-sandbox"] if engine_name == "chromium" else [],
+            )
+            try:
+                page = browser.new_page()
+                page.route("**/*", lambda route: route.abort())
+                page.set_content('<main id="chatScreen"><section id="messages"></section></main>')
+                page.add_script_tag(path=str(RENDERER))
+                page.add_script_tag(path=str(root / "chat_native_renderer_v1.js"))
+                result = page.evaluate(r"""source => {
+                  const requestId = "req_fixture_cancelled_1234";
+                  const text = "partial marker\n\n| Item | Result |\n| --- | --- |\n| A | OK |\n\n" +
+                    String.fromCharCode(96).repeat(3) + "python\nx = 1\nprint(x)\n" +
+                    String.fromCharCode(96).repeat(3) + "\n\n[unconfirmed link](https://example.org/preview)";
+                  const tabText = "separate checkpoint\n" + text;
+                  const message = {id:"reply",role:"assistant",requestId,pending:false,content:text};
+                  const conversation = {id:"fixture",messages:[message]};
+                  const state = {storageKey:"fixture-only",streaming:false,forceScrollToBottom:false};
+                  let snapshot = null, renderedReferences = 0, dispatched = 0;
+                  const names = ["state","$","shouldAutoScroll","currentConversation","showOnly",
+                    "nativeSnapshotForMessage","referencesForMessage","nativePlaybackOptions",
+                    "recoveryStatusLabel","interruptedTextCache","createThinkingSummaryNode",
+                    "buildPluginResumeEvidence","renderToolActivity","renderStandaloneMessageReferences",
+                    "localStorage","reconcileMessageArticles","ensureNativeSnapshotObserver",
+                    "observeNativeSnapshotArticle","hydrateNativeSnapshotsNearViewport",
+                    "bindNativeSnapshotScrollPruning","pruneActiveNativeSnapshots",
+                    "nativeSnapshotCanDeferLayout","nativeSnapshotCanEvict","submitNativeInteraction"];
+                  const values = [state,name=>document.getElementById(name),()=>false,()=>conversation,()=>{},
+                    ()=>snapshot,()=>[],()=>null,status=>status,
+                    (op,c,r)=>op==="read"&&c===conversation.id&&r===requestId?tabText:"",
+                    ()=>null,()=>[],()=>{},body=>{renderedReferences++;const a=document.createElement("a");
+                      a.textContent="unconfirmed reference";body.appendChild(a);},
+                    {getItem:()=>null},(root,articles)=>root.replaceChildren(...articles),()=>null,
+                    ()=>{},()=>{},()=>{},()=>false,()=>false,()=>false,
+                    ()=>{dispatched++;throw Error("fixture must not dispatch native interactions");}];
+                  const render = Function(...names, source + "\nreturn renderMessages;")(...values);
+                  const inspect = () => {
+                    const body = document.querySelector(".message-body");
+                    const buttons = [...document.querySelectorAll(".message-actions button")]
+                      .map(node=>node.getAttribute("aria-label")||node.textContent);
+                    return {uncertain:body.textContent.includes("未确认完整"),
+                      exactText:body.textContent.includes(text),
+                      separate:body.textContent.includes(tabText),
+                      links:body.querySelectorAll("a").length,
+                      codeCopy:body.querySelectorAll(".code-copy,.native-code-copy").length,
+                      code:body.querySelectorAll("pre").length,
+                      buttons};
+                  };
+                  const out = {};
+                  for (const status of ["cancelled","error","stalled"]) {
+                    message.recoveryStatus=status; snapshot=null; render();
+                    const fallback=inspect();
+                    snapshot={version:1,revision:1,finality:"live-provisional",interrupted_preview:true,
+                      assets:[],files:[],root:{tag:"div",children:[
+                        {tag:"p",text:"separate checkpoint"},
+                        {tag:"pre",children:[{tag:"code",text:"x = 1\nprint(x)"}]}]}};
+                    render();
+                    out[status]={fallback,projection:inspect()};
+                  }
+                  const unconfirmedReferences=renderedReferences;
+                  message.recoveryStatus="completed"; snapshot=null; render();
+                  out.completed=inspect();
+                  out.unconfirmedReferences=unconfirmedReferences;
+                  out.dispatched=dispatched;
+                  return out;
+                }""", render_source)
+                normal_actions = {"复制", "赞同", "不赞同", "朗读", "分享回复"}
+                for status in ("cancelled", "error", "stalled"):
+                    fallback = result[status]["fallback"]
+                    projection = result[status]["projection"]
+                    assert fallback["uncertain"] and fallback["exactText"] and fallback["separate"], (engine_name, status)
+                    assert fallback["links"] == fallback["codeCopy"] == 0, (engine_name, status)
+                    assert projection["uncertain"] and projection["code"] == 1, (engine_name, status)
+                    assert projection["links"] == projection["codeCopy"] == 0, (engine_name, status)
+                    for display in (fallback, projection):
+                        assert not normal_actions.intersection(display["buttons"]), (engine_name, status)
+                        assert "重新生成此回复" in display["buttons"], (engine_name, status)
+                assert result["unconfirmedReferences"] == result["dispatched"] == 0, engine_name
+                assert result["completed"]["codeCopy"] == 1, engine_name
+                assert normal_actions.issubset(result["completed"]["buttons"]), engine_name
+            finally:
+                browser.close()
