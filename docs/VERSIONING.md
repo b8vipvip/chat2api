@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.522
+
+- #1210/#1536：自有 Web Chat 取消的未确认完整回复与 error/stalled 一致使用只读中断预览，不显示普通答复交互，provisional 本地渲染不提供交互回调；原状态、真实正文、已有恢复入口及正常完成显示不变。不扩大访问与终态门槛。
+- 精确 .521 基线失败；110/110 Node、1/1 定向 Python、语法检查，PR/main CI/Smoke/Observer 全绿。旧静态来源契约已强化要求 cancelled，保留其它断言。真实混合完整终态仍待验收。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.522；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.521
 
 - #1210/#1534：自有 Web Chat 已接收的独立只读中断文本预览保留真实开头缩进和行尾空白，仅省略投影自身生成的首尾分隔符。内部段落分隔、32,000 UTF-16 边界、空白-only 过滤、独立 Worker 预览保持。
