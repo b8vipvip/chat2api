@@ -3120,7 +3120,7 @@
     body.appendChild(panel);
   }
 
-  function renderInterruptedFallback(body,primaryContent,tabText,completedWithoutText=false) {
+  function renderInterruptedFallback(body,primaryContent,tabText,completedWithoutText=false,unavailableRecovery=false) {
     // Until the separately authenticated native recovery projection arrives,
     // saved partial Markdown is evidence, not an actionable answer. Preserve
     // the original text verbatim; do not create code-copy, links or media.
@@ -3131,8 +3131,11 @@
     status.textContent=completedWithoutText
       ? (hasText ? "请求已结束 · 服务端无可恢复文本，下方保留的正文未确认完整"
         : "请求已结束 · 服务端无可恢复文本，未确认完整")
-      : (hasText ? "请求中断 · 下方是未确认完整的回复预览"
-        : "请求中断 · 暂无可显示的未完成正文，未确认完整");
+      : unavailableRecovery
+        ? (hasText ? "无法确认原请求 · 下方保留的正文未确认完整"
+          : "无法确认原请求 · 暂无可显示的未完成正文，未确认完整")
+        : (hasText ? "请求中断 · 下方是未确认完整的回复预览"
+          : "请求中断 · 暂无可显示的未完成正文，未确认完整");
     body.appendChild(status);
     if(primary) {
       const preview=document.createElement("div");
@@ -3312,13 +3315,17 @@
         // native snapshot can actually be rendered.
         const completedWithoutText = !message.pending && message.recoveryStatus === "completed_without_text";
         const unverifiedTextless = completedWithoutText && nativeSnapshot?.finality !== "verified-final";
+        // A missing or invalid recovery record is not proof of completion.
+        // Keep already received local text, but disable remote interactions
+        // until the original request is available and its identity confirmed.
+        const unavailableRecovery = !message.pending && ["not_found","request_mismatch","invalid_request"].includes(message.recoveryStatus);
         nativeRendered = Boolean(nativeRenderer && typeof nativeRenderer.renderNativeSnapshot === "function" &&
           nativeSnapshot && nativeRenderer.renderNativeSnapshot(
             body,nativeSnapshot,messageReferences,
-            message.requestId && !["error","stalled","cancelled"].includes(message.recoveryStatus) && !unverifiedTextless
+            message.requestId && !["error","stalled","cancelled"].includes(message.recoveryStatus) && !unverifiedTextless && !unavailableRecovery
               ? interaction => submitNativeInteraction(message.requestId,interaction)
               : null,
-            (["error","stalled","cancelled"].includes(message.recoveryStatus) || unverifiedTextless)
+            (["error","stalled","cancelled"].includes(message.recoveryStatus) || unverifiedTextless || unavailableRecovery)
               ? (!message.pending && nativeSnapshot.finality !== "verified-final"
                 ? {interruptedPreview:true} : null)
               : nativePlaybackOptions(conversation,message),
@@ -3331,13 +3338,13 @@
           body.setAttribute("data-chat2api-native-render-revision",String(nativeSnapshot.revision));
         }
         interruptedUnverified=Boolean(message.role==="assistant" && message.requestId && !message.pending &&
-          (["error","stalled","cancelled"].includes(message.recoveryStatus) || completedWithoutText) &&
+          (["error","stalled","cancelled"].includes(message.recoveryStatus) || completedWithoutText || unavailableRecovery) &&
           (!nativeRendered || nativeSnapshot?.finality!=="verified-final"));
         if (!nativeRendered) {
           if(interruptedUnverified) {
             const text=typeof interruptedTextCache==="function"
               ? interruptedTextCache("read",conversation.id,message.requestId) : "";
-            renderInterruptedFallback(body,message.content,text,completedWithoutText);
+            renderInterruptedFallback(body,message.content,text,completedWithoutText,unavailableRecovery);
           } else {
             const renderer = window.Chat2APISafeRenderer;
             if (renderer && typeof renderer.renderMarkdown === "function") {
