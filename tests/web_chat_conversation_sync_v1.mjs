@@ -1531,9 +1531,9 @@ test("conflicting explicit request identities cannot contaminate the stored conv
   assert.deepEqual(Array.from(merged.toolEvents,event=>event.callId),["server_call","local_call"]);
 });
 
-test("request-bound terminal textless conversations survive local history save and reload",()=>{
-  const terminalStatuses=["completed","completed_without_text","error","stalled","cancelled"];
-  const conversations=terminalStatuses.map((status,index)=>({id:"terminal_"+status,updatedAt:"2026-12-30T20:00:00Z",
+test("request-bound textless terminal and unavailable recovery history survives save and reload",()=>{
+  const retainedStatuses=["completed","completed_without_text","error","stalled","cancelled","not_found","request_mismatch","invalid_request"];
+  const conversations=retainedStatuses.map((status,index)=>({id:"terminal_"+status,updatedAt:"2026-12-30T20:00:00Z",
     messages:[{id:"reply_"+index,role:"assistant",content:"",requestId:"req_terminal_fixture_"+index,
       pending:false,recoveryStatus:status,lastEventId:4}]}));
   const excluded=[
@@ -1545,6 +1545,8 @@ test("request-bound terminal textless conversations survive local history save a
       pending:false,recoveryStatus:"unknown"}]},
     {id:"nonterminal",messages:[{id:"nonterminal_reply",role:"assistant",content:"",requestId:"req_nonterminal_fixture_123",
       pending:false,recoveryStatus:"running"}]},
+    {id:"malformed_unavailable",messages:[{id:"bad",role:"assistant",content:"",requestId:"bad-id",pending:false,recoveryStatus:"request_mismatch"}]},
+    {id:"missing_unavailable",messages:[{id:"missing",role:"assistant",content:"",requestId:"",pending:false,recoveryStatus:"invalid_request"}]},
   ];
   const state={storageKey:"fixture_history",selectedModel:"default",conversations:[...conversations,...excluded],
     activeConversationId:"",remoteSyncReady:true};
@@ -1562,7 +1564,7 @@ test("request-bound terminal textless conversations survive local history save a
   });
   for(const row of conversations){
     assert.equal(api.serverConversationPayload(row).messages[0].requestId,row.messages[0].requestId);
-    assert.equal(api.hasPersistableConversation(row),true,"explicit terminal state is a real history record");
+    assert.equal(api.hasPersistableConversation(row),true,"explicit known state must retain its original history: "+row.messages[0].recoveryStatus);
   }
   for(const row of excluded)assert.equal(api.hasPersistableConversation(row),false);
   api.persistHistorySnapshot();
