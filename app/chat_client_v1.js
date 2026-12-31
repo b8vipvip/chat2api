@@ -8881,6 +8881,12 @@
   // Keep a small, inert, tab-local preview only after an explicit interrupted
   // sidecar end. Never persist a native tree, controls, asset URLs or HTML.
   const previewCacheKey = "chat2api.interrupted.text.v1";
+  function boundedInterruptedText(value) {
+    const shown = value.slice(0,32000);
+    // A cutoff between a UTF-16 surrogate pair must not store half a character.
+    return /[\uD800-\uDBFF]$/.test(shown) && /[\uDC00-\uDFFF]/.test(value[32000] || "")
+      ? shown.slice(0,-1) : shown;
+  }
   function interruptedTextCache(operation, conversationId, requestId, root) {
     try {
       const owner = state.user?.user_id;
@@ -8914,7 +8920,7 @@
         (operation === "save-worker" && row.source !== "worker-journal"));
       let workerPreviewAdded = false;
       if (operation === "save-worker" && requestId && typeof root === "string" && root) {
-        const text = root.slice(0,32000);
+        const text = boundedInterruptedText(root);
         if (text) {
           keep.push({owner,scope:state.storageKey,conversationId,requestId,text,
             source:"worker-journal",until:now+1800000});
@@ -8924,15 +8930,16 @@
       if (operation === "save" && requestId && root) {
         let text = "";
         function visit(node) {
-          if (!node || text.length >= 32000 || node.control ||
+          // Keep only one code unit of lookahead to verify the display cutoff.
+          if (!node || text.length >= 32001 || node.control ||
               ["button","input","textarea","select","img","video","audio","canvas_raster"].includes(node.tag)) return;
-          if (typeof node.text === "string") text += node.text.slice(0,32000-text.length);
+          if (typeof node.text === "string") text += node.text.slice(0,32001-text.length);
           for (const child of node.children || []) visit(child);
           if (["p","div","pre","li","tr","h1","h2","h3"].includes(node.tag)) text += "\n";
           if (["td","th"].includes(node.tag)) text += "\t";
         }
         visit(root);
-        text = text.slice(0,32000).trim();
+        text = boundedInterruptedText(text).trim();
         if (text) keep.push({owner,scope:state.storageKey,conversationId,requestId,text,until:now+1800000});
       }
       if (keep.length) sessionStorage.setItem(previewCacheKey,JSON.stringify(keep.slice(-4)));

@@ -1877,3 +1877,28 @@ test("valid interrupted previews remain readable when optional cache pruning fai
   assert.equal(cache("read-worker",conversation,request),"");
   assert.equal(stored,"[]","normal optional pruning resumes");
 });
+
+test("bounded interrupted previews never retain half of a Unicode character at the display limit",()=>{
+  const start=source.indexOf("  const previewCacheKey =");
+  const end=source.indexOf("  function consumeNativeSseFrame(",start);
+  assert.ok(start>=0&&end>start);
+  const state={user:{user_id:"owner"},storageKey:"scope"};
+  let stored="";
+  const sessionStorage={getItem:()=>stored,setItem:(_key,value)=>{stored=value;},removeItem:()=>{stored="";}};
+  const cache=vm.runInNewContext(source.slice(start,end)+"\ninterruptedTextCache",
+    {state,sessionStorage,Date:{now:()=>100000}});
+  const conversation="conv",request="req_preview_unicode_1234";
+  const split="x".repeat(31999),fits="x".repeat(31998)+"😀";
+  for(const [raw,expected] of [[split+"😀tail",split],[fits+"tail",fits],["ordinary 😀 text","ordinary 😀 text"]]){
+    assert.equal(cache("save-worker",conversation,request,raw),true);
+    assert.equal(cache("read-worker",conversation,request),expected);
+    cache("save",conversation,request,{tag:"p",text:raw});
+    assert.equal(cache("read",conversation,request),expected);
+  }
+  cache("save",conversation,request,{tag:"div",children:[{tag:"span",text:"x".repeat(31998)},
+    {tag:"span",text:"a😀tail"},{tag:"span",text:"must not replace clipped character"}]});
+  assert.equal(cache("read",conversation,request),"x".repeat(31998)+"a");
+  assert.equal(cache("read-worker",conversation,request),"ordinary 😀 text","the independent checkpoint remains unchanged");
+  cache("save",conversation,request,{tag:"span",text:"a".repeat(40000)});
+  assert.equal(cache("read",conversation,request).length,32000);
+});
