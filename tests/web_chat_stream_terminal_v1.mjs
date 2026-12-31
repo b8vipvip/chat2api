@@ -1769,3 +1769,34 @@ test("a display-limit cut inside a table delimiter or row never invents a comple
   renderer.renderMarkdown(complete,[header,delimiter,row].join("\n"));
   assert.equal(complete.children.find(c=>c.tag==="table").children[1].children.length,1);
 });
+
+test("a display-limit cut cannot turn a formula fragment into a completed display equation",()=>{
+  const rendererSource=readFileSync("app/chat_renderer_v2.js","utf8");
+  class Element{
+    constructor(tag){this.tag=tag;this.children=[];this.style={};this.attrs={};this.value="";}
+    appendChild(child){this.children.push(child);return child;}
+    setAttribute(key,value){this.attrs[key]=value;}
+    set textContent(value){this.value=String(value);}
+    get textContent(){return this.value+this.children.map(c=>c.textContent).join("");}
+  }
+  const doc={createElement:tag=>new Element(tag),createTextNode:text=>({textContent:text})};
+  const math=[];
+  const renderer=vm.runInNewContext(rendererSource+"\nwindow.Chat2APISafeRenderer",
+    {window:{katex:{render:(tex,target,options)=>{math.push([tex,options.displayMode]);target.textContent=tex;}}},document:doc});
+  const cut=(tail,suffix)=>{
+    const host=new Element("host");
+    math.length=0;
+    renderer.renderMarkdown(host,"x".repeat(120000-tail.length-2)+"\n\n"+tail+suffix);
+    return host;
+  };
+  for(const tail of ["$$a+b$$","$$\na+b\n$$","\\[a+b\\]","\\[\na+b\n\\]"]){
+    const host=cut(tail," literal continuation");
+    assert.equal(math.length,0,"a delimiter at the incomplete display boundary is not a closed equation");
+    assert.ok(host.textContent.includes(tail.replaceAll("\n","")),"all already visible formula markers are preserved");
+    cut(tail,"\nnext line");
+    assert.deepEqual(math,[["a+b",true]],"a proven line boundary still renders the completed equation");
+    math.length=0;
+    renderer.renderMarkdown(new Element("host"),tail);
+    assert.deepEqual(math,[["a+b",true]],"normal equation behavior is unchanged");
+  }
+});
