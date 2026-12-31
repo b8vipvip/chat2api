@@ -8935,19 +8935,24 @@
         }
       }
       if (operation === "save" && requestId && root) {
-        let text = "";
+        let text = "", lastReceived = 0;
         function visit(node) {
           // Keep only one code unit of lookahead to verify the display cutoff.
           if (!node || text.length >= 32001 || node.control ||
               ["button","input","textarea","select","img","video","audio","canvas_raster"].includes(node.tag)) return;
-          if (typeof node.text === "string") text += node.text.slice(0,32001-text.length);
+          if (typeof node.text === "string" && node.text) {
+            text += node.text.slice(0,32001-text.length);
+            lastReceived = text.length;
+          }
           for (const child of node.children || []) visit(child);
-          if (["p","div","pre","li","tr","h1","h2","h3"].includes(node.tag)) text += "\n";
-          if (["td","th"].includes(node.tag)) text += "\t";
+          if (lastReceived && ["p","div","pre","li","tr","h1","h2","h3"].includes(node.tag)) text += "\n";
+          if (lastReceived && ["td","th"].includes(node.tag)) text += "\t";
         }
         visit(root);
-        text = boundedInterruptedText(text).trim();
-        if (text) keep.push({owner,scope:state.storageKey,conversationId,requestId,text,until:now+1800000});
+        // Discard only synthetic separators outside received text, not its
+        // indentation or trailing whitespace. Whitespace-only stays empty.
+        text = boundedInterruptedText(text.slice(0,lastReceived));
+        if (text.trim()) keep.push({owner,scope:state.storageKey,conversationId,requestId,text,until:now+1800000});
       }
       if (keep.length) sessionStorage.setItem(previewCacheKey,JSON.stringify(keep.slice(-4)));
       else sessionStorage.removeItem(previewCacheKey);
