@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.512
+
+- #1210/#1515：自有未完成正文只读表格预览要求实际未转义的行末分隔符；不把字面转义竖线当作闭合，歧义保持原始文本，明确表格及转义分隔行为保留。普通 Markdown 和已验证原生终态不变。
+- 精确 .511 renderer 隔离回归基线失败，候选 100/100 Node、语法检查、PR/main CI/Smoke/Observer 通过。首轮非本次 diff 的语音 fixture 超时正常重跑通过，未改门禁。真实混合完整终态仍未通过。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.512；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.511
 
 - #1210/#1513：自有 Web Chat 已有真实失败预览恢复后，未确认完整的回复不再显示普通答案赞同、不赞同、朗读；同一现有 interruptedUnverified 门下保留明确恢复、重试和本地预览控制，普通/已验证完成回答的操作保持不变。
