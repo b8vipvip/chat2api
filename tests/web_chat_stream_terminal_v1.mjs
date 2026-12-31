@@ -2042,3 +2042,46 @@ test("read-only interrupted text projection preserves already received leading a
   assert.equal(cache("read",conversation,request),"","whitespace-only preview is still empty");
   assert.equal(cache("read-worker",conversation,request),"independent checkpoint");
 });
+
+test("cancelled unverified replies use the same inert presentation as interrupted failures",()=>{
+  const start=source.indexOf("        const nativeRenderer = window.Chat2APINativeRendererV1;");
+  const end=source.indexOf("          if (!message.pending && message.recoveryStatus === \"completed\" &&",start);
+  assert.ok(start>=0&&end>start);
+  // Exercise the actual render decision in isolation; no requests or controls
+  // are executed, and the fixture does not establish any terminal evidence.
+  const render=(recoveryStatus,snapshot)=>{
+    const calls=[];
+    const message={role:"assistant",requestId:"req_local_cancelled_1234",pending:false,recoveryStatus,content:"received fragment"};
+    const body={setAttribute(){}};
+    const result=vm.runInNewContext("let nativeRendered=false,interruptedUnverified=false; if(true){"+source.slice(start,end)+
+      "\n}}; ({nativeRendered,interruptedUnverified})",{
+        window:{
+          Chat2APINativeRendererV1:{renderNativeSnapshot:(_body,_snapshot,_refs,interaction,options)=>{
+            calls.push(["native",typeof interaction,options?.interruptedPreview===true]);return true;
+          }},
+          Chat2APISafeRenderer:{renderMarkdown:()=>calls.push(["ordinary"])},
+        },
+        message,body,snapshot,conversation:{id:"conv"},
+        referencesForMessage:()=>[],
+        nativePlaybackOptions:()=>({playback:true}),
+        interruptedTextCache:()=>"independent partial",
+        renderInterruptedFallback:(_body,primary,preview)=>calls.push(["inert",primary,preview]),
+        submitNativeInteraction:()=>{throw Error("fixture must not dispatch")},
+      });
+    return {nativeRendered:result.nativeRendered,interruptedUnverified:result.interruptedUnverified,calls};
+  };
+  for(const status of ["cancelled","error","stalled"]){
+    const fallback=render(status,null);
+    assert.equal(fallback.interruptedUnverified,true,status);
+    assert.deepEqual(fallback.calls,[["inert","received fragment","independent partial"]],status);
+    const provisional=render(status,{finality:"live-provisional",revision:1});
+    assert.equal(provisional.interruptedUnverified,true,status);
+    assert.deepEqual(provisional.calls,[["native","object",true]],status);
+  }
+  const complete=render("completed",null);
+  assert.equal(complete.interruptedUnverified,false);
+  assert.deepEqual(complete.calls,[["ordinary"]]);
+  const verified=render("completed",{finality:"verified-final",revision:1});
+  assert.equal(verified.interruptedUnverified,false);
+  assert.deepEqual(verified.calls,[["native","function",false]]);
+});

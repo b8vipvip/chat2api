@@ -3308,10 +3308,10 @@
         nativeRendered = Boolean(nativeRenderer && typeof nativeRenderer.renderNativeSnapshot === "function" &&
           nativeSnapshot && nativeRenderer.renderNativeSnapshot(
             body,nativeSnapshot,messageReferences,
-            message.requestId && !["error","stalled"].includes(message.recoveryStatus)
+            message.requestId && !["error","stalled","cancelled"].includes(message.recoveryStatus)
               ? interaction => submitNativeInteraction(message.requestId,interaction)
               : null,
-            ["error","stalled"].includes(message.recoveryStatus)
+            ["error","stalled","cancelled"].includes(message.recoveryStatus)
               ? (!message.pending && nativeSnapshot.finality !== "verified-final"
                 ? {interruptedPreview:true} : null)
               : nativePlaybackOptions(conversation,message),
@@ -3324,7 +3324,7 @@
           body.setAttribute("data-chat2api-native-render-revision",String(nativeSnapshot.revision));
         }
         interruptedUnverified=Boolean(message.role==="assistant" && message.requestId && !message.pending &&
-          ["error","stalled"].includes(message.recoveryStatus) &&
+          ["error","stalled","cancelled"].includes(message.recoveryStatus) &&
           (!nativeRendered || nativeSnapshot?.finality!=="verified-final"));
         if (!nativeRendered) {
           if(interruptedUnverified) {
