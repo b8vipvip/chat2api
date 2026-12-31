@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.524
+
+- #1210/#1541：自有 Web Chat 收到 completed_without_text（无可恢复正文）的终态回执时，若未实际渲染单独 verified-final 原生快照，保留的正文必须明确为未确认完整的只读预览，不暴露普通复制、分享、反馈、朗读和原生交互/播放。正文、状态、请求身份、恢复 GET、已有验证原生及正常完成保持。
+- 精确 .523 旧渲染回归失败；111/111 Node、1/1 定向 Python、1/1 精确静态契约隔离、语法检查；PR/main CI/Smoke/Observer 全绿（PR 依赖下载超时正常重跑通过）。Chromium、Firefox、WebKit 隔离 DOM 已在 PR/main 真跑通过。未改变第三方访问、协议、认证、终态/ACK；真实混合完整终态仍待验收。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.524；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.523
 
 - #1210/#1539：自有 Web Chat 超长公式 fallback 复用已有 Unicode 安全截断规则，保留 4096 UTF-16 上限、完整已接收字符前缀和诚实截断提示，不显示半个代理对。独立展示公式、内联公式和结构化 math 的完整边界/ASCII/正常 KaTeX 保持。
