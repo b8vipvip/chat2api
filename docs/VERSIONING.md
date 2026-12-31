@@ -1,5 +1,11 @@
 # chat2api 版本契约
 
+## v0.22.517
+
+- #1210/#1525：自有 Web Chat 未完成正文两路独立只读预览的 32,000 UTF-16 显示上限不再切断成对字符；保留已接收合法前缀，完整边界和普通内容不变，不增加显示上限。
+- 精确 .516 隔离回归基线失败；候选 105/105 Node、1/1 定向 Python UI regression、语法检查、PR/main CI/Smoke/Observer 通过。未改变网络请求、认证、采集或终态验证。真实混合完整终态仍未通过。
+- Server、Chrome Bridge、Worker Bundle/manifest 统一 0.22.517；Agent 0.3.20、Python package 0.7.4 保持。
+
 ## v0.22.516
 
 - #1210/#1523：自有 Web Chat 已有的合法未完成正文预览，不再因可选清理过期或无效缓存记录的写入异常而消失；原 owner/scope/request/expiry 过滤、不同账号/请求及过期内容拒绝、正常清理均保持。
