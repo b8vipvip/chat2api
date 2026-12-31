@@ -1703,3 +1703,35 @@ test("an explicitly unverified interrupted reply exposes only recovery actions, 
     assert.equal(actions.children.at(-1).disabled,false);
   }
 });
+
+test("an inert incomplete table preview requires a real closing separator, not an escaped literal pipe",()=>{
+  const rendererSource=readFileSync("app/chat_renderer_v2.js","utf8");
+  class Element{
+    constructor(tag){this.tag=tag;this.children=[];this.style={};this.attrs={};this.textContent="";}
+    appendChild(child){this.children.push(child);return child;}
+    setAttribute(key,value){this.attrs[key]=value;}
+  }
+  const renderer=vm.runInNewContext(rendererSource+"\nwindow.Chat2APISafeRenderer",
+    {window:{},document:{createElement:tag=>new Element(tag)}});
+  const header="| one | two |",delimiter="| --- | --- |";
+  for(const lines of [
+    [header,delimiter,"| alpha | beta "+String.fromCharCode(92)+"|"],
+    ["| one | two "+String.fromCharCode(92)+"|",delimiter,"| alpha | beta |"],
+  ]){
+    const host=new Element("host");
+    assert.equal(renderer.renderInertTablePreview(host,lines.join("\n")),false,
+      "escaped final pipe is literal content, not proof of a closed row");
+    assert.equal(host.children.length,0,"unrecognized projection must leave raw preview unchanged");
+  }
+  for(const [row,expected] of [
+    ["| alpha | beta |","beta"],
+    ["| alpha | beta "+String.fromCharCode(92)+"||","beta |"],
+    ["| alpha | beta "+String.fromCharCode(92,92)+"|","beta "+String.fromCharCode(92,92)],
+  ]){
+    const host=new Element("host");
+    assert.equal(renderer.renderInertTablePreview(host,[header,delimiter,row].join("\n")),true);
+    const table=host.children[0];
+    assert.equal(table.tag,"table");
+    assert.equal(table.children[1].children[0].children[1].textContent,expected);
+  }
+});

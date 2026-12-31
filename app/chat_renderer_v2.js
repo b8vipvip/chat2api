@@ -559,8 +559,16 @@
     if (!host || typeof text !== "string" || text.length > 4096) return false;
     const lines = text.trim().split(/\r?\n/);
     if (lines.length < 3 || lines.length > 34 || lines.some(line => !line.trim())) return false;
+    // A trailing escaped pipe is cell text, not an explicit row boundary.
+    // In an interrupted preview, leave ambiguous rows as the raw text.
+    const closedRow = line => {
+      if (!line.endsWith("|")) return false;
+      let escapes = 0;
+      for (let i = line.length - 2; i >= 0 && line[i] === "\\"; i -= 1) escapes += 1;
+      return escapes % 2 === 0;
+    };
     const header = lines[0].trim(), delimiter = lines[1].trim();
-    if (!header.endsWith("|") || !delimiter.endsWith("|") ||
+    if (!closedRow(header) || !closedRow(delimiter) ||
         atxHeading(header) || blockquoteContent(header) !== null ||
         listMarker(header) || codeFence(header)) return false;
     const layout = markdownTableLayout(header, delimiter);
@@ -569,7 +577,7 @@
     const rows = [];
     for (const line of lines.slice(2)) {
       const row = line.trim();
-      if (!row.startsWith("|") || !row.endsWith("|")) return false;
+      if (!row.startsWith("|") || !closedRow(row)) return false;
       const cells = tableCells(line);
       if (cells.length !== headers.length) return false;
       rows.push(cells);
