@@ -949,6 +949,11 @@
         || trimmed.match(/^\\\[([\s\S]+)\\\]$/);
       if (trimmed === "$$" || trimmed === "\\[" || displayInline) {
         if (displayInline) {
+          // A display-limit cut inside this line cannot prove a closing delimiter.
+          if (i === lines.length - 1 && !lastLineComplete) {
+            host.appendChild(node("p", "", line));
+            break;
+          }
           renderMath(host, displayInline[1], true);
           i++;
           continue;
@@ -958,6 +963,17 @@
         while (end < lines.length && lines[end].trim() !== close) end++;
         if (end >= lines.length) {
           paragraph(host, lines.slice(i), references);
+          break;
+        }
+        if (end === lines.length - 1 && !lastLineComplete) {
+          // Preserve the received literal fragment, including delimiter markers,
+          // instead of rendering an apparently complete display equation.
+          const raw = node("p");
+          lines.slice(i, end + 1).forEach((value, index) => {
+            if (index) raw.appendChild(node("br"));
+            raw.appendChild(document.createTextNode(value));
+          });
+          host.appendChild(raw);
           break;
         }
         const math = lines.slice(i + 1, end);
