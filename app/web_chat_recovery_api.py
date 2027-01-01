@@ -353,6 +353,17 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
 
         if status == "running" and state is not None:
             terminal_seen = bool(getattr(state, "terminal_event_type", None))
+            # If the replay stream is unavailable, the GET polling fallback
+            # must still expose already durable, owner-scoped Mode 1 progress.
+            # Never project a journal terminal ahead of authoritative telemetry.
+            active_partial = ""
+            if row.get("web_chat_mode") is True and not journal_snapshot.get("terminal_status"):
+                active_partial = _best_partial_text(
+                    row.get("response_text_provisional"),
+                    journal_snapshot.get("delivered_text"),
+                    journal_snapshot.get("worker_partial_text"),
+                    journal_snapshot.get("native_partial_text"),
+                )
             return {
                 "request_id": request_id,
                 "status": "running",
@@ -362,6 +373,8 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                 "phase": "finalizing" if terminal_seen else "generating",
                 "response_text": "",
                 "response_text_available": False,
+                **({"partial_text": active_partial, "partial_text_available": True,
+                    "partial_text_unverified": True} if active_partial else {}),
                 "retry_after_ms": 1000,
                 "last_event_id": last_event_id,
                 "updated_at": updated_at,
