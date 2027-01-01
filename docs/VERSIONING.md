@@ -1,5 +1,7 @@
 # chat2api 版本契约
 
+- v0.22.535：自有 Web Chat 原生归档读取在原请求仍 pending 时遇404，或原读取被并发较新快照替代时，不再把过期/未终态缺失写入有界会话负缓存；允许原请求后续正常、归属校验的原生快照加载。当前终态真正404仍按既有规则抑制重复自动GET，既有快照修订/认证/终态/ACK及第三方访问保护不变。精确 .534 两处独立基线红；118 Node、语法，PR完整CI/Smoke/Observer实际回归通过；真实单表/混合完整终态仍未通过。Server/Chrome Bridge/Worker Bundle 0.22.535，Agent 0.3.20/Python 0.7.4 保持。
+
 - v0.22.534：自有 Web Chat completed 回执与正式正文可用性分开；owner GET 普通/压缩 SSE 采用现有同一 availability 判定，未提供正式正文时不序列化归档候选、不补写缺失 delivery.completed 证明；客户端无正文 recovery.terminal/replay.reset 仍等待原请求 GET，保留已收到的未确认正文。已有可用正式正文和已验证 journal 正常，原身份、授权、终态/ACK、游标与第三方访问门槛不变。精确 .533 服务端3失败2正例、客户端1失败；候选24定向FastAPI/SQLite和118 Node、语法、PR完整CI/Smoke/Observer通过；真实单表/混合完整终态仍未通过。Server/Chrome Bridge/Worker Bundle 0.22.534，Agent 0.3.20/Python 0.7.4 保持。
 
 - v0.22.533：自有 Web Chat 原请求的明确未确认正文收到无正文的 delivery.completed 回放回执后，不再提前清除 provisionalRecoveryText；最终 GET 暂时不可用/无效时仍保留原 pending、收到的正文、游标、未确认展示和原请求恢复入口。合法 canonical delta 或最终正文仍正常清除；原根身份、终态/ACK、安全门不改变。精确 .532 新增回归失败，117 Node、语法、实际恢复控制器4场景及 PR CI/Smoke/Observer通过；真实混合完整终态仍未通过。Server/Chrome Bridge/Worker Bundle 0.22.533，Agent 0.3.20/Python 0.7.4 保持。
