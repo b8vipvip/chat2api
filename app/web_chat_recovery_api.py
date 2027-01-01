@@ -545,8 +545,23 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                 page = await journal.events_after(request_id, key_id, cursor, limit=128)
                 first_id = page.get("first_event_id")
                 last_id = int(page.get("last_event_id") or 0)
-                if first_id is not None and cursor < int(first_id) - 1:
-                    snapshot = await journal.snapshot(request_id, key_id)
+                # The lost-lease path writes the journal first. A reconnect
+                # during a failed telemetry write must retry reconciliation
+                # below instead of leaking the journal's stalled marker via
+                # normal replay or a compacted reset with a terminal cursor.
+                compacted_gap = first_id is not None and cursor < int(first_id) - 1
+                snapshot = await journal.snapshot(request_id, key_id) if compacted_gap else {}
+                journal_status = snapshot.get("terminal_status") if compacted_gap else page.get("terminal_status")
+                reconcile_pending_stall = False
+                if journal_status == "stalled" and broker.requests.get(request_id) is None:
+                    latest = await latest_owned_row()
+                    if latest is None:
+                        return
+                    reconcile_pending_stall = (
+                        str(latest.get("status") or "").lower() == "running"
+                        and broker.requests.get(request_id) is None
+                    )
+                if not reconcile_pending_stall and compacted_gap:
                     latest_row = await latest_owned_row()
                     if latest_row is None:
                         return
@@ -599,7 +614,7 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                         return
                     cursor = int(first_id) - 1
 
-                events = page.get("events") if isinstance(page.get("events"), list) else []
+                events = page.get("events") if isinstance(page.get("events"), list) and not reconcile_pending_stall else []
                 latest_row = await latest_owned_row()
                 if latest_row is None:
                     return
