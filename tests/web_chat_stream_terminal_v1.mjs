@@ -2402,3 +2402,34 @@ test("content-free delivery events cannot erase a received provisional checkpoin
     assert.equal(row.lastEventId,8);
   }
 });
+
+test("long assistant body cutoff preserves complete UTF-16 characters and a stable truncation marker",()=>{
+  const textStart=source.indexOf("  function limitAssistantText(");
+  const textEnd=source.indexOf("  function normalizeMessageContent(",textStart);
+  const deltaStart=source.indexOf("  function appendDelta(");
+  const deltaEnd=source.indexOf("  class StreamResponseError",deltaStart);
+  const {limitAssistantText,appendDelta}=vm.runInNewContext(source.slice(textStart,textEnd)+"\n"+
+    source.slice(deltaStart,deltaEnd)+"\n({limitAssistantText,appendDelta})",{
+      MAX_ASSISTANT_MESSAGE_CHARS:assistantLimit,ASSISTANT_TRUNCATION_NOTICE:assistantNotice});
+  const available=assistantLimit-assistantNotice.length;
+  const prefix="长".repeat(available-1);
+  const raw=prefix+"😀"+"后".repeat(assistantNotice.length+5);
+  const shown=limitAssistantText(raw);
+  assert.equal(shown===prefix+"\n"+assistantNotice,true,"omit only the cut pair and use a separator before the existing truncation notice");
+  assert.equal(shown.length,assistantLimit);
+  assert.ok(!/[\uD800-\uDFFF]/u.test(shown));
+  assert.equal(limitAssistantText(shown),shown);
+  const row={content:""};
+  appendDelta(row,prefix);
+  appendDelta(row,"😀"+"后".repeat(assistantNotice.length+5));
+  assert.equal(row.content,shown);
+  for(const extra of ["x","xyz","😀",[{text:"more"}]]){
+    appendDelta(row,extra);
+    assert.equal(row.content,shown,"later deltas must not change the truncation notice or invent a suffix");
+  }
+  const exact="长".repeat(available-2)+"😀";
+  assert.equal(limitAssistantText(exact+"后".repeat(assistantNotice.length+1)),exact+assistantNotice);
+  const short="长".repeat(assistantLimit-2)+"😀";
+  assert.equal(limitAssistantText(short),short);
+  assert.equal(limitAssistantText("x".repeat(assistantLimit+1)),"x".repeat(available)+assistantNotice);
+});
