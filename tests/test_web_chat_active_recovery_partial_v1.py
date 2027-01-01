@@ -290,3 +290,62 @@ def test_compacted_snapshot_rechecks_stall_written_after_page_read(tmp_path, mon
     assert payload["partial_text"] == "durable partial"
     assert row["status"] == "running" and len(writes) == 1
     assert asyncio.run(journal.snapshot(REQUEST_ID, OWNER_KEY))["terminal_status"] == "stalled"
+
+
+@pytest.mark.parametrize("formal_available,archived,delivered", [
+    (False, "retained unverified archive candidate", ""),
+    (False, "", ""),
+    (False, "retained unverified archive candidate", "retained unverified archive candidate"),
+    (True, "authoritative final answer", "authoritative final answer"),
+    (True, "authoritative final answer", ""),
+])
+def test_completed_replay_never_exposes_unavailable_archive_text_as_final(
+    tmp_path, formal_available, archived, delivered,
+):
+    import asyncio
+    import json
+    from app.web_chat_event_journal_v1 import WebChatEventJournal
+
+    journal = WebChatEventJournal(tmp_path)
+    asyncio.run(journal.open())
+    asyncio.run(journal.append_worker_event(
+        REQUEST_ID, OWNER_KEY, {"type": "chat.delta", "delta": "owned checkpoint"},
+    ))
+    if delivered:
+        asyncio.run(journal.append_delivery(REQUEST_ID, OWNER_KEY, delivered))
+    initial = asyncio.run(journal.snapshot(REQUEST_ID, OWNER_KEY))
+    assert initial["terminal_status"] == ""
+    app, _, _ = make_fixture()
+    app.state.web_chat_event_journal = journal
+    app.state.broker.requests.clear()
+    row = app.state.telemetry.get_archived(REQUEST_ID)
+    row.update(status="completed", response_text=archived,
+               response_text_available=formal_available)
+    app.state.telemetry.get = app.state.telemetry.get_archived
+    path = f"/api/user/chat/requests/{REQUEST_ID}"
+
+    with TestClient(app) as client:
+        client.cookies.set(USER_SESSION_COOKIE, "owner")
+        before = client.get(path + "/recovery").json()
+        assert before["status"] == "completed" and before["terminal"] is True
+        assert before["response_text_available"] is formal_available
+        assert before["response_text"] == (archived if formal_available else "")
+        client.cookies.set(USER_SESSION_COOKIE, "other")
+        assert client.get(path + "/events").status_code == 404
+        client.cookies.set(USER_SESSION_COOKIE, "owner")
+        response = client.get(path + f"/events?after={initial['last_event_id']}")
+        assert response.status_code == 200
+        assert "event: recovery.terminal" in response.text
+        frame = json.loads(next(line[6:] for line in response.text.splitlines()
+                                if line.startswith("data: ")))
+        assert frame["status"] == "completed" and frame["terminal"] is True
+        after = asyncio.run(journal.snapshot(REQUEST_ID, OWNER_KEY))
+        if formal_available:
+            assert frame["response_text"] == archived
+            assert (after["terminal_status"] == "completed") is (archived == delivered)
+        else:
+            assert "response_text" not in frame, "a receipt with no available body carries no authoritative text"
+            assert after["terminal_status"] == "", "do not create missing delivery proof from unavailable text"
+        recovered = client.get(path + "/recovery").json()
+        assert recovered["response_text_available"] is formal_available
+        assert recovered["response_text"] == (archived if formal_available else "")

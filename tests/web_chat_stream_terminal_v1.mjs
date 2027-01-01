@@ -2228,6 +2228,45 @@ test("bare completion replay marker never certifies retained provisional text wh
   }
 });
 
+test("bodyless completed recovery terminal/reset keeps an unverified body until owner GET confirms availability",async()=>{
+  const api=vm.runInNewContext(recoverySource+"\nwindow.Chat2APIStreamRecoveryV1",
+    {window:{},AbortController,TextDecoder,setTimeout,clearTimeout});
+  for(const eventName of ["recovery.terminal","replay.reset"]){
+    for(const mode of ["invalid","textless","final"]){
+      const prefix="received unverified table fragment";
+      const assistant={id:"message_textless_fixture",requestId:"req_textless_fixture_533",role:"assistant",
+        content:prefix,pending:true,lastEventId:7,provisionalRecoveryText:true};
+      const conversation={id:"fixture-conversation",messages:[assistant]};
+      const state={user:{user_id:"owner"},storageKey:"fixture-owner",conversations:[conversation],recoveryInFlight:new Set()};
+      const calls=[];
+      const marker="id: 8\nevent: "+eventName+"\ndata: "+JSON.stringify({status:"completed",terminal:true})+"\n\n";
+      const ctx={state,window:{Chat2APIStreamRecoveryV1:{create:config=>api.create({...config,
+        fetcher:async(url,options)=>{
+          calls.push([url,options.method]);
+          if(url.endsWith("/events?after=7"))return new Response(marker);
+          assert.ok(url.endsWith("/recovery"));
+          if(mode==="invalid")return new Response("{",{status:200});
+          return new Response(JSON.stringify({request_id:assistant.requestId,status:"completed",terminal:true,
+            response_text_available:mode==="final",response_text:mode==="final"?"authoritative final":""}));
+        }})}},appendDelta:(row,v)=>{row.content+=String(v||"");},limitAssistantText:productionLimit,
+        saveHistory(){},currentConversation:()=>conversation,renderMessages(){},resizeComposer(){},applyMessageReferences(){}};
+      const parserStart=source.indexOf("  function consumeSseFrame(");
+      const parserEnd=source.indexOf("  function recoveryStatusLabel(",parserStart);
+      const start=source.indexOf("  function makeRecoveryController(");
+      const end=source.indexOf("  function assistantMessageForRequest(",start);
+      const run=vm.runInNewContext(source.slice(parserStart,parserEnd)+"\n"+source.slice(start,end)+"\nrecoverPendingMessage",ctx);
+      const result=await run(conversation,assistant);
+      assert.equal(assistant.lastEventId,8);
+      assert.equal(assistant.pending,mode==="invalid");
+      assert.equal(result.status,mode==="invalid"?"recovery_unavailable":mode==="textless"?"completed_without_text":"completed");
+      assert.equal(assistant.content,mode==="final"?"authoritative final":prefix);
+      assert.equal(assistant.provisionalRecoveryText,mode!=="final",eventName+" "+mode);
+      assert.equal(calls.length,2);
+      assert.ok(calls.every(([url,method])=>method==="GET"&&url.includes(assistant.requestId)));
+    }
+  }
+});
+
 test("pending checkpoint cannot regress, advance cursor, attach references or become terminal",()=>{
   const start=source.indexOf("  function consumeSseFrame(");
   const end=source.indexOf("  function recoveryStatusLabel(",start);

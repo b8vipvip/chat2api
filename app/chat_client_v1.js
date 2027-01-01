@@ -7933,7 +7933,13 @@
         eventName === "delivery.error" ? "error" :
         (eventName === "delivery.stalled" || eventName === "recovery.stalled") ? "stalled" : "unknown"
       ));
-      if (status === "completed" && typeof event.response_text === "string") {
+      if (status === "completed") {
+        if (typeof event.response_text !== "string") {
+          // Like delivery.completed, this receipt has no canonical body.
+          // Preserve the original provisional text until the owner GET.
+          assistant.replayTerminalStatus = "completed";
+          return true;
+        }
         assistant.content = limitAssistantText(event.response_text);
       } else if (event.fallback_text_available === true
           && typeof event.fallback_text === "string" && event.fallback_text) {
@@ -7951,9 +7957,11 @@
     }
     if (eventName === "replay.reset") {
       if (Array.isArray(event.references)) applyMessageReferences(assistant, event.references);
-      if (event.status === "completed" && typeof event.response_text === "string") {
-        assistant.content = limitAssistantText(event.response_text);
-        assistant.provisionalRecoveryText = false;
+      if (event.status === "completed") {
+        if (typeof event.response_text === "string") {
+          assistant.content = limitAssistantText(event.response_text);
+          assistant.provisionalRecoveryText = false;
+        }
         assistant.replayTerminalStatus = "completed";
         return true;
       }
