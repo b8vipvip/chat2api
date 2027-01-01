@@ -2183,7 +2183,7 @@ test("bare completion replay marker never certifies retained provisional text wh
   const api=vm.runInNewContext(recoverySource+"\nwindow.Chat2APIStreamRecoveryV1",
     {window:{},AbortController,TextDecoder,setTimeout,clearTimeout});
   const prefix="[received fragment](https://example.org/fixture)";
-  for(const outcome of ["invalid","unavailable","complete","canonical-delta"]){
+  for(const outcome of ["invalid","unavailable","complete","canonical-delta","empty-delivery","empty-choice"]){
     const assistant={id:"message_marker_fixture",requestId:"req_marker_fixture_532",role:"assistant",
       content:prefix,pending:true,lastEventId:7,provisionalRecoveryText:true};
     const conversation={id:"fixture-conversation",messages:[assistant]};
@@ -2191,10 +2191,12 @@ test("bare completion replay marker never certifies retained provisional text wh
     const calls=[];
     const marker="id: 9\nevent: delivery.completed\ndata: {\"text_chars\":8}\n\n";
     const delta="id: 8\nevent: delivery.delta\ndata: {\"delta\":\"canonical fragment\"}\n\n";
+    const emptyDelivery="id: 8\nevent: delivery.delta\ndata: {\"delta\":\"\"}\n\n";
+    const emptyChoice="id: 8\nevent: message\ndata: {\"choices\":[{\"delta\":{\"content\":null}}]}\n\n";
     const ctx={state,window:{Chat2APIStreamRecoveryV1:{create:config=>api.create({...config,
       maxDurationMs:1000,pollIntervalMs:250,fetcher:async(url,options)=>{
         calls.push([url,options.method]);
-        if(url.endsWith("/events?after=7"))return new Response((outcome==="canonical-delta"?delta:"")+marker);
+        if(url.endsWith("/events?after=7"))return new Response((outcome==="canonical-delta"?delta:outcome==="empty-delivery"?emptyDelivery:outcome==="empty-choice"?emptyChoice:"")+marker);
         assert.ok(url.endsWith("/recovery"));
         if(outcome==="complete")return new Response(JSON.stringify({request_id:assistant.requestId,
           status:"completed",terminal:true,response_text_available:true,response_text:"authoritative final"}));
@@ -2357,4 +2359,46 @@ test("pending read failures keep explicitly provisional checkpoints inert withou
     assert.deepEqual(live.calls,[["ordinary"]],status);
   }
   assert.deepEqual(render("completed",null,false,false).calls,[["ordinary"]]);
+});
+
+test("content-free delivery events cannot erase a received provisional checkpoint",()=>{
+  const deltaStart=source.indexOf("  function appendDelta(");
+  const deltaEnd=source.indexOf("  class StreamResponseError",deltaStart);
+  const textStart=source.indexOf("  function appendAssistantText(");
+  const textEnd=source.indexOf("  function normalizeMessageContent(",textStart);
+  const parserStart=source.indexOf("  function consumeSseFrame(");
+  const parserEnd=source.indexOf("  function recoveryStatusLabel(",parserStart);
+  const parser=vm.runInNewContext(source.slice(textStart,textEnd)+"\n"+source.slice(deltaStart,deltaEnd)+"\n"+
+    source.slice(parserStart,parserEnd)+"\nconsumeSseFrame",{limitAssistantText:productionLimit});
+  const prefix="received provisional | A | B |";
+  const events=[
+    ["delivery.delta",{}],["delivery.delta",{delta:""}],["delivery.delta",{delta:null}],
+    ["message",{choices:[{delta:{content:""}}]}],
+    ["message",{choices:[{delta:{content:null}}]}],
+    ["message",{choices:[{delta:{content:[]}}]}],
+    ["message",{choices:[{delta:{content:[{text:""},{type:"image",image_url:"fixture"}]}}]}],
+    ["message",{choices:[{delta:{content:[{text:"",content:"ignored by appendDelta"}]}}]}],
+  ];
+  const observed=[];
+  for(const [event,payload] of events){
+    const row={content:prefix,provisionalRecoveryText:true,lastEventId:7};
+    const frame=(seq,name,data)=>"id: "+seq+"\nevent: "+name+"\ndata: "+JSON.stringify(data);
+    assert.equal(parser(frame(8,event,payload),row),false);
+    observed.push([event,JSON.stringify(payload),row.content,row.provisionalRecoveryText,row.lastEventId]);
+    assert.equal(parser(frame(9,"delivery.completed",{}),row),true);
+    observed.push([event,"after marker",row.content,row.provisionalRecoveryText,row.lastEventId]);
+  }
+  assert.deepEqual(observed,events.flatMap(([event,payload])=>[[event,JSON.stringify(payload),prefix,true,8],[event,"after marker",prefix,true,9]]));
+  for(const [event,payload,expected] of [
+    ["delivery.delta",{delta:" "}," "],
+    ["delivery.delta",{delta:"canonical"},"canonical"],
+    ["message",{choices:[{delta:{content:[{text:""},{content:"canonical"},{text:"!"}]}}]},"canonical!"],
+    ["message",{choices:[{delta:{content:"canonical"}}]},"canonical"],
+  ]){
+    const row={content:prefix,provisionalRecoveryText:true,lastEventId:7};
+    assert.equal(parser("id: 8\nevent: "+event+"\ndata: "+JSON.stringify(payload),row),false);
+    assert.equal(row.content,expected);
+    assert.equal(row.provisionalRecoveryText,false);
+    assert.equal(row.lastEventId,8);
+  }
 });

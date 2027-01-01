@@ -7856,12 +7856,23 @@
     if (!data) return false;
     if (data.trim() === "[DONE]") return true;
 
-    if (eventName === "delivery.delta") {
+    function appendCanonicalDelta(value) {
+      // Only text that appendDelta can actually append replaces an already
+      // received unverified checkpoint. Empty/metadata-only frames are not
+      // evidence of canonical body text, even if they carry a valid cursor.
+      const hasText = typeof value === "string" ? value.length > 0 :
+        Array.isArray(value) && value.some(part =>
+          typeof part?.text === "string" ? part.text.length > 0 :
+            typeof part?.content === "string" && part.content.length > 0);
+      if (!hasText) return;
       if (assistant.provisionalRecoveryText === true) {
         assistant.content = "";
         assistant.provisionalRecoveryText = false;
       }
-      appendDelta(assistant, event.delta);
+      appendDelta(assistant, value);
+    }
+    if (eventName === "delivery.delta") {
+      appendCanonicalDelta(event.delta);
       return false;
     }
     if (eventName === "recovery.delta") {
@@ -8019,11 +8030,7 @@
       assistant.lastEventId = eventCursor;
     }
     if (choice?.delta && Object.prototype.hasOwnProperty.call(choice.delta, "content")) {
-      if (assistant.provisionalRecoveryText === true) {
-        assistant.content = "";
-        assistant.provisionalRecoveryText = false;
-      }
-      appendDelta(assistant, choice.delta.content);
+      appendCanonicalDelta(choice.delta.content);
     }
     if (choice?.delta?.chat2api_tool) applyToolEvent(assistant,choice.delta.chat2api_tool);
     if (choice?.delta?.chat2api_references) {
