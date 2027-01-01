@@ -109,9 +109,18 @@ def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
     client = (root / "chat_client_v1.js").read_text(encoding="utf-8")
     start = client.index("  function appendTabInterruptedPreview(")
     end = client.index("  function syncSidebarNav(", start)
-    # Only presentation functions are executed. Network, model access, native
-    # interaction dispatch, account state and persistence are not available.
+    # Presentation and recovery functions use isolated fixtures. Network, model
+    # access, native interaction dispatch and real accounts are unavailable.
     render_source = client[start:end]
+    parser_start = client.index("  function consumeSseFrame(")
+    parser_end = client.index("  function recoveryStatusLabel(", parser_start)
+    recovery_start = client.index("  function makeRecoveryController(")
+    recovery_end = client.index("  function assistantMessageForRequest(", recovery_start)
+    limit_start = client.index("  function limitAssistantText(")
+    limit_end = client.index("  function appendAssistantText(", limit_start)
+    recovery_source = (client[limit_start:limit_end] + "\n" +
+                       client[parser_start:parser_end] + "\n" +
+                       client[recovery_start:recovery_end])
     with sync_playwright() as playwright:
         for engine_name in ("chromium", "firefox", "webkit"):
             browser = getattr(playwright, engine_name).launch(
@@ -124,7 +133,8 @@ def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
                 page.set_content('<main id="chatScreen"><section id="messages"></section></main>')
                 page.add_script_tag(path=str(RENDERER))
                 page.add_script_tag(path=str(root / "chat_native_renderer_v1.js"))
-                result = page.evaluate(r"""source => {
+                page.add_script_tag(path=str(root / "chat_stream_recovery_v1.js"))
+                result = page.evaluate(r"""async ({source,recoverySource}) => {
                   const requestId = "req_fixture_cancelled_1234";
                   const text = "partial marker\n\n| Item | Result |\n| --- | --- |\n| A | OK |\n\n" +
                     String.fromCharCode(96).repeat(3) + "python\nx = 1\nprint(x)\n" +
@@ -223,8 +233,55 @@ def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
                   out.completed=inspect();
                   out.unconfirmedReferences=unconfirmedReferences;
                   out.dispatched=dispatched;
+
+                  // Integrate the actual recovery controller, journal frame parser
+                  // and actual render path. The remote transport is entirely
+                  // isolated: only these fixture GETs can return, never a POST.
+                  state.user={user_id:"fixture-owner"};
+                  state.conversations=[conversation];
+                  state.recoveryInFlight=new Set();
+                  message.id="fixture_reply_1234";
+                  message.content=text;
+                  message.pending=true;
+                  message.provisionalRecoveryText=true;
+                  message.lastEventId=7;
+                  message.recoveryStatus="recovering";
+                  snapshot=null;
+                  let phase="unavailable";
+                  const requests=[];
+                  const realRecovery=window.Chat2APIStreamRecoveryV1;
+                  const recoveryWindow={Chat2APIStreamRecoveryV1:{create:config=>realRecovery.create({
+                    ...config,maxDurationMs:1000,pollIntervalMs:250,
+                    fetcher:async(url,options)=>{
+                      requests.push([url,options.method]);
+                      if(options.method!=="GET" || !url.includes(requestId))throw Error("unexpected fixture transport");
+                      if(url.endsWith("/events?after=7"))return new Response(
+                        'id: 9\nevent: delivery.completed\ndata: {"text_chars":8}\n\n');
+                      if(url.endsWith("/events?after=9"))return new Response("");
+                      if(url.endsWith("/recovery"))return phase==="unavailable"
+                        ? new Response("{",{status:200})
+                        : new Response(JSON.stringify({request_id:requestId,status:"completed",terminal:true,
+                            response_text_available:true,response_text:"authoritative final"}));
+                      throw Error("unexpected fixture URL");
+                    }
+                  })}};
+                  const recover=Function("state","window","currentConversation","saveHistory",
+                    "renderMessages","resizeComposer","applyMessageReferences","appendDelta",
+                    "MAX_ASSISTANT_MESSAGE_CHARS","ASSISTANT_TRUNCATION_NOTICE",
+                    recoverySource+"\nreturn recoverPendingMessage;")(
+                      state,recoveryWindow,()=>conversation,()=>{},render,()=>{},()=>{},
+                      (row,v)=>{row.content+=String(v||"");},120000,"");
+                  const failed=await recover(conversation,message);
+                  out.replayMarker={status:failed.status,pending:message.pending,provisional:message.provisionalRecoveryText,
+                    cursor:message.lastEventId,bodyExact:message.content===text,view:inspect()};
+                  phase="complete";
+                  const completed=await recover(conversation,message);
+                  out.replayFinal={status:completed.status,pending:message.pending,provisional:message.provisionalRecoveryText,
+                    exact:message.content==="authoritative final",view:inspect(),cursor:message.lastEventId};
+                  out.replayRequests=requests;
+                  out.replayInFlight=state.recoveryInFlight.size;
                   return out;
-                }""", render_source)
+                }""", {"source": render_source, "recoverySource": recovery_source})
                 normal_actions = {"复制", "赞同", "不赞同", "朗读", "分享回复"}
                 for status in ("cancelled", "error", "stalled", "completed_without_text", "not_found", "request_mismatch", "invalid_request"):
                     fallback = result[status]["fallback"]
@@ -261,5 +318,22 @@ def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
                     assert "恢复回复" in result[control]["buttons"], (engine_name, control)
                 assert result["completed"]["codeCopy"] == 1, engine_name
                 assert normal_actions.issubset(result["completed"]["buttons"]), engine_name
+                marker = result["replayMarker"]
+                assert marker["status"] == "recovery_unavailable" and marker["pending"] is True, engine_name
+                assert marker["provisional"] is True and marker["cursor"] == 9 and marker["bodyExact"], engine_name
+                assert marker["view"]["uncertain"] and marker["view"]["exactText"], engine_name
+                assert marker["view"]["links"] == marker["view"]["codeCopy"] == 0, engine_name
+                assert not normal_actions.intersection(marker["view"]["buttons"]), engine_name
+                assert "恢复回复" in marker["view"]["buttons"], engine_name
+                final = result["replayFinal"]
+                assert final["status"] == "completed" and final["pending"] is False, engine_name
+                assert final["provisional"] is False and final["exact"] and final["cursor"] == 9, engine_name
+                assert not final["view"]["uncertain"], engine_name
+                assert normal_actions.issubset(final["view"]["buttons"]), engine_name
+                requests = result["replayRequests"]
+                assert len(requests) == 4 and all(method == "GET" for _, method in requests), engine_name
+                assert [url.rsplit("/",1)[1] for url,_ in requests] == [
+                    "events?after=7", "recovery", "events?after=9", "recovery"], engine_name
+                assert result["replayInFlight"] == 0, engine_name
             finally:
                 browser.close()
