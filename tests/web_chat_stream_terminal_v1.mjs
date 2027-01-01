@@ -2179,6 +2179,55 @@ test("durable pending SSE retains the unverified exact prefix when fallback GET 
   assert.equal(state.recoveryInFlight.size,0);
 });
 
+test("bare completion replay marker never certifies retained provisional text when final GET is unavailable",async()=>{
+  const api=vm.runInNewContext(recoverySource+"\nwindow.Chat2APIStreamRecoveryV1",
+    {window:{},AbortController,TextDecoder,setTimeout,clearTimeout});
+  const prefix="[received fragment](https://example.org/fixture)";
+  for(const outcome of ["invalid","unavailable","complete","canonical-delta"]){
+    const assistant={id:"message_marker_fixture",requestId:"req_marker_fixture_532",role:"assistant",
+      content:prefix,pending:true,lastEventId:7,provisionalRecoveryText:true};
+    const conversation={id:"fixture-conversation",messages:[assistant]};
+    const state={user:{user_id:"owner"},storageKey:"fixture-owner",conversations:[conversation],recoveryInFlight:new Set()};
+    const calls=[];
+    const marker="id: 9\nevent: delivery.completed\ndata: {\"text_chars\":8}\n\n";
+    const delta="id: 8\nevent: delivery.delta\ndata: {\"delta\":\"canonical fragment\"}\n\n";
+    const ctx={state,window:{Chat2APIStreamRecoveryV1:{create:config=>api.create({...config,
+      maxDurationMs:1000,pollIntervalMs:250,fetcher:async(url,options)=>{
+        calls.push([url,options.method]);
+        if(url.endsWith("/events?after=7"))return new Response((outcome==="canonical-delta"?delta:"")+marker);
+        assert.ok(url.endsWith("/recovery"));
+        if(outcome==="complete")return new Response(JSON.stringify({request_id:assistant.requestId,
+          status:"completed",terminal:true,response_text_available:true,response_text:"authoritative final"}));
+        if(outcome==="unavailable")return new Response("",{status:503});
+        return new Response("{",{status:200});
+      }})}},appendDelta:(row,v)=>{row.content+=String(v||"");},limitAssistantText:productionLimit,
+      saveHistory(){},currentConversation:()=>conversation,renderMessages(){},resizeComposer(){},applyMessageReferences(){}};
+    const parserStart=source.indexOf("  function consumeSseFrame(");
+    const parserEnd=source.indexOf("  function recoveryStatusLabel(",parserStart);
+    const start=source.indexOf("  function makeRecoveryController(");
+    const end=source.indexOf("  function assistantMessageForRequest(",start);
+    const run=vm.runInNewContext(source.slice(parserStart,parserEnd)+"\n"+source.slice(start,end)+"\nrecoverPendingMessage",ctx);
+    const result=await run(conversation,assistant);
+    assert.equal(assistant.lastEventId,9);
+    if(outcome==="complete"){
+      assert.equal(result.status,"completed");
+      assert.equal(assistant.content,"authoritative final");
+      assert.equal(assistant.pending,false);
+      assert.equal(assistant.provisionalRecoveryText,false);
+    }else{
+      assert.equal(result.status,"recovery_unavailable");
+      assert.equal(assistant.pending,true);
+      assert.equal(assistant.recoveryStatus,"recovery_unavailable");
+      assert.equal(assistant.content,outcome==="canonical-delta"?"canonical fragment":prefix);
+      assert.equal(assistant.provisionalRecoveryText,outcome!=="canonical-delta",
+        "a marker is not received canonical body evidence");
+    }
+    assert.ok(calls.length>=2);
+    assert.ok(calls.every(([url,method])=>method==="GET"&&url.includes(assistant.requestId)));
+    assert.equal(state.recoveryInFlight.size,0);
+  }
+});
+
 test("pending checkpoint cannot regress, advance cursor, attach references or become terminal",()=>{
   const start=source.indexOf("  function consumeSseFrame(");
   const end=source.indexOf("  function recoveryStatusLabel(",start);
