@@ -1,5 +1,7 @@
 # chat2api 版本契约
 
+- v0.22.531：自有 Web Chat 原请求仍 pending、正文已明确标注 provisionalRecoveryText 且恢复读取失败时，仅以既有未确认只读预览呈现，保留正文、原 pending 和恢复按钮，不提供普通复制、未验证链接、独立引用或原生远程交互／播放。独立已 verified-final 的内容可正常呈现但不触发远程操作；正常生成、未标未确认与完成态不变。精确 .530 基线新增1项失败，114 Node、加强静态合约、语法检查、PR/main CI/Smoke/Observer 与真实三浏览器隔离 DOM 通过；真实混合完整终态仍未通过。Server/Chrome Bridge/Worker Bundle 0.22.531，Agent 0.3.20/Python 0.7.4 保持。
+
 - v0.22.530：自有 Web Chat 客户端在收到合法 recovery.pending SSE 未确认检查点而随后同请求 GET 暂时不可用时保留已有明确未确认的严格前缀；只接受无终态游标、recovering、terminal=false、persistence_pending 及 partial flags 明确的有界文本，不前移游标、不附引用、不关闭原请求。正常完整正文替换和归属／ACK 不变。精确 .529 新增2项基线失败；113/113 Node、同 ID GET 无重派发合约、语法，PR/main CI/Smoke/Observer 全绿；真实混合完整终态仍未通过。Server/Chrome Bridge/Worker Bundle 0.22.530，Agent 0.3.20/Python 0.7.4 保持。
 
 - v0.22.529：自有 Web Chat 失租约的 stalled journal 已持久化但原 telemetry 仍 running 时，普通/压缩 SSE 重连不得提前发终态及游标，压缩页读取后的并发写入也重新核对；接续原幂等落盘，失败保持非终态 pending，成功后正常回放。归属、正文、有界检查点、持久化条件与 ACK/完整终态保护不变。精确 .528 基线3失败16通过；19/19 FastAPI（含实际 SQLite）、111 Node、语法，PR/main CI/Smoke/Observer 全绿；真实混合终态仍未通过。Server/Chrome Bridge/Worker Bundle 0.22.529，Agent 0.3.20/Python 0.7.4 保持。
