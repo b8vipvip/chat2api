@@ -1204,10 +1204,10 @@
         const requestId = typeof message.requestId === "string" ? message.requestId : "";
         const pending = message.pending === true;
         const thinkingSummary = message.role === "assistant" && typeof message.thinkingSummary === "string"
-          ? message.thinkingSummary.replace(/[\\u0000-\\u001f\\u007f]/g," ").trim().slice(0,500) : "";
+          ? message.thinkingSummary.replace(/[\u0000-\u001f\u007f]/g," ").trim().slice(0,500) : "";
         const thinkingSteps = message.role === "assistant" && Array.isArray(message.thinkingSteps)
           ? message.thinkingSteps.slice(-24).filter(step=>typeof step==="string")
-            .map(step=>step.replace(/[\\u0000-\\u001f\\u007f]/g," ").trim().slice(0,220)).filter(Boolean)
+            .map(step=>step.replace(/[\u0000-\u001f\u007f]/g," ").trim().slice(0,220)).filter(Boolean)
           : [];
         if (!hasPersistableMessageContent(message.role, content, pending, requestId, toolEvents, references,
           thinkingSummary, thinkingSteps)) return null;
