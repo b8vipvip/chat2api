@@ -173,6 +173,102 @@ def test_long_assistant_stream_storage_and_display_in_chromium_firefox_webkit() 
                 browser.close()
 
 
+
+def test_visible_progress_history_roundtrip_in_chromium_firefox_webkit(tmp_path: Path) -> None:
+    """Serialize public-facing progress, persist it in SQLite and render on reload."""
+    from app.web_chat_conversations_v1 import WebChatConversationStoreV1
+
+    client = (RENDERER.parent / "chat_client_v1.js").read_text(encoding="utf-8")
+    constants = "\n".join(next(line for line in client.splitlines() if line.startswith("  const " + name + " ="))
+                          for name in ("MAX_ASSISTANT_MESSAGE_CHARS", "MAX_USER_MESSAGE_CHARS",
+                                       "ASSISTANT_TRUNCATION_NOTICE", "MAX_MESSAGES"))
+    source = "\n".join([
+        constants,
+        client[client.index("  function limitAssistantText("):
+               client.index("  function hasPersistableMessageContent(")],
+        client[client.index("  function hasPersistableMessageContent("):
+               client.index("  function loadHistory(")],
+        client[client.index("  function serverConversationPayload("):
+               client.index("  function hasPersistableConversation(")],
+        client[client.index("  function normalizeMediaPlayback("):
+               client.index("  function mergeConversation(")],
+        client[client.index("  function createThinkingSummaryNode("):
+               client.index("  function replyVariantGroups(")],
+    ])
+    summary = "Checked API v2.0 / file_7f 😀\x00\nOK\x7f"
+    steps = ["Read src/main.js #123 \x01done", "核对 A-Z 0-9 / path\\name",
+             "\x00\x7f", "<b>literal UI text</b>"]
+    expected_summary = "Checked API v2.0 / file_7f 😀  OK"
+    expected_steps = ["Read src/main.js #123  done", "核对 A-Z 0-9 / path\\name",
+                      "<b>literal UI text</b>"]
+    with sync_playwright() as playwright:
+        for engine_name in ("chromium", "firefox", "webkit"):
+            browser = getattr(playwright, engine_name).launch(
+                headless=True, args=["--no-sandbox"] if engine_name == "chromium" else [],
+            )
+            try:
+                writer = browser.new_page()
+                writer.route("**/*", lambda route: route.abort())
+                writer.set_content("<main></main>")
+                payload = writer.evaluate(r"""({source,summary,steps})=>{
+                  const api=Function("state",source+"\nreturn {serverConversationPayload};")({selectedModel:"fixture"});
+                  const message={id:"fixture_progress_reply",role:"assistant",
+                    content:"已有正文",requestId:"req_progress_fixture_1234",
+                    pending:true,recoveryStatus:"recovering",lastEventId:7,
+                    thinkingSummary:summary,thinkingSteps:steps,
+                    createdAt:"2026-12-31T00:00:01Z"};
+                  return api.serverConversationPayload({id:"fixture_progress_conversation",
+                    title:"visible progress fixture",model:"fixture",createdAt:"2026-12-31T00:00:00Z",
+                    updatedAt:"2026-12-31T00:00:01Z",messages:[message]});
+                }""", {"source": source, "summary": summary, "steps": steps})
+                assert payload["messages"][0]["thinkingSummary"] == expected_summary, engine_name
+                assert payload["messages"][0]["thinkingSteps"] == expected_steps, engine_name
+                writer.close()
+
+                # Ordinary owner-scoped fixture store; reopen from disk just as
+                # a second process would. Never access existing conversations.
+                store = WebChatConversationStoreV1(tmp_path / engine_name)
+                saved, row = store.upsert("usr_fixture_progress_owner", payload, 0)
+                assert saved and row and row["revision"] == 1, engine_name
+                reopened = WebChatConversationStoreV1(tmp_path / engine_name)
+                assert reopened.list_for_user("usr_fixture_other") == [], engine_name
+                rows = reopened.list_for_user("usr_fixture_progress_owner")
+                assert len(rows) == 1, engine_name
+
+                reader = browser.new_page()
+                reader.route("**/*", lambda route: route.abort())
+                reader.set_content('<main id="fixture"></main>')
+                result = reader.evaluate(r"""({source,row})=>{
+                  const api=Function("state",source+"\nreturn {normalizeConversationRow,createThinkingSummaryNode};")({selectedModel:"fixture"});
+                  const message=api.normalizeConversationRow(row).messages[0];
+                  const host=document.getElementById("fixture");
+                  const read=()=>{
+                    const details=api.createThinkingSummaryNode(message);
+                    host.replaceChildren(details);
+                    return {summary:details.querySelector(".message-thinking-summary-current").textContent,
+                      steps:[...details.querySelectorAll(".message-thinking-summary-steps li")].map(x=>x.textContent),
+                      open:details.open,heading:details.querySelector("summary").textContent,
+                      nestedMarkup:details.querySelectorAll("b,a,script").length};
+                  };
+                  const pending=read();
+                  const identity={content:message.content,request:message.requestId,cursor:message.lastEventId,
+                    status:message.recoveryStatus,pending:message.pending};
+                  message.pending=false;
+                  return {pending,identity,closed:read()};
+                }""", {"source": source, "row": rows[0]})
+                assert result["identity"] == {
+                    "content": "已有正文", "request": "req_progress_fixture_1234",
+                    "cursor": 7, "status": "recovering", "pending": True,
+                }, engine_name
+                for phase, opened in (("pending", True), ("closed", False)):
+                    assert result[phase] == {
+                        "summary": expected_summary, "steps": expected_steps, "open": opened,
+                        "heading": "思考摘要", "nestedMarkup": 0,
+                    }, (engine_name, phase)
+            finally:
+                browser.close()
+
+
 def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
     """Run the actual cancellation/failure render path in isolated browser DOMs."""
     root = RENDERER.parent
