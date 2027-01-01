@@ -82,6 +82,19 @@ def _completed_delivery_text(row: dict, snapshot: dict) -> str:
     return canonical
 
 
+def _completed_recovery_body(row: dict, snapshot: dict) -> dict:
+    """A completed receipt is not itself proof that an answer body is available."""
+    available = (
+        bool(row.get("response_text_available")) and bool(row.get("response_text"))
+    ) or (
+        snapshot.get("terminal_status") == "completed"
+        and isinstance(snapshot.get("delivered_text"), str)
+    )
+    # SSE must omit absent text so legacy clients fetch the same-request GET
+    # rather than interpreting an empty or unverified body as canonical.
+    return {"response_text": _completed_delivery_text(row, snapshot)} if available else {}
+
+
 async def cancel_owned_chat_request(app, accounts, owner: str, request_id: str, *,
                                     expected_key_id: str | None = None, wait_for_admission: bool = True) -> dict:
     """Internal shared cancellation. Ownership and exact Worker socket remain mandatory."""
@@ -259,21 +272,15 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
         last_event_id = int(journal_snapshot.get("last_event_id") or 0)
 
         if status == "completed":
-            final_text = _completed_delivery_text(row, journal_snapshot)
-            journal_has_terminal = (
-                journal_snapshot.get("terminal_status") == "completed"
-                and isinstance(journal_snapshot.get("delivered_text"), str)
-            )
-            available = (
-                bool(row.get("response_text_available")) and bool(row.get("response_text"))
-            ) or journal_has_terminal
+            body = _completed_recovery_body(row, journal_snapshot)
+            available = "response_text" in body
             return {
                 "request_id": request_id,
                 "status": "completed",
                 "terminal": True,
                 "recoverable": False,
                 "active": False,
-                "response_text": final_text if available else "",
+                "response_text": body.get("response_text", ""),
                 "response_text_available": available,
                 "references": journal_snapshot.get("references") if isinstance(journal_snapshot.get("references"), list) else [],
                 "last_event_id": last_event_id,
@@ -570,7 +577,7 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                         payload = {
                             "status": "completed",
                             "terminal": True,
-                            "response_text": _completed_delivery_text(latest_row, snapshot),
+                            **_completed_recovery_body(latest_row, snapshot),
                             "started_at": latest_row.get("recorded_at"),
                             "finished_at": latest_row.get("finished_at"),
                             "references": snapshot.get("references") if isinstance(snapshot.get("references"), list) else [],
@@ -760,10 +767,12 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                 if latest_status in _TERMINAL:
                     snapshot = await journal.snapshot(request_id, key_id)
                     if latest_status == "completed" and snapshot.get("terminal_status") != "completed":
-                        canonical_text = _completed_delivery_text(latest, snapshot)
+                        canonical_body = _completed_recovery_body(latest, snapshot)
+                        canonical_text = canonical_body.get("response_text")
                         delivered_text = snapshot.get("delivered_text")
                         if (
-                            isinstance(delivered_text, str)
+                            isinstance(canonical_text, str)
+                            and isinstance(delivered_text, str)
                             and delivered_text == canonical_text
                             and snapshot.get("delivered_text_truncated") is not True
                         ):
@@ -784,7 +793,7 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                         payload = {
                             "status": "completed",
                             "terminal": True,
-                            "response_text": _completed_delivery_text(latest, snapshot),
+                            **_completed_recovery_body(latest, snapshot),
                             "started_at": latest.get("recorded_at"),
                             "finished_at": latest.get("finished_at"),
                             "references": snapshot.get("references") if isinstance(snapshot.get("references"), list) else [],
