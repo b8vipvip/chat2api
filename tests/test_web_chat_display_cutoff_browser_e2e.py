@@ -194,6 +194,12 @@ def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
                        client[delta_start:delta_end] + "\n" +
                        client[parser_start:parser_end] + "\n" +
                        client[recovery_start:recovery_end])
+    merge_source = (
+        client[client.index("  function cleanToolReferenceText("):
+               client.index("  function toolReferencesEqual(")] + "\n" +
+        client[client.index("  function messageContentWeight("):
+               client.index("  async function syncServerConversations(")]
+    )
     with sync_playwright() as playwright:
         for engine_name in ("chromium", "firefox", "webkit"):
             browser = getattr(playwright, engine_name).launch(
@@ -207,7 +213,7 @@ def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
                 page.add_script_tag(path=str(RENDERER))
                 page.add_script_tag(path=str(root / "chat_native_renderer_v1.js"))
                 page.add_script_tag(path=str(root / "chat_stream_recovery_v1.js"))
-                result = page.evaluate(r"""async ({source,recoverySource}) => {
+                result = page.evaluate(r"""async ({source,recoverySource,mergeSource}) => {
                   const requestId = "req_fixture_cancelled_1234";
                   const text = "partial marker\n\n| Item | Result |\n| --- | --- |\n| A | OK |\n\n" +
                     String.fromCharCode(96).repeat(3) + "python\nx = 1\nprint(x)\n" +
@@ -367,8 +373,41 @@ def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
                       exact:message.content==="authoritative final",view:inspect(),cursor:message.lastEventId};
                     out.replayCases[kind]={marker,final,requests,inFlight:state.recoveryInFlight.size};
                   }
+                  // Real same-request history merge followed by the actual
+                  // display path. A larger failed Markdown body is unverified,
+                  // not an alternative completed reply. No live history or
+                  // remote data access is used.
+                  const merge=Function("MAX_MESSAGES",mergeSource+"\nreturn mergeConversation;")(100);
+                  const confirmed={id:"fixture_merge_reply",role:"assistant",requestId,
+                    pending:false,recoveryStatus:"completed",lastEventId:8,content:"确认正文😀"};
+                  const stale={...confirmed,content:"unverified history body\n\n"+text,lastEventId:7};
+                  const row=reply=>({id:conversation.id,messages:[reply],serverRevision:4});
+                  const mergeView=(remote,local)=>{
+                    snapshot=null;
+                    const merged=merge(row(remote),row(local)).messages[0];
+                    conversation.messages=[merged];
+                    render();
+                    const body=document.querySelector(".message-body");
+                    return {content:merged.content,status:merged.recoveryStatus,pending:merged.pending,
+                      cursor:merged.lastEventId,shown:body.firstElementChild?.textContent,
+                      stale:body.textContent.includes("unverified history body"),
+                      staleLink:[...body.querySelectorAll("a")].some(a=>a.href==="https://example.org/preview"),
+                      code:body.querySelectorAll("pre").length,
+                      codeCopy:body.querySelectorAll(".code-copy,.native-code-copy").length,
+                      missingNative:body.querySelector(".native-delivery-state")?.textContent||"",
+                      buttons:[...document.querySelectorAll(".message-actions button")]
+                        .map(node=>node.getAttribute("aria-label")||node.textContent)};
+                  };
+                  out.historyMerge={};
+                  for (const status of ["error","cancelled","stalled","completed_without_text",
+                      "not_found","request_mismatch","invalid_request",""]) {
+                    out.historyMerge[status]=mergeView({...stale,recoveryStatus:status},confirmed);
+                  }
+                  out.historyNativeOnly=mergeView({...stale,recoveryStatus:"error"},{...confirmed,content:""});
+                  out.historyRemoteFinal=mergeView({...confirmed,content:"服务端确认正文"},confirmed);
+                  out.historyPending=mergeView({...stale,pending:true,recoveryStatus:"recovering"},confirmed);
                   return out;
-                }""", {"source": render_source, "recoverySource": recovery_source})
+                }""", {"source": render_source, "recoverySource": recovery_source, "mergeSource": merge_source})
                 normal_actions = {"复制", "赞同", "不赞同", "朗读", "分享回复"}
                 for status in ("cancelled", "error", "stalled", "completed_without_text", "not_found", "request_mismatch", "invalid_request"):
                     fallback = result[status]["fallback"]
@@ -425,6 +464,21 @@ def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
                     assert [url.rsplit("/",1)[1] for url,_,_ in requests] == [
                         "events?after=7", "recovery", "events?after=9", "recovery"], (engine_name, kind)
                     assert case["inFlight"] == 0, (engine_name, kind)
+                assert len(result["historyMerge"]) == 8, engine_name
+                for status, display in list(result["historyMerge"].items()) + [("pending", result["historyPending"])]:
+                    assert display["content"] == display["shown"] == "确认正文😀", (engine_name, status)
+                    assert display["status"] == "completed" and display["pending"] is False, (engine_name, status)
+                    assert display["cursor"] == 8 and not display["stale"] and not display["staleLink"], (engine_name, status)
+                    assert display["code"] == display["codeCopy"] == 0, (engine_name, status)
+                    assert normal_actions.issubset(display["buttons"]), (engine_name, status)
+                native_only = result["historyNativeOnly"]
+                assert native_only["content"] == "" and native_only["status"] == "completed", engine_name
+                assert native_only["missingNative"] == "没有可显示的文本 · 原生内容尚未到达", engine_name
+                assert not native_only["stale"] and not native_only["staleLink"], engine_name
+                assert native_only["code"] == native_only["codeCopy"] == 0, engine_name
+                remote = result["historyRemoteFinal"]
+                assert remote["content"] == remote["shown"] == "服务端确认正文", engine_name
+                assert remote["status"] == "completed" and remote["cursor"] == 8, engine_name
             finally:
                 browser.close()
 
