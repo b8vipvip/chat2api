@@ -1,5 +1,7 @@
 # chat2api 版本契约
 
+- v0.22.527：自有 Web Chat Mode 1 活跃请求回放无法使用时，原 owner-scoped GET 轮询返回已经持久化的有界未确认正文检查点；仅非 journal 终态、状态保持 running/非终态，不增加请求、不改变授权、请求身份、游标、Worker、ACK 或完整终态门槛。精确 .526 基线2失败4通过；6定向Python、111Node、1客户端GET无重派发合约，PR/main完整CI、Smoke、Observer通过；真实混合终态仍待验收。Server/Chrome Bridge/Worker Bundle 0.22.527，Agent 0.3.20/Python 0.7.4 保持。
+
 - v0.22.526：自有 Web Chat 空正文恢复不可用状态（not_found、request_mismatch、invalid_request）保留原有请求 ID、状态、游标及本地记录；未确认状态不视作完整终态，非法/缺失 ID、未知状态与空草稿仍不持久化。精确 .525 回归失败；111 Node、1 定向 Python、1 精确静态契约和语法检查，PR/main CI/Smoke/Observer 全绿。真实混合终态仍待独立验收。Server/Chrome Bridge/Worker Bundle 0.22.526，Agent 0.3.20/Python 0.7.4 不变。
 
 ## v0.22.525
