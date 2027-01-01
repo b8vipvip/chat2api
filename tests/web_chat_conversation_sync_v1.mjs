@@ -1103,6 +1103,36 @@ test("outbound sync excludes empty orphan placeholders while retaining valid ter
 });
 
 
+test("outbound history sanitizes only actual control characters in assistant summary and steps",()=>{
+  const start=source.indexOf("  function hasPersistableMessageContent(");
+  const end=source.indexOf("  function messageContentWeight(",start);
+  const api=vm.runInNewContext(source.slice(start,end)+"\n({normalizeConversationRow,serverConversationPayload})",{
+    MAX_MESSAGES:100,state:{selectedModel:"default"},id:()=>"generated",
+    normalizeMessageContent:value=>value,normalizeToolEvents:value=>value||[],
+    normalizeToolReferences:value=>value||[],messageAttachmentIds:()=>[],normalizeMediaPlayback:value=>value||[],
+  });
+  const summary="Checked API v2.0 / file_7f 😀\u0000\nOK\u007f";
+  const steps=["Read src/main.js #123 \u0001done","核对 A-Z 0-9 / path\\name","\u0000\u007f","x".repeat(230)];
+  const row={id:"summary-fixture",messages:[{id:"reply_summary",role:"assistant",
+    requestId:"req_summary_fixture_1234",pending:true,recoveryStatus:"recovering",
+    content:"already received",thinkingSummary:summary,thinkingSteps:steps,lastEventId:7}]};
+  const expectedSummary="Checked API v2.0 / file_7f 😀  OK";
+  const expectedSteps=["Read src/main.js #123  done","核对 A-Z 0-9 / path\\name","x".repeat(220)];
+  const payload=api.serverConversationPayload(row);
+  const normalized=api.normalizeConversationRow(row).messages[0];
+  const roundtrip=api.normalizeConversationRow(payload).messages[0];
+  for (const message of [payload.messages[0],normalized,roundtrip]){
+    assert.equal(message.thinkingSummary,expectedSummary);
+    assert.deepEqual(Array.from(message.thinkingSteps),expectedSteps);
+    assert.equal(message.content,"already received");
+    assert.equal(message.pending,true);
+    assert.equal(message.lastEventId,7);
+    assert.equal(message.requestId,row.messages[0].requestId);
+  }
+  assert.equal(row.messages[0].thinkingSummary,summary);
+  assert.deepEqual(row.messages[0].thinkingSteps,steps);
+});
+
 test("empty draft conversations stay out of local history and remote synchronization", () => {
   const draft={id:"draft_empty_0001",title:"新对话",updatedAt:"2026-12-04T00:00:02Z",messages:[]};
   const real={id:"real_history_0001",title:"真实对话",updatedAt:"2026-12-04T00:00:01Z",
