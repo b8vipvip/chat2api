@@ -125,12 +125,12 @@ const snapshotEnd = source.indexOf("  function consumeNativeSseFrame(",snapshotS
 assert.ok(snapshotStart >= 0 && snapshotEnd > snapshotStart);
 const target = {role:"assistant",requestId:"native-race"};
 const targetConversation = {id:"race-conversation",messages:[target]};
-const raceState = {conversations:[targetConversation],nativeSnapshots:new Map(),nativeSnapshotNotFound:new Set(),nativeInterruptedSnapshots:new WeakSet()};
+const raceState = {conversations:[targetConversation],nativeSnapshots:new Map(),nativeSnapshotNotFound:new Set(),nativeInterruptedSnapshots:new WeakSet(),nativeSnapshotHydrationInFlight:new Set()};
 let finishFetch;
 let fallbackResponse = {ok:false,status:404};
 let raceRenders = 0;
-const {applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage,pruneInactiveNativeSnapshots} = vm.runInNewContext(
-  source.slice(byteSizeStart,byteSizeEnd) + "\n" + source.slice(snapshotStart,snapshotEnd) + "\n({applyNativeSnapshot,refreshNativeSnapshot,nativeSnapshotForMessage,pruneInactiveNativeSnapshots})",
+const {applyNativeSnapshot,refreshNativeSnapshot,hydrateNativeSnapshotOnce,nativeSnapshotForMessage,pruneInactiveNativeSnapshots} = vm.runInNewContext(
+  source.slice(byteSizeStart,byteSizeEnd) + "\n" + source.slice(snapshotStart,snapshotEnd) + "\n({applyNativeSnapshot,refreshNativeSnapshot,hydrateNativeSnapshotOnce,nativeSnapshotForMessage,pruneInactiveNativeSnapshots})",
   {
     state:raceState,
     MAX_NATIVE_SNAPSHOT_NOT_FOUND:256,
@@ -197,6 +197,7 @@ assert.equal(applyNativeSnapshot("native-race",v3),true);
 finishFetch({ok:false,status:404});
 assert.equal(await hydration,false);
 assert.equal(raceState.nativeSnapshots.get("native-race"),v3,"stale 404 must not erase a fresh snapshot");
+assert.equal(raceState.nativeSnapshotNotFound.has("native-race"),false,"stale 404 must not poison later hydration after a concurrent positive snapshot");
 
 hydration = refreshNativeSnapshot("native-race");
 finishFetch({ok:false,status:404});
@@ -211,6 +212,35 @@ assert.equal(await hydration,true,"a current GET can promote the same revision t
 assert.equal(target.nativeFinality,"verified-final");
 assert.equal(applyNativeSnapshot("native-race",v2WithMedia),false,"same-revision provisional replay cannot downgrade finality");
 assert.equal(JSON.stringify(raceState.nativeSnapshots.get("native-race")),JSON.stringify(v2Final));
+
+// A pending request can legitimately have no native archive yet. A 404
+// from before finality must not suppress later owner-scoped hydration.
+for (const completeDuringFetch of [false,true]) {
+  const pendingTarget={role:"assistant",requestId:"native-pending-404-"+completeDuringFetch,
+    pending:true,recoveryStatus:"recovering",content:"received text"};
+  targetConversation.messages.push(pendingTarget);
+  fallbackResponse={ok:false,status:404};
+  hydration=hydrateNativeSnapshotOnce(pendingTarget.requestId);
+  if(completeDuringFetch){pendingTarget.pending=false;pendingTarget.recoveryStatus="completed";}
+  finishFetch({ok:false,status:404});
+  assert.equal(await hydration,false);
+  assert.equal(raceState.nativeSnapshotNotFound.has(pendingTarget.requestId),false,
+    "an archive 404 that began pending is not terminal evidence");
+  pendingTarget.pending=false;pendingTarget.recoveryStatus="completed";
+  hydration=hydrateNativeSnapshotOnce(pendingTarget.requestId);
+  finishFetch({ok:true,status:200,json:async()=>snapshot(1,"verified-final")});
+  assert.equal(await hydration,true,"later final archive remains recoverable");
+  assert.equal(nativeSnapshotForMessage(pendingTarget).finality,"verified-final");
+  assert.equal(raceState.nativeSnapshotHydrationInFlight.size,0);
+}
+const trulyAbsent={role:"assistant",requestId:"native-terminal-404",pending:false,recoveryStatus:"error"};
+targetConversation.messages.push(trulyAbsent);
+hydration=hydrateNativeSnapshotOnce(trulyAbsent.requestId);
+finishFetch({ok:false,status:404});
+assert.equal(await hydration,false);
+assert.equal(raceState.nativeSnapshotNotFound.has(trulyAbsent.requestId),true,
+  "a current terminal 404 must still suppress repeated automatic reads");
+assert.equal(await hydrateNativeSnapshotOnce(trulyAbsent.requestId),false);
 
 // A failed request can hydrate its separately persisted inert recovery tree.
 raceState.user = {user_id:"preview-owner"};

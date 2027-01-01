@@ -8828,6 +8828,7 @@
   }
   async function refreshNativeSnapshot(requestId,{preserveInterruptedPreview=false}={}) {
     const before = state.nativeSnapshots.get(requestId);
+    const startedPending = assistantMessageForRequest(requestId)?.message?.pending === true;
     const owner = String(state.user?.user_id || "");
     const storageKey = state.storageKey;
     const sameAccount = () => String(state.user?.user_id || "") === owner && state.storageKey === storageKey;
@@ -8847,10 +8848,15 @@
         if (!sameAccount()) return false;
       }
       if (response.status === 404) {
-        markNativeSnapshotNotFound(requestId);
         const previous = state.nativeSnapshots.get(requestId);
+        const found = assistantMessageForRequest(requestId);
+        // A pre-terminal archive miss, or a miss overtaken by a positive
+        // snapshot, is not evidence that future terminal hydration is absent.
+        // Keep the existing terminal-404 bound and ordinary owner checks.
+        if (!startedPending && found?.message?.pending !== true && previous === before) {
+          markNativeSnapshotNotFound(requestId);
+        }
         if (previous && previous === before && previous.finality !== "verified-final") {
-          const found = assistantMessageForRequest(requestId);
           // Preserve only the already-received, explicitly interrupted,
           // current-account local tree when the separate archive is not yet
           // available. It remains inert through nativeSnapshotForMessage.
