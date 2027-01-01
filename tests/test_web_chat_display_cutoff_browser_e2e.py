@@ -337,3 +337,116 @@ def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
                 assert result["replayInFlight"] == 0, engine_name
             finally:
                 browser.close()
+
+
+def test_native_hydration_after_early_or_stale_404_in_chromium_firefox_webkit() -> None:
+    """Exercise real owner-scoped hydration and native DOM on an isolated fixture."""
+    root = RENDERER.parent
+    client = (root / "chat_client_v1.js").read_text(encoding="utf-8")
+
+    def section(start, end):
+        begin = client.index("  function " + start + "(") if not start.startswith("async ") else client.index("  async function " + start[6:] + "(")
+        finish = client.index("  function " + end + "(") if not end.startswith("async ") else client.index("  async function " + end[6:] + "(")
+        return client[begin:finish]
+
+    source = "\n".join([
+        section("assistantMessageForRequest", "nativePlaybackOptions"),
+        section("nativeSnapshotForMessage", "nativeVideoChannelListValid"),
+        section("nativeSnapshotByteSize", "selectNativeSnapshotEvictions"),
+        section("applyNativeSnapshot", "async submitNativeInteraction"),
+    ])
+    with sync_playwright() as playwright:
+        for engine_name in ("chromium", "firefox", "webkit"):
+            browser = getattr(playwright, engine_name).launch(
+                headless=True,
+                args=["--no-sandbox"] if engine_name == "chromium" else [],
+            )
+            try:
+                page = browser.new_page()
+                page.route("**/*", lambda route: route.abort())
+                page.set_content('<main id="fixture"></main>')
+                page.add_script_tag(path=str(root / "chat_native_renderer_v1.js"))
+                result = page.evaluate(r"""async source => {
+                  const host=document.getElementById("fixture");
+                  const renderer=window.Chat2APINativeRendererV1;
+                  const ids=["req_fixture_pending_1234","req_fixture_stale_1234","req_fixture_absent_1234"];
+                  const messages=ids.map((requestId,i)=>({role:"assistant",id:"fixture_message_"+i,
+                    requestId,pending:i===0,recoveryStatus:i===0?"recovering":"completed",content:"received text"}));
+                  const conversation={id:"fixture-conversation",messages};
+                  const state={user:{user_id:"fixture-owner"},storageKey:"fixture-scope",
+                    conversations:[conversation],nativeSnapshots:new Map(),nativeSnapshotNotFound:new Set(),
+                    nativeInterruptedSnapshots:new WeakSet(),nativeSnapshotHydrationInFlight:new Set()};
+                  const fixture={version:1,revision:2,finality:"verified-final",assets:[],files:[],
+                    root:{tag:"div",children:[{tag:"table",children:[{tag:"tbody",children:[
+                      {tag:"tr",children:[{tag:"th",text:"Item"},{tag:"th",text:"Count"}]},
+                      {tag:"tr",children:[{tag:"td",text:"Apple"},{tag:"td",text:"2"}]}
+                    ]}]}]}};
+                  let selected=messages[0],phase="early",finishFetch=null;
+                  const requests=[];
+                  const fetcher=async(url,options)=>{
+                    requests.push({url,method:options.method,owner:options.headers["X-Chat2API-User-ID"],
+                      credentials:options.credentials});
+                    if(options.method!=="GET" || !ids.some(id=>url.includes(id)))throw Error("unexpected fixture transport");
+                    const preview=url.endsWith("/recovery-preview");
+                    if(phase==="stale" && !preview)return new Promise(resolve=>{finishFetch=resolve;});
+                    if(phase==="available" && !preview)return new Response(JSON.stringify(fixture));
+                    return new Response("",{status:404});
+                  };
+                  let api;
+                  const render=()=>{
+                    host.replaceChildren();
+                    const snapshot=api.nativeSnapshotForMessage(selected);
+                    if(snapshot)renderer.renderNativeSnapshot(host,snapshot,[],null);
+                  };
+                  api=Function("state","currentConversation","renderMessages","fetch",
+                    "MAX_NATIVE_SNAPSHOT_NOT_FOUND","startNativeVideoPreview","stopNativeVideoPreview",
+                    source+"\nreturn {applyNativeSnapshot,hydrateNativeSnapshotOnce,refreshNativeSnapshot,nativeSnapshotForMessage};")(
+                    state,()=>conversation,render,fetcher,256,()=>{throw Error("unexpected media");},()=>{});
+                  const inspect=()=>({table:host.querySelectorAll("table").length,
+                    cells:[...host.querySelectorAll("th,td")].map(el=>el.textContent),
+                    verified:host.textContent.includes("终态快照已校验")});
+                  const first=await api.hydrateNativeSnapshotOnce(ids[0]);
+                  const earlyCached=state.nativeSnapshotNotFound.has(ids[0]);
+                  selected.pending=false;selected.recoveryStatus="completed";phase="available";
+                  const later=await api.hydrateNativeSnapshotOnce(ids[0]);
+                  const earlyView=inspect();
+
+                  selected=messages[1];phase="stale";
+                  const outstanding=api.refreshNativeSnapshot(ids[1]);
+                  const concurrent=api.applyNativeSnapshot(ids[1],fixture);
+                  if(!finishFetch)throw Error("missing delayed fixture GET");
+                  finishFetch(new Response("",{status:404}));
+                  const staleResult=await outstanding;
+                  const staleCached=state.nativeSnapshotNotFound.has(ids[1]);
+                  const retained=inspect();
+                  // Simulate the existing in-memory eviction; rehydrate normally
+                  // using the same owner-bound request ID, never a new generation.
+                  state.nativeSnapshots.delete(ids[1]);phase="available";
+                  const restored=await api.hydrateNativeSnapshotOnce(ids[1]);
+                  const restoredView=inspect();
+
+                  selected=messages[2];phase="absent";
+                  const absent=await api.hydrateNativeSnapshotOnce(ids[2]);
+                  const absentCached=state.nativeSnapshotNotFound.has(ids[2]);
+                  const callsBefore=requests.length;
+                  const duplicate=await api.hydrateNativeSnapshotOnce(ids[2]);
+                  return {first,earlyCached,later,earlyView,concurrent,staleResult,staleCached,retained,
+                    restored,restoredView,absent,absentCached,duplicate,
+                    duplicateRequests:requests.length-callsBefore,requests,
+                    inFlight:state.nativeSnapshotHydrationInFlight.size};
+                }""", source)
+                assert result["first"] is False and result["earlyCached"] is False, engine_name
+                assert result["later"] is True, engine_name
+                assert result["concurrent"] is True and result["staleResult"] is False, engine_name
+                assert result["staleCached"] is False and result["restored"] is True, engine_name
+                for view in ("earlyView", "retained", "restoredView"):
+                    assert result[view] == {"table": 1, "cells": ["Item", "Count", "Apple", "2"],
+                                            "verified": True}, (engine_name, view)
+                assert result["absent"] is False and result["absentCached"] is True, engine_name
+                assert result["duplicate"] is False and result["duplicateRequests"] == 0, engine_name
+                assert result["inFlight"] == 0, engine_name
+                assert len(result["requests"]) == 8, engine_name
+                assert all(row["method"] == "GET" and row["owner"] == "fixture-owner"
+                           and row["credentials"] == "same-origin" for row in result["requests"]), engine_name
+            finally:
+                browser.close()
