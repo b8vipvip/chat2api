@@ -129,6 +129,32 @@ test("a locally completed reply wins over a stale pending server placeholder", (
 
 
 
+test("a same-request completed reply never adopts a longer non-completed history body", () => {
+  const final={id:"reply_final_conflict",role:"assistant",requestId:"req_final_conflict_1234",
+    content:"confirmed reply",pending:false,recoveryStatus:"completed",lastEventId:8};
+  const row=(reply)=>({id:"conv_final_conflict",messages:[reply],serverRevision:4});
+  for (const status of ["error","cancelled","stalled","completed_without_text","not_found",
+    "request_mismatch","invalid_request",""]) {
+    const stale={...final,content:"Unverified or fallback reply from the earlier attempt ".repeat(4),
+      recoveryStatus:status,lastEventId:7};
+    const result=mergeConversation(row(stale),row(final)).messages[0];
+    assert.equal(result.content,final.content,status+" must not be copied into a completed reply");
+    assert.equal(result.recoveryStatus,"completed");
+    assert.equal(result.pending,false);
+    assert.equal(result.lastEventId,8);
+  }
+  const nativeOnly={...final,content:""};
+  const terminalFallback={...final,content:"server generated fallback",recoveryStatus:"error"};
+  assert.equal(mergeConversation(row(terminalFallback),row(nativeOnly)).messages[0].content,"",
+    "native-only completed replies must not acquire an unrelated fallback body");
+  const remoteFinal={...final,content:"authoritative server final"};
+  assert.equal(mergeConversation(row(remoteFinal),row(final)).messages[0].content,remoteFinal.content);
+  const pending={...final,pending:true,recoveryStatus:"recovering",content:"stale pending ".repeat(10)};
+  assert.equal(mergeConversation(row(pending),row(final)).messages[0].content,final.content);
+  const unrelated={...final,requestId:"req_other_conflict_1234",content:"other reply",recoveryStatus:"error"};
+  assert.equal(mergeConversation(row(unrelated),row(final)).messages[0].content,unrelated.content);
+});
+
 test("conversation sync retries transient transport failures with bounded backoff", async () => {
   const syncStart = source.indexOf("  function scheduleConversationSync(");
   const syncEnd = source.indexOf("  async function deleteConversationFromServer(", syncStart);
