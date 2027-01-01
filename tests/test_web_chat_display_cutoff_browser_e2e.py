@@ -117,8 +117,11 @@ def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
     recovery_start = client.index("  function makeRecoveryController(")
     recovery_end = client.index("  function assistantMessageForRequest(", recovery_start)
     limit_start = client.index("  function limitAssistantText(")
-    limit_end = client.index("  function appendAssistantText(", limit_start)
+    limit_end = client.index("  function normalizeMessageContent(", limit_start)
+    delta_start = client.index("  function appendDelta(")
+    delta_end = client.index("  class StreamResponseError", delta_start)
     recovery_source = (client[limit_start:limit_end] + "\n" +
+                       client[delta_start:delta_end] + "\n" +
                        client[parser_start:parser_end] + "\n" +
                        client[recovery_start:recovery_end])
     with sync_playwright() as playwright:
@@ -241,45 +244,59 @@ def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
                   state.conversations=[conversation];
                   state.recoveryInFlight=new Set();
                   message.id="fixture_reply_1234";
-                  message.content=text;
-                  message.pending=true;
-                  message.provisionalRecoveryText=true;
-                  message.lastEventId=7;
-                  message.recoveryStatus="recovering";
-                  snapshot=null;
-                  let phase="unavailable";
-                  const requests=[];
                   const realRecovery=window.Chat2APIStreamRecoveryV1;
-                  const recoveryWindow={Chat2APIStreamRecoveryV1:{create:config=>realRecovery.create({
-                    ...config,maxDurationMs:1000,pollIntervalMs:250,
-                    fetcher:async(url,options)=>{
-                      requests.push([url,options.method]);
-                      if(options.method!=="GET" || !url.includes(requestId))throw Error("unexpected fixture transport");
-                      if(url.endsWith("/events?after=7"))return new Response(
-                        'id: 9\nevent: delivery.completed\ndata: {"text_chars":8}\n\n');
-                      if(url.endsWith("/events?after=9"))return new Response("");
-                      if(url.endsWith("/recovery"))return phase==="unavailable"
-                        ? new Response("{",{status:200})
-                        : new Response(JSON.stringify({request_id:requestId,status:"completed",terminal:true,
-                            response_text_available:true,response_text:"authoritative final"}));
-                      throw Error("unexpected fixture URL");
-                    }
-                  })}};
-                  const recover=Function("state","window","currentConversation","saveHistory",
-                    "renderMessages","resizeComposer","applyMessageReferences","appendDelta",
-                    "MAX_ASSISTANT_MESSAGE_CHARS","ASSISTANT_TRUNCATION_NOTICE",
-                    recoverySource+"\nreturn recoverPendingMessage;")(
-                      state,recoveryWindow,()=>conversation,()=>{},render,()=>{},()=>{},
-                      (row,v)=>{row.content+=String(v||"");},120000,"");
-                  const failed=await recover(conversation,message);
-                  out.replayMarker={status:failed.status,pending:message.pending,provisional:message.provisionalRecoveryText,
-                    cursor:message.lastEventId,bodyExact:message.content===text,view:inspect()};
-                  phase="complete";
-                  const completed=await recover(conversation,message);
-                  out.replayFinal={status:completed.status,pending:message.pending,provisional:message.provisionalRecoveryText,
-                    exact:message.content==="authoritative final",view:inspect(),cursor:message.lastEventId};
-                  out.replayRequests=requests;
-                  out.replayInFlight=state.recoveryInFlight.size;
+                  const emptyEvents=[
+                    ["marker-only",null,null],
+                    ["missing","delivery.delta",{}],
+                    ["empty","delivery.delta",{delta:""}],
+                    ["null","delivery.delta",{delta:null}],
+                    ["choice-empty","message",{choices:[{delta:{content:""}}]}],
+                    ["choice-null","message",{choices:[{delta:{content:null}}]}],
+                    ["choice-array","message",{choices:[{delta:{content:[]}}]}],
+                    ["choice-metadata","message",{choices:[{delta:{content:[{text:""},{type:"image",image_url:"fixture"}]}}]}],
+                    ["choice-shadowed","message",{choices:[{delta:{content:[{text:"",content:"ignored"}]}}]}],
+                  ];
+                  out.replayCases={};
+                  for(const [kind,event,payload] of emptyEvents){
+                    message.content=text;
+                    message.pending=true;
+                    message.provisionalRecoveryText=true;
+                    message.lastEventId=7;
+                    message.recoveryStatus="recovering";
+                    snapshot=null;
+                    let phase="unavailable";
+                    const requests=[];
+                    const emptyFrame=event===null?"":"id: 8\nevent: "+event+"\ndata: "+JSON.stringify(payload)+"\n\n";
+                    const recoveryWindow={Chat2APIStreamRecoveryV1:{create:config=>realRecovery.create({
+                      ...config,maxDurationMs:1000,pollIntervalMs:250,
+                      fetcher:async(url,options)=>{
+                        requests.push([url,options.method,options.credentials]);
+                        if(options.method!=="GET" || options.credentials!=="same-origin" ||
+                            !url.includes(requestId))throw Error("unexpected fixture transport");
+                        if(url.endsWith("/events?after=7"))return new Response(emptyFrame+
+                          'id: 9\nevent: delivery.completed\ndata: {"text_chars":8}\n\n');
+                        if(url.endsWith("/events?after=9"))return new Response("");
+                        if(url.endsWith("/recovery"))return phase==="unavailable"
+                          ? new Response("{",{status:200})
+                          : new Response(JSON.stringify({request_id:requestId,status:"completed",terminal:true,
+                              response_text_available:true,response_text:"authoritative final"}));
+                        throw Error("unexpected fixture URL");
+                      }
+                    })}};
+                    const recover=Function("state","window","currentConversation","saveHistory",
+                      "renderMessages","resizeComposer","applyMessageReferences",
+                      "MAX_ASSISTANT_MESSAGE_CHARS","ASSISTANT_TRUNCATION_NOTICE",
+                      recoverySource+"\nreturn recoverPendingMessage;")(
+                        state,recoveryWindow,()=>conversation,()=>{},render,()=>{},()=>{},120000,"");
+                    const failed=await recover(conversation,message);
+                    const marker={status:failed.status,pending:message.pending,provisional:message.provisionalRecoveryText,
+                      cursor:message.lastEventId,bodyExact:message.content===text,view:inspect()};
+                    phase="complete";
+                    const completed=await recover(conversation,message);
+                    const final={status:completed.status,pending:message.pending,provisional:message.provisionalRecoveryText,
+                      exact:message.content==="authoritative final",view:inspect(),cursor:message.lastEventId};
+                    out.replayCases[kind]={marker,final,requests,inFlight:state.recoveryInFlight.size};
+                  }
                   return out;
                 }""", {"source": render_source, "recoverySource": recovery_source})
                 normal_actions = {"复制", "赞同", "不赞同", "朗读", "分享回复"}
@@ -318,23 +335,26 @@ def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
                     assert "恢复回复" in result[control]["buttons"], (engine_name, control)
                 assert result["completed"]["codeCopy"] == 1, engine_name
                 assert normal_actions.issubset(result["completed"]["buttons"]), engine_name
-                marker = result["replayMarker"]
-                assert marker["status"] == "recovery_unavailable" and marker["pending"] is True, engine_name
-                assert marker["provisional"] is True and marker["cursor"] == 9 and marker["bodyExact"], engine_name
-                assert marker["view"]["uncertain"] and marker["view"]["exactText"], engine_name
-                assert marker["view"]["links"] == marker["view"]["codeCopy"] == 0, engine_name
-                assert not normal_actions.intersection(marker["view"]["buttons"]), engine_name
-                assert "恢复回复" in marker["view"]["buttons"], engine_name
-                final = result["replayFinal"]
-                assert final["status"] == "completed" and final["pending"] is False, engine_name
-                assert final["provisional"] is False and final["exact"] and final["cursor"] == 9, engine_name
-                assert not final["view"]["uncertain"], engine_name
-                assert normal_actions.issubset(final["view"]["buttons"]), engine_name
-                requests = result["replayRequests"]
-                assert len(requests) == 4 and all(method == "GET" for _, method in requests), engine_name
-                assert [url.rsplit("/",1)[1] for url,_ in requests] == [
-                    "events?after=7", "recovery", "events?after=9", "recovery"], engine_name
-                assert result["replayInFlight"] == 0, engine_name
+                assert len(result["replayCases"]) == 9, engine_name
+                for kind, case in result["replayCases"].items():
+                    marker = case["marker"]
+                    assert marker["status"] == "recovery_unavailable" and marker["pending"] is True, (engine_name, kind)
+                    assert marker["provisional"] is True and marker["cursor"] == 9 and marker["bodyExact"], (engine_name, kind)
+                    assert marker["view"]["uncertain"] and marker["view"]["exactText"], (engine_name, kind)
+                    assert marker["view"]["links"] == marker["view"]["codeCopy"] == 0, (engine_name, kind)
+                    assert not normal_actions.intersection(marker["view"]["buttons"]), (engine_name, kind)
+                    assert "恢复回复" in marker["view"]["buttons"], (engine_name, kind)
+                    final = case["final"]
+                    assert final["status"] == "completed" and final["pending"] is False, (engine_name, kind)
+                    assert final["provisional"] is False and final["exact"] and final["cursor"] == 9, (engine_name, kind)
+                    assert not final["view"]["uncertain"], (engine_name, kind)
+                    assert normal_actions.issubset(final["view"]["buttons"]), (engine_name, kind)
+                    requests = case["requests"]
+                    assert len(requests) == 4 and all(method == "GET" and credentials == "same-origin"
+                                                      for _, method, credentials in requests), (engine_name, kind)
+                    assert [url.rsplit("/",1)[1] for url,_,_ in requests] == [
+                        "events?after=7", "recovery", "events?after=9", "recovery"], (engine_name, kind)
+                    assert case["inFlight"] == 0, (engine_name, kind)
             finally:
                 browser.close()
 
