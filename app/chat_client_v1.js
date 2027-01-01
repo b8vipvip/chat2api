@@ -7918,7 +7918,9 @@
       return false;
     }
     if (eventName === "delivery.completed") {
-      assistant.provisionalRecoveryText = false;
+      // A journal completion marker has no authoritative text. Preserve
+      // existing provisional provenance until canonical delivery or the
+      // owner-scoped completed snapshot actually supplies the body.
       assistant.replayTerminalStatus = "completed";
       return true;
     }
