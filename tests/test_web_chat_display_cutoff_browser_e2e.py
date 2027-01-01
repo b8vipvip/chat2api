@@ -690,3 +690,109 @@ def test_native_hydration_after_early_or_stale_404_in_chromium_firefox_webkit() 
                            and row["credentials"] == "same-origin" for row in result["requests"]), engine_name
             finally:
                 browser.close()
+
+
+def test_clipped_provisional_cache_reload_in_chromium_firefox_webkit() -> None:
+    """Use real localStorage, page reload and exact same-request SSE recovery."""
+    client = (RENDERER.parent / "chat_client_v1.js").read_text(encoding="utf-8")
+    constants = "\n".join(next(line for line in client.splitlines() if line.startswith("  const " + name + " ="))
+                          for name in ("MAX_CONVERSATIONS", "MAX_MESSAGES", "MAX_LOCAL_MESSAGES",
+                                       "MAX_LOCAL_HISTORY_CHARS", "MAX_LOCAL_MESSAGE_CHARS",
+                                       "MAX_ASSISTANT_MESSAGE_CHARS", "MAX_USER_MESSAGE_CHARS",
+                                       "LOCAL_TRUNCATION_NOTICE", "ASSISTANT_TRUNCATION_NOTICE"))
+    source = "\n".join([
+        constants,
+        client[client.index("  function id("):
+               client.index("  const CLIENT_DIAGNOSTIC_DETAIL_KEYS")],
+        client[client.index("  function limitAssistantText("):
+               client.index("  async function syncServerConversations(")],
+        client[client.index("  function appendDelta("):
+               client.index("  function applyToolEvent(")],
+        client[client.index("  function consumeSseFrame("):
+               client.index("  function recoveryStatusLabel(")],
+    ])
+    setup = r"""({source,dirty,ordinary})=>{
+      const state={storageKey:"fixture-owner-history",selectedModel:"fixture",conversations:[],
+        activeConversationId:"active",dirtyConversationIds:new Set(dirty?["recovering"]:[]),
+        user:{user_id:"fixture-owner"},outboxEntries:new Map()};
+      const api=Function("state","toast",source+"\nreturn {persistHistorySnapshot,LOCAL_TRUNCATION_NOTICE};")
+        (state,msg=>{throw Error("unexpected storage warning: "+msg);});
+      const notice=api.LOCAL_TRUNCATION_NOTICE;
+      // Actual 1.2M history limit with four newer full cache-size replies.
+      const prefix=notice+"a".repeat(175999-notice.length);
+      const content=prefix+"😀tail";
+      const active={id:"active",updatedAt:"2027-01-02T00:00:02Z",messages:
+        Array.from({length:4},(_,i)=>({id:"full-"+i,role:"assistant",content:"x".repeat(256000),
+          pending:false,recoveryStatus:"completed"}))};
+      const message={id:"partial",role:"assistant",requestId:"req_fixture_cache_1234",content,
+        pending:!ordinary,provisionalRecoveryText:!ordinary,
+        recoveryStatus:ordinary?"completed":"recovering",lastEventId:7};
+      state.conversations=[active,{id:"recovering",updatedAt:"2027-01-02T00:00:01Z",messages:[message]}];
+      api.persistHistorySnapshot();
+      const raw=JSON.parse(localStorage.getItem(state.storageKey));
+      const cached=raw.find(row=>row.id==="recovering").messages[0];
+      return {unchanged:message.content===content,cachedPrefix:cached.content===prefix,
+        ordinaryNotice:cached.content.endsWith(notice),bodyLength:cached.content.length,
+        outboxes:Object.keys(localStorage).filter(key=>key.startsWith(state.storageKey+".pending.v1.")).length};
+    }"""
+    reload = r"""({source,dirty,ordinary})=>{
+      const state={storageKey:"fixture-owner-history",selectedModel:"fixture",user:{user_id:"fixture-owner"}};
+      const api=Function("state","toast",source+"\nreturn {loadHistory,consumeSseFrame,LOCAL_TRUNCATION_NOTICE};")
+        (state,msg=>{throw Error("unexpected storage warning: "+msg);});
+      const notice=api.LOCAL_TRUNCATION_NOTICE;
+      const prefix=notice+"a".repeat(175999-notice.length);
+      const full=prefix+"😀tail";
+      const message=api.loadHistory().find(row=>row.id==="recovering").messages[0];
+      const before={exact:message.content===(dirty?full:prefix),notice:message.content.endsWith(notice),
+        request:message.requestId,cursor:message.lastEventId,pending:message.pending,
+        provisional:message.provisionalRecoveryText===true,status:message.recoveryStatus,
+        outbox:state.dirtyConversationIds.has("recovering")};
+      if(ordinary) return {before};
+      const frame=(id,event,data)=>"id: "+id+"\nevent: "+event+"\ndata: "+JSON.stringify(data)+"\n\n";
+      const update=api.consumeSseFrame(frame(8,"recovery.partial.snapshot",
+        {partial_text_unverified:true,partial_text:full+" more"}),message);
+      const recovered=message.content===full+" more"&&message.provisionalRecoveryText===true&&
+        message.pending===true&&message.lastEventId===8&&!update;
+      api.consumeSseFrame(frame(9,"recovery.partial.snapshot",
+        {partial_text_unverified:true,partial_text:"different "+full}),message);
+      const divergent=message.content===full+" more"&&message.lastEventId===9;
+      api.consumeSseFrame(frame(10,"delivery.delta",{delta:"canonical"}),message);
+      return {before,recovered,divergent,
+        canonical:message.content==="canonical"&&!message.provisionalRecoveryText&&message.lastEventId===10&&message.pending};
+    }"""
+    url = "https://webchat-cache-fixture.invalid/"
+    with sync_playwright() as playwright:
+        for engine_name in ("chromium", "firefox", "webkit"):
+            browser = getattr(playwright, engine_name).launch(
+                headless=True, args=["--no-sandbox"] if engine_name == "chromium" else [],
+            )
+            try:
+                # Separate fresh contexts per control; only fixture document
+                # navigation is fulfilled, all network requests are aborted.
+                for dirty, ordinary in ((False, False), (True, False), (False, True)):
+                    context = browser.new_context()
+                    page = context.new_page()
+                    page.route("**/*", lambda route: route.fulfill(
+                        status=200, content_type="text/html", body="<main>fixture</main>"
+                    ) if route.request.url == url and route.request.is_navigation_request() else route.abort())
+                    page.goto(url)
+                    args = {"source": source, "dirty": dirty, "ordinary": ordinary}
+                    cached = page.evaluate(setup, args)
+                    assert cached["unchanged"] and cached["outboxes"] == int(dirty), (engine_name, cached)
+                    assert cached["cachedPrefix"] == (not ordinary), (engine_name, cached)
+                    assert cached["ordinaryNotice"] == ordinary, (engine_name, cached)
+                    assert cached["bodyLength"] == (176000 if ordinary else 175999), (engine_name, cached)
+                    # Actual document reload, no in-memory fixture state.
+                    page.reload()
+                    result = page.evaluate(reload, args)
+                    assert result["before"] == {
+                        "exact": not ordinary, "notice": ordinary,
+                        "request": "req_fixture_cache_1234", "cursor": 7,
+                        "pending": not ordinary, "provisional": not ordinary,
+                        "status": "completed" if ordinary else "recovering", "outbox": dirty,
+                    }, (engine_name, dirty, ordinary, result)
+                    if not ordinary:
+                        assert result["recovered"] and result["divergent"] and result["canonical"], (engine_name, result)
+                    context.close()
+            finally:
+                browser.close()
