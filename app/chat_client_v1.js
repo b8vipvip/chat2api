@@ -1463,7 +1463,7 @@
           && /^req_[A-Za-z0-9_-]{8,120}$/.test(message.requestId || "")
           && message.requestId === existing.requestId
           && message.provisionalRecoveryText === true && existing.provisionalRecoveryText === true
-          && Number.isSafeInteger(message.lastEventId) && message.lastEventId > 0
+          && Number.isSafeInteger(message.lastEventId) && message.lastEventId >= 0
           && message.lastEventId === existing.lastEventId
           && typeof message.content === "string" && typeof existing.content === "string"
           && message.content !== existing.content) {

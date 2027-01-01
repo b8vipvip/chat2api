@@ -1480,6 +1480,47 @@ test("same pending request checkpoint keeps its longer matching text independent
   }
 });
 
+test("idless persisted pending checkpoints retain their longer exact prefix across history sync",()=>{
+  const short={id:"reply",role:"assistant",requestId:"req_zero_cursor_123456",
+    content:"A😀",pending:true,recoveryStatus:"recovering",lastEventId:0,
+    provisionalRecoveryText:true,toolEvents:[{callId:"call_1",status:"completed",output:"metadata ".repeat(40)}]};
+  const long={...short,content:"A😀B",toolEvents:[]};
+  const row=message=>({id:"conv",messages:[message],serverRevision:2});
+  for(const [remote,local] of [[short,long],[long,short]]){
+    const result=mergeConversation(row(remote),row(local)).messages[0];
+    assert.equal(result.content,"A😀B");
+    assert.equal(result.lastEventId,0);
+    assert.equal(result.pending,true);
+    assert.equal(result.provisionalRecoveryText,true);
+    assert.equal(result.toolEvents[0].callId,"call_1");
+  }
+});
+
+test("zero-cursor prefix merge requires explicit matching pending provenance and exact identity",()=>{
+  const short={id:"reply",role:"assistant",requestId:"req_zero_cursor_123456",
+    content:"A😀",pending:true,recoveryStatus:"recovering",lastEventId:0,
+    provisionalRecoveryText:true,toolEvents:[{callId:"call_1",status:"completed",output:"metadata ".repeat(40)}]};
+  const long={...short,content:"A😀B",toolEvents:[]};
+  const row=message=>({id:"conv",messages:[message],serverRevision:2});
+  for(const other of [
+    {...long,lastEventId:1},
+    {...long,lastEventId:undefined},
+    {...long,lastEventId:"0"},
+    {...long,requestId:"req_other_cursor_123456"},
+    {...long,provisionalRecoveryText:false},
+    {...long,content:"different"},
+  ]){
+    const result=mergeConversation(row(short),row(other)).messages[0];
+    assert.equal(result.content,"A😀");
+    assert.equal(result.provisionalRecoveryText,true);
+  }
+  const terminal={...short,pending:false,recoveryStatus:"completed",content:"official",provisionalRecoveryText:false};
+  const result=mergeConversation(row(terminal),row(long)).messages[0];
+  assert.equal(result.content,"official");
+  assert.equal(result.pending,false);
+  assert.notEqual(result.provisionalRecoveryText,true);
+});
+
 test("preview prefix merge does not infer provenance or replace divergent or terminal text",()=>{
   const short={id:"reply",role:"assistant",requestId:"req_merge_body_123456",
     content:"A😀",pending:true,recoveryStatus:"recovering",lastEventId:8,
