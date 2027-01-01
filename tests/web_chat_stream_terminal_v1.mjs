@@ -2213,3 +2213,60 @@ test("pending checkpoint cannot regress, advance cursor, attach references or be
   assert.equal(row.provisionalRecoveryText,false);
   assert.equal(row.lastEventId,8);
 });
+
+
+test("pending read failures keep explicitly provisional checkpoints inert without closing recovery",()=>{
+  const start=source.indexOf("        const nativeRenderer = window.Chat2APINativeRendererV1;");
+  const end=source.indexOf("          if (!message.pending && message.recoveryStatus === \"completed\" &&",start);
+  assert.ok(start>=0&&end>start);
+  const render=(recoveryStatus,snapshot=null,provisionalRecoveryText=true,pending=true,nativeAccept=true)=>{
+    const calls=[];
+    const message={role:"assistant",requestId:"req_pending_read_fixture",pending,recoveryStatus,
+      provisionalRecoveryText,content:"received fragment"};
+    const body={setAttribute(){}};
+    const result=vm.runInNewContext("let nativeRendered=false,interruptedUnverified=false; if(true){"+source.slice(start,end)+
+      "\n}}; ({nativeRendered,interruptedUnverified})",{
+        window:{
+          Chat2APINativeRendererV1:{renderNativeSnapshot:(_body,_snapshot,_refs,interaction,options)=>{
+            calls.push(["native",typeof interaction,options?.interruptedPreview===true,options?.playback===true]);return nativeAccept;
+          }},
+          Chat2APISafeRenderer:{renderMarkdown:()=>calls.push(["ordinary"])},
+        },
+        message,body,snapshot,conversation:{id:"conv"},
+        referencesForMessage:()=>[],
+        nativePlaybackOptions:()=>({playback:true}),
+        interruptedTextCache:()=>"independent partial",
+        renderInterruptedFallback:(_body,primary,preview,_textless,unavailable)=>calls.push(["inert",primary,preview,unavailable]),
+        submitNativeInteraction:()=>{throw Error("fixture must not dispatch")},
+      });
+    assert.equal(message.pending,pending);
+    assert.equal(message.recoveryStatus,recoveryStatus);
+    assert.equal(message.content,"received fragment");
+    return {nativeRendered:result.nativeRendered,interruptedUnverified:result.interruptedUnverified,calls};
+  };
+  for(const status of ["recovery_timeout","polling_stopped","auth_required","recovery_unavailable","invalid_response","recovery_failed","recovery_error"]){
+    const fallback=render(status);
+    assert.equal(fallback.interruptedUnverified,true,status);
+    assert.deepEqual(fallback.calls,[["inert","received fragment","independent partial",true]],status);
+    const provisional=render(status,{finality:"live-provisional",revision:1});
+    assert.equal(provisional.interruptedUnverified,true,status);
+    assert.deepEqual(provisional.calls,[["native","object",true,false]],status);
+    const unsafe=render(status,{finality:"live-provisional",revision:1},true,true,false);
+    assert.deepEqual(unsafe.calls,[["native","object",true,false],["inert","received fragment","independent partial",true]]);
+    const verified=render(status,{finality:"verified-final",revision:1});
+    assert.equal(verified.interruptedUnverified,false,status+": independently verified content remains readable");
+    assert.deepEqual(verified.calls,[["native","object",false,false]],status+": no remote callback");
+    const rejectedVerified=render(status,{finality:"verified-final",revision:1},true,true,false);
+    assert.equal(rejectedVerified.interruptedUnverified,true);
+    assert.deepEqual(rejectedVerified.calls,[["native","object",false,false],["inert","received fragment","independent partial",true]]);
+    const ordinary=render(status,null,false);
+    assert.equal(ordinary.interruptedUnverified,false,status+": do not infer provenance");
+    assert.deepEqual(ordinary.calls,[["ordinary"]],status);
+  }
+  for(const status of ["streaming","running","recovering","queued"]){
+    const live=render(status);
+    assert.equal(live.interruptedUnverified,false,status+": ordinary active streaming unchanged");
+    assert.deepEqual(live.calls,[["ordinary"]],status);
+  }
+  assert.deepEqual(render("completed",null,false,false).calls,[["ordinary"]]);
+});

@@ -199,8 +199,27 @@ def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
                     wrap?.click();
                     out[status]={fallback,projection,wrap:{before,after,restored:readWrap()}};
                   }
+                  // A recovered but still-pending checkpoint may outlive
+                  // an unavailable GET. It must keep only recovery actions;
+                  // the fixture is local and never represents a final reply.
+                  const retainedSnapshot=snapshot;
+                  message.pending=true;
+                  message.provisionalRecoveryText=true;
+                  out.pendingFailures={};
+                  for(const status of ["recovery_timeout","polling_stopped","auth_required","recovery_unavailable","invalid_response","recovery_failed","recovery_error"]){
+                    message.recoveryStatus=status; snapshot=null; render();
+                    const fallback=inspect();
+                    snapshot=retainedSnapshot; render();
+                    const projection=inspect();
+                    out.pendingFailures[status]={fallback,projection,pending:message.pending};
+                  }
                   const unconfirmedReferences=renderedReferences;
-                  message.recoveryStatus="completed"; snapshot=null; render();
+                  message.recoveryStatus="streaming"; snapshot=null; render();
+                  out.activeProvisional=inspect();
+                  message.provisionalRecoveryText=false;
+                  message.recoveryStatus="recovery_timeout"; render();
+                  out.activeWithoutProvenance=inspect();
+                  message.pending=false; message.recoveryStatus="completed"; snapshot=null; render();
                   out.completed=inspect();
                   out.unconfirmedReferences=unconfirmedReferences;
                   out.dispatched=dispatched;
@@ -227,7 +246,19 @@ def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
                     for display in (fallback, projection):
                         assert not normal_actions.intersection(display["buttons"]), (engine_name, status)
                         assert "重新生成此回复" in display["buttons"], (engine_name, status)
+                for status, pending in result["pendingFailures"].items():
+                    assert pending["pending"] is True, (engine_name, status)
+                    assert pending["fallback"]["uncertain"] and pending["fallback"]["exactText"], (engine_name, status)
+                    assert pending["projection"]["uncertain"] and pending["projection"]["code"] == 1, (engine_name, status)
+                    for display in (pending["fallback"], pending["projection"]):
+                        assert display["links"] == display["codeCopy"] == 0, (engine_name, status)
+                        assert not normal_actions.intersection(display["buttons"]), (engine_name, status)
+                        assert "恢复回复" in display["buttons"], (engine_name, status)
+                        assert "重新生成此回复" not in display["buttons"], (engine_name, status)
                 assert result["unconfirmedReferences"] == result["dispatched"] == 0, engine_name
+                for control in ("activeProvisional", "activeWithoutProvenance"):
+                    assert result[control]["codeCopy"] == 1 and "复制" in result[control]["buttons"], (engine_name, control)
+                    assert "恢复回复" in result[control]["buttons"], (engine_name, control)
                 assert result["completed"]["codeCopy"] == 1, engine_name
                 assert normal_actions.issubset(result["completed"]["buttons"]), engine_name
             finally:

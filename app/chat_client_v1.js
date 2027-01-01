@@ -3321,14 +3321,19 @@
         // Keep already received local text, but disable remote interactions
         // until the original request is available and its identity confirmed.
         const unavailableRecovery = !message.pending && ["not_found","request_mismatch","invalid_request"].includes(message.recoveryStatus);
+        // An original request can remain recoverable after its read fails.
+        // Explicitly provisional checkpoints are evidence, not ordinary
+        // Markdown/actions, while we cannot confirm that request's status.
+        const pendingUnverifiedRecovery = message.pending === true && message.provisionalRecoveryText === true &&
+          ["recovery_timeout","polling_stopped","auth_required","recovery_unavailable","invalid_response","recovery_failed","recovery_error"].includes(message.recoveryStatus);
         nativeRendered = Boolean(nativeRenderer && typeof nativeRenderer.renderNativeSnapshot === "function" &&
           nativeSnapshot && nativeRenderer.renderNativeSnapshot(
             body,nativeSnapshot,messageReferences,
-            message.requestId && !["error","stalled","cancelled"].includes(message.recoveryStatus) && !unverifiedTextless && !unavailableRecovery
+            message.requestId && !["error","stalled","cancelled"].includes(message.recoveryStatus) && !unverifiedTextless && !unavailableRecovery && !pendingUnverifiedRecovery
               ? interaction => submitNativeInteraction(message.requestId,interaction)
               : null,
-            (["error","stalled","cancelled"].includes(message.recoveryStatus) || unverifiedTextless || unavailableRecovery)
-              ? (!message.pending && nativeSnapshot.finality !== "verified-final"
+            (["error","stalled","cancelled"].includes(message.recoveryStatus) || unverifiedTextless || unavailableRecovery || pendingUnverifiedRecovery)
+              ? ((!message.pending || pendingUnverifiedRecovery) && nativeSnapshot.finality !== "verified-final"
                 ? {interruptedPreview:true} : null)
               : nativePlaybackOptions(conversation,message),
           ));
@@ -3339,14 +3344,15 @@
           body.setAttribute("data-chat2api-native-render-finality",nativeSnapshot.finality);
           body.setAttribute("data-chat2api-native-render-revision",String(nativeSnapshot.revision));
         }
-        interruptedUnverified=Boolean(message.role==="assistant" && message.requestId && !message.pending &&
-          (["error","stalled","cancelled"].includes(message.recoveryStatus) || completedWithoutText || unavailableRecovery) &&
+        interruptedUnverified=Boolean(message.role==="assistant" && message.requestId &&
+          (pendingUnverifiedRecovery || (!message.pending &&
+            (["error","stalled","cancelled"].includes(message.recoveryStatus) || completedWithoutText || unavailableRecovery))) &&
           (!nativeRendered || nativeSnapshot?.finality!=="verified-final"));
         if (!nativeRendered) {
           if(interruptedUnverified) {
             const text=typeof interruptedTextCache==="function"
               ? interruptedTextCache("read",conversation.id,message.requestId) : "";
-            renderInterruptedFallback(body,message.content,text,completedWithoutText,unavailableRecovery);
+            renderInterruptedFallback(body,message.content,text,completedWithoutText,unavailableRecovery || pendingUnverifiedRecovery);
           } else {
             const renderer = window.Chat2APISafeRenderer;
             if (renderer && typeof renderer.renderMarkdown === "function") {
