@@ -412,6 +412,9 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                         "request_id": request_id, "status": "recovering",
                         "terminal": False, "recoverable": True, "active": True,
                         "phase": "rechecking_terminal", "retry_after_ms": 500,
+                        "partial_text": partial_text,
+                        "partial_text_available": bool(partial_text),
+                        "partial_text_unverified": bool(partial_text),
                         "last_event_id": last_event_id, "updated_at": updated_at,
                     }
             except Exception:
@@ -443,6 +446,7 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                 "response_text_available": False,
                 "partial_text": partial_text,
                 "partial_text_available": bool(partial_text),
+                "partial_text_unverified": bool(partial_text),
                 "last_event_id": last_event_id,
                 "error_code": "request_stalled",
                 "updated_at": updated_at,
@@ -838,6 +842,8 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                             "terminal": False,
                             "persistence_pending": True,
                             "partial_text": partial_text,
+                            "partial_text_available": bool(partial_text),
+                            "partial_text_unverified": bool(partial_text),
                         }
                         yield (
                             "event: recovery.pending\ndata: "
@@ -850,6 +856,8 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                         "status": "stalled",
                         "terminal": True,
                         "partial_text": partial_text,
+                        "partial_text_available": bool(partial_text),
+                        "partial_text_unverified": bool(partial_text),
                     }
                     yield (
                         f"id: {int(snapshot.get('last_event_id') or cursor)}"

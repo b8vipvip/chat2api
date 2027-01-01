@@ -94,3 +94,71 @@ def test_active_poll_does_not_invent_partial_or_promote_terminal(options):
         assert not payload.get("partial_text")
         assert not payload.get("partial_text_unverified")
         assert payload["response_text"] == "" and payload["response_text_available"] is False
+
+
+@pytest.mark.parametrize("transport,write_result,expected_phase", [
+    ("recovery", "saved", None),
+    ("recovery", "raises", "persisting_terminal"),
+    ("recovery", "conflict", "rechecking_terminal"),
+    ("events", "saved", None),
+    ("events", "raises", None),
+])
+@pytest.mark.parametrize("checkpoint", ["durable partial", ""])
+def test_lost_broker_checkpoint_keeps_unverified_provenance(transport, write_result, expected_phase, checkpoint):
+    import json
+
+    app, _, reads = make_fixture(journal_terminal="stalled", checkpoint=checkpoint)
+    app.state.broker.requests.clear()
+    writes = []
+
+    async def upsert(record, **kwargs):
+        writes.append((record, kwargs))
+        if write_result == "raises":
+            raise OSError("fixture write failure")
+        if write_result == "conflict":
+            return None
+        return {**record}
+
+    async def events_after(request_id, key_id, cursor, limit):
+        assert (request_id, key_id) == (REQUEST_ID, OWNER_KEY)
+        return {"events": [], "last_event_id": 9}
+
+    async def append_terminal(request_id, key_id, status, message):
+        assert (request_id, key_id, status) == (REQUEST_ID, OWNER_KEY, "stalled")
+
+    app.state.telemetry.upsert = upsert
+    app.state.telemetry.get = app.state.telemetry.get_archived
+    app.state.web_chat_event_journal.events_after = events_after
+    app.state.web_chat_event_journal.append_terminal = append_terminal
+    path = f"/api/user/chat/requests/{REQUEST_ID}/{transport}"
+    with TestClient(app) as client:
+        client.cookies.set(USER_SESSION_COOKIE, "other")
+        assert client.get(path).status_code == 404
+        assert not reads and not writes
+        client.cookies.set(USER_SESSION_COOKIE, "owner")
+        response = client.get(path)
+        assert response.status_code == 200
+        if transport == "events":
+            assert ("event: recovery.stalled" if write_result == "saved"
+                    else "event: recovery.pending") in response.text
+            payload = json.loads(next(line[6:] for line in response.text.splitlines()
+                                      if line.startswith("data: ")))
+        else:
+            payload = response.json()
+            assert payload["request_id"] == REQUEST_ID
+            if expected_phase:
+                assert payload["phase"] == expected_phase
+                assert payload["recoverable"] is True
+            else:
+                assert payload["response_text"] == ""
+                assert payload["response_text_available"] is False
+        assert payload["status"] == ("stalled" if write_result == "saved" else "recovering")
+        assert payload["terminal"] is (write_result == "saved")
+        assert payload["partial_text"] == checkpoint
+        assert payload["partial_text_available"] is bool(checkpoint)
+        assert payload["partial_text_unverified"] is bool(checkpoint)
+        assert all(key == OWNER_KEY and rid == REQUEST_ID for rid, key in reads)
+        assert len(writes) == 1 and writes[0][1]["reconcile_running"] is True
+        assert writes[0][0]["status"] == "stalled"
+        assert writes[0][0]["response_text_available"] is False
+        assert not app.state.broker.requests
