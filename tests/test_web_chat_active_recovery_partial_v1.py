@@ -162,3 +162,131 @@ def test_lost_broker_checkpoint_keeps_unverified_provenance(transport, write_res
         assert writes[0][0]["status"] == "stalled"
         assert writes[0][0]["response_text_available"] is False
         assert not app.state.broker.requests
+
+
+@pytest.mark.parametrize("compacted", [False, True])
+def test_reconnect_never_exposes_stalled_before_telemetry_is_durable(tmp_path, monkeypatch, compacted):
+    import asyncio
+    import json
+    import app.web_chat_event_journal_v1 as journal_module
+
+    # Use the real SQLite journal and let normal retention compact the earlier
+    # Worker frame. Only archival writes are deliberately failed in this test.
+    if compacted:
+        monkeypatch.setattr(journal_module, "_MAX_EVENTS_PER_REQUEST", 1)
+    journal = journal_module.WebChatEventJournal(tmp_path)
+    asyncio.run(journal.open())
+    asyncio.run(journal.append_worker_event(
+        REQUEST_ID, OWNER_KEY, {"type": "chat.delta", "delta": "durable partial"},
+    ))
+    app, _, _ = make_fixture()
+    app.state.broker.requests.clear()
+    app.state.web_chat_event_journal = journal
+    row = app.state.telemetry.get_archived(REQUEST_ID)
+    app.state.telemetry.get = app.state.telemetry.get_archived
+    writes = []
+
+    async def upsert(record, **kwargs):
+        writes.append((record, kwargs))
+        if len(writes) <= 2:
+            raise OSError("isolated archive write failure")
+        row.update(record)
+        return dict(row)
+
+    app.state.telemetry.upsert = upsert
+    path = f"/api/user/chat/requests/{REQUEST_ID}/events"
+
+    def frames(response):
+        assert response.status_code == 200
+        parsed = []
+        for block in response.text.strip().split("\n\n"):
+            fields = dict(line.split(": ", 1) for line in block.splitlines()
+                          if ": " in line)
+            if "data" in fields:
+                parsed.append((fields.get("id"), fields.get("event"), json.loads(fields["data"])))
+        return parsed
+
+    with TestClient(app) as client:
+        client.cookies.set(USER_SESSION_COOKIE, "owner")
+        first = frames(client.get(path))
+        assert first[-1][0:2] == (None, "recovery.pending")
+        assert first[-1][2]["terminal"] is False and row["status"] == "running"
+        snapshot = asyncio.run(journal.snapshot(REQUEST_ID, OWNER_KEY))
+        assert snapshot["terminal_status"] == "stalled"
+        terminal_id = snapshot["last_event_id"]
+        page = asyncio.run(journal.events_after(REQUEST_ID, OWNER_KEY, 0))
+        assert (page["first_event_id"] > 1) is compacted
+
+        client.cookies.set(USER_SESSION_COOKIE, "other")
+        assert client.get(path).status_code == 404
+        assert len(writes) == 1
+        client.cookies.set(USER_SESSION_COOKIE, "owner")
+        second = frames(client.get(path))
+        assert second[-1][0:2] == (None, "recovery.pending")
+        assert second[-1][2]["terminal"] is False
+        assert second[-1][2]["partial_text"] == "durable partial"
+        assert second[-1][2]["partial_text_unverified"] is True
+        assert all(frame[0] != str(terminal_id) and frame[2].get("terminal") is not True
+                   for frame in second)
+        assert len(writes) == 2 and row["status"] == "running"
+        assert asyncio.run(journal.snapshot(REQUEST_ID, OWNER_KEY))["last_event_id"] == terminal_id
+
+        third = frames(client.get(path))
+        assert third[-1][0:2] == (str(terminal_id), "recovery.stalled")
+        assert third[-1][2]["terminal"] is True
+        assert third[-1][2]["partial_text_unverified"] is True
+        assert row["status"] == "stalled" and row["response_text_available"] is False
+        assert len(writes) == 3
+        # After successful persistence, normal replay/compaction remains
+        # terminal and idempotent, with exactly the original journal cursor.
+        fourth = frames(client.get(path))
+        assert fourth[-1][0] == str(terminal_id)
+        assert fourth[-1][1] == ("replay.reset" if compacted else "delivery.stalled")
+        assert fourth[-1][2]["partial_text_unverified"] is True
+        assert len(writes) == 3
+        assert not app.state.broker.requests
+
+
+def test_compacted_snapshot_rechecks_stall_written_after_page_read(tmp_path, monkeypatch):
+    import asyncio
+    import json
+    import app.web_chat_event_journal_v1 as journal_module
+
+    monkeypatch.setattr(journal_module, "_MAX_EVENTS_PER_REQUEST", 1)
+    journal = journal_module.WebChatEventJournal(tmp_path)
+    asyncio.run(journal.open())
+    for delta in ("durable ", "partial"):
+        asyncio.run(journal.append_worker_event(REQUEST_ID, OWNER_KEY, {"type": "chat.delta", "delta": delta}))
+    app, _, _ = make_fixture()
+    app.state.broker.requests.clear()
+    app.state.web_chat_event_journal = journal
+    app.state.telemetry.get = app.state.telemetry.get_archived
+    row = app.state.telemetry.get_archived(REQUEST_ID)
+    original_page = journal.events_after
+    writes = []
+
+    async def racing_page(*args, **kwargs):
+        page = await original_page(*args, **kwargs)
+        assert page["first_event_id"] > 1 and not page["terminal_status"]
+        # Another request's first durable append wins after the page read,
+        # before this reconnect reads its compacted summary.
+        await journal.append_terminal(REQUEST_ID, OWNER_KEY, "stalled", "fixture lost lease")
+        return page
+
+    async def fail_write(record, **kwargs):
+        writes.append(record)
+        raise OSError("isolated archive write failure")
+
+    journal.events_after = racing_page
+    app.state.telemetry.upsert = fail_write
+    with TestClient(app) as client:
+        client.cookies.set(USER_SESSION_COOKIE, "owner")
+        response = client.get(f"/api/user/chat/requests/{REQUEST_ID}/events")
+    assert response.status_code == 200
+    assert "event: recovery.pending" in response.text
+    assert "event: replay.reset" not in response.text and "id: " not in response.text
+    payload = json.loads(next(line[6:] for line in response.text.splitlines() if line.startswith("data: ")))
+    assert payload["terminal"] is False and payload["partial_text_unverified"] is True
+    assert payload["partial_text"] == "durable partial"
+    assert row["status"] == "running" and len(writes) == 1
+    assert asyncio.run(journal.snapshot(REQUEST_ID, OWNER_KEY))["terminal_status"] == "stalled"
