@@ -7834,6 +7834,14 @@
     if (data && data.trim() !== "[DONE]") {
       try { event = JSON.parse(data); } catch { return false; }
     }
+    // Pending persistence has no durable event ID. Keep its already
+    // received checkpoint provisional even if the follow-up GET fails;
+    // a malformed pending envelope must never move the replay cursor.
+    if (eventName === "recovery.pending" && (
+      eventId !== 0 || event?.status !== "recovering" || event?.terminal !== false ||
+      event?.persistence_pending !== true || event?.partial_text_available !== true ||
+      event?.partial_text_unverified !== true || typeof event?.partial_text !== "string"
+    )) return false;
     if (eventId) {
       const previousEventId = Number(assistant.lastEventId || 0);
       if (eventId <= previousEventId) return false;
@@ -7886,8 +7894,8 @@
       });
       return false;
     }
-    if (eventName === "recovery.partial.snapshot") {
-      if (Array.isArray(event.references)) {
+    if (eventName === "recovery.partial.snapshot" || eventName === "recovery.pending") {
+      if (eventName === "recovery.partial.snapshot" && Array.isArray(event.references)) {
         applyMessageReferences(assistant, event.references);
       }
       if (event.partial_text_unverified === true && typeof event.partial_text === "string") {
