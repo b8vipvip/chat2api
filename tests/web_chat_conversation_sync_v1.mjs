@@ -1733,9 +1733,51 @@ test("clipped local provisional history remains an exact prefix for same-request
   assert.equal(restored.content,"canonical");
   assert.equal(restored.provisionalRecoveryText,false);
   assert.equal(original.content===full,true,"live memory is untouched");
-  for(const message of [{...original,provisionalRecoveryText:false},
-    {...original,pending:false,recoveryStatus:"completed"},{...original,requestId:"bad-id"}]){
+  // A canonical pending reply already consumed delivery cursor 7. If the
+  // older clean cache clips it, replay begins at cursor 8 and appends after
+  // an artificial notice (or missing received bytes) until owner GET works.
+  // Keep the recoverable body intact when the aggregate budget can fit it
+  // by spending less on ordinary history, not by resetting its cursor.
+  const canonical=restore({...original,provisionalRecoveryText:false});
+  api.consumeSseFrame('id: 8\nevent: delivery.delta\ndata: {"delta":" more"}\n\n',canonical);
+  assert.equal(canonical.content===full+" more",true,"next canonical delta must append to all received text at its existing cursor");
+  assert.equal(canonical.lastEventId,8);
+  assert.equal(canonical.pending,true);
+  assert.notEqual(canonical.provisionalRecoveryText,true);
+  const snapshot=JSON.parse(storage.get(state.storageKey));
+  assert.equal(snapshot.flatMap(row=>row.messages).reduce((sum,msg)=>sum+msg.content.length,0)<=1200000,true);
+  assert.equal(snapshot.find(row=>row.id==="active").messages.some(msg=>msg.content.endsWith(localNotice)),true,
+    "ordinary history still displays truthful truncation instead of losing recovery bytes");
+  assert.equal(active.messages.every(msg=>msg.content.length===256000),true,"live completed history is untouched");
+  for(const message of [{...original,pending:false,recoveryStatus:"completed"},
+    {...original,requestId:"bad-id",provisionalRecoveryText:false},
+    {...original,lastEventId:0,provisionalRecoveryText:false},
+    {...original,lastEventId:"7",provisionalRecoveryText:false}]){
     const control=restore(message);
     assert.equal(control.content.endsWith(localNotice),true,"ordinary cache truncation keeps the existing notice");
   }
+  // Multiple recoverable bodies still fit the total budget. Ordinary rows
+  // with exhausted unreserved space are skipped, not allowed to steal it.
+  const pending=Array.from({length:3},(_,i)=>({...original,id:"pending-"+i,
+    requestId:"req_cache_multiple_"+i,content:String(i).repeat(256000),provisionalRecoveryText:false,lastEventId:8+i}));
+  state.conversations=[active,{id:"recovering",updatedAt:"2027-01-02T00:00:01Z",messages:pending}];
+  api.persistHistorySnapshot();
+  const multiple=api.loadHistory().find(item=>item.id==="recovering").messages;
+  assert.deepEqual(Array.from(multiple,m=>m.id),pending.map(m=>m.id));
+  assert.equal(multiple.every((m,i)=>m.content===pending[i].content&&m.lastEventId===pending[i].lastEventId),true);
+  const multiCache=JSON.parse(storage.get(state.storageKey));
+  assert.equal(multiCache.flatMap(row=>row.messages).reduce((sum,msg)=>sum+msg.content.length,0),1200000);
+  // A structured user text part's serialized overhead can exceed the
+  // remaining unreserved code-unit budget. It must not steal reserved room.
+  const nearFull=[...pending,{...pending[0],id:"pending-3",requestId:"req_cache_multiple_3"},
+    {...pending[0],id:"pending-4",requestId:"req_cache_multiple_4",content:"z".repeat(175999)}];
+  state.conversations=[{...active,messages:[{id:"user-part",role:"user",content:[{type:"text",text:"hi"}]}]},
+    {id:"recovering",updatedAt:"2027-01-02T00:00:01Z",messages:nearFull}];
+  api.persistHistorySnapshot();
+  const nearCache=JSON.parse(storage.get(state.storageKey));
+  const recovered=api.loadHistory().find(item=>item.id==="recovering").messages;
+  assert.equal(recovered.length,nearFull.length);
+  assert.equal(recovered.every((msg,i)=>msg.content===nearFull[i].content&&msg.lastEventId===nearFull[i].lastEventId),true);
+  assert.equal(nearCache.flatMap(row=>row.messages).reduce((sum,msg)=>sum+
+    (typeof msg.content==="string"?msg.content.length:JSON.stringify(msg.content).length),0),1199999);
 });

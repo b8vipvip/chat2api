@@ -1150,13 +1150,40 @@
       return (activeB + streamingB) - (activeA + streamingA) ||
         String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
     });
+    // A canonical pending reply is paired with its consumed delivery cursor.
+    // Reserve room for complete, bounded request bodies before ordinary
+    // display history, so a cache-only reload can append its next delta at
+    // that cursor. Keep the same aggregate and per-message limits.
+    const pendingReservations = new Map();
+    let reserved = 0;
+    for (const conversation of priority) {
+      const selected = new Set();
+      for (const message of (conversation.messages || []).slice(-MAX_LOCAL_MESSAGES).reverse()) {
+        if (message.role !== "assistant" || message.pending !== true ||
+            message.provisionalRecoveryText === true ||
+            !Number.isSafeInteger(message.lastEventId) || message.lastEventId <= 0 ||
+            !/^req_[A-Za-z0-9_-]{8,120}$/.test(message.requestId || "") ||
+            typeof message.content !== "string" || !message.content ||
+            message.content.length > MAX_LOCAL_MESSAGE_CHARS ||
+            reserved + message.content.length > MAX_LOCAL_HISTORY_CHARS ||
+            selected.has(message)) continue;
+        selected.add(message);
+        reserved += message.content.length;
+      }
+      pendingReservations.set(conversation.id, selected);
+    }
     let remaining = MAX_LOCAL_HISTORY_CHARS;
     const messagesByConversation = new Map();
     for (const conversation of priority) {
       const messages = [];
       for (const message of (conversation.messages || []).slice(-MAX_LOCAL_MESSAGES).reverse()) {
-        const limit = Math.min(MAX_LOCAL_MESSAGE_CHARS, remaining);
-        if (limit <= 0) break;
+        if (pendingReservations.get(conversation.id)?.delete(message)) reserved -= message.content.length;
+        const available = remaining - reserved;
+        const limit = Math.min(MAX_LOCAL_MESSAGE_CHARS, available);
+        if (limit <= 0) {
+          if (!reserved) break;
+          continue;
+        }
         let content = normalizeMessageContent(message.content, message.role, limit);
         if (message.role === "assistant" && typeof message.content === "string" &&
             message.content.length > limit) {
@@ -1176,6 +1203,9 @@
           content = prefix + notice;
         }
         const weight = typeof content === "string" ? content.length : JSON.stringify(content || "").length;
+        // Structured attachment metadata can exceed its text slice budget.
+        // Do not consume space reserved for a later recoverable body.
+        if (reserved && weight > available) continue;
         remaining = Math.max(0,remaining-weight);
         messages.push({...message,content});
       }
