@@ -1,5 +1,7 @@
 # chat2api 版本契约
 
+- v0.22.533：自有 Web Chat 原请求的明确未确认正文收到无正文的 delivery.completed 回放回执后，不再提前清除 provisionalRecoveryText；最终 GET 暂时不可用/无效时仍保留原 pending、收到的正文、游标、未确认展示和原请求恢复入口。合法 canonical delta 或最终正文仍正常清除；原根身份、终态/ACK、安全门不改变。精确 .532 新增回归失败，117 Node、语法、实际恢复控制器4场景及 PR CI/Smoke/Observer通过；真实混合完整终态仍未通过。Server/Chrome Bridge/Worker Bundle 0.22.533，Agent 0.3.20/Python 0.7.4 保持。
+
 - v0.22.532：自有 Web Chat 同一明确 pending 未确认请求、相同显式非负整数游标（含0）且正文为严格已有前缀的会话历史合并，不再因工具元数据权重丢失已收到的较长正文；保留游标、pending、未确认 provenance、同请求及终态/ACK 门槛，不改变第三方访问。精确 .531 新回归失败；候选116 Node与语法，PR CI/Smoke/Observer通过，实际 CI 会话合并回归执行通过。真实混合完整终态仍未通过。Server/Chrome Bridge/Worker Bundle 0.22.532，Agent 0.3.20/Python 0.7.4 保持。
 
 - v0.22.531：自有 Web Chat 原请求仍 pending、正文已明确标注 provisionalRecoveryText 且恢复读取失败时，仅以既有未确认只读预览呈现，保留正文、原 pending 和恢复按钮，不提供普通复制、未验证链接、独立引用或原生远程交互／播放。独立已 verified-final 的内容可正常呈现但不触发远程操作；正常生成、未标未确认与完成态不变。精确 .530 基线新增1项失败，114 Node、加强静态合约、语法检查、PR/main CI/Smoke/Observer 与真实三浏览器隔离 DOM 通过；真实混合完整终态仍未通过。Server/Chrome Bridge/Worker Bundle 0.22.531，Agent 0.3.20/Python 0.7.4 保持。
