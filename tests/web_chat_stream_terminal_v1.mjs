@@ -2136,3 +2136,80 @@ test("overlong formula display preserves the exact complete Unicode prefix befor
     assert.ok(exact.textContent.endsWith("a".repeat(limit-2)+"😀"));
   }
 });
+
+
+test("durable pending SSE retains the unverified exact prefix when fallback GET cannot complete",async()=>{
+  const assistant={id:"message_pending_fixture",requestId:"req_pending_fixture_529",role:"assistant",
+    content:"A😀",pending:true,lastEventId:7};
+  const conversation={id:"fixture-conversation",messages:[assistant]};
+  const state={user:{user_id:"owner"},storageKey:"fixture-owner",conversations:[conversation],recoveryInFlight:new Set()};
+  const payload={status:"recovering",terminal:false,persistence_pending:true,
+    partial_text:"A😀B",partial_text_available:true,partial_text_unverified:true};
+  const frame="event: recovery.pending\ndata: "+JSON.stringify(payload)+"\n\n";
+  const api=vm.runInNewContext(recoverySource+"\nwindow.Chat2APIStreamRecoveryV1",
+    {window:{},AbortController,TextDecoder,setTimeout,clearTimeout});
+  const calls=[];
+  const ctx={state,window:{Chat2APIStreamRecoveryV1:{create:config=>api.create({...config,
+    maxDurationMs:1000,pollIntervalMs:250,fetcher:async(url,options)=>{
+      calls.push({url,method:options.method,credentials:options.credentials});
+      if(url.endsWith("/events?after=7"))return new Response(frame,{headers:{"Content-Type":"text/event-stream"}});
+      assert.ok(url.endsWith("/recovery"));
+      // The real polling controller must time out without redispatching.
+      return new Response("",{status:503});
+    }})}},appendDelta:(row,v)=>{row.content+=String(v||"");},limitAssistantText:productionLimit,
+    saveHistory(){},currentConversation:()=>conversation,renderMessages(){},resizeComposer(){},
+    applyMessageReferences:()=>{throw Error("pending must not attach references");}};
+  const parserStart=source.indexOf("  function consumeSseFrame(");
+  const parserEnd=source.indexOf("  function recoveryStatusLabel(",parserStart);
+  const start=source.indexOf("  function makeRecoveryController(");
+  const end=source.indexOf("  function assistantMessageForRequest(",start);
+  const run=vm.runInNewContext(source.slice(parserStart,parserEnd)+"\n"+source.slice(start,end)+"\nrecoverPendingMessage",ctx);
+  const result=await run(conversation,assistant);
+  assert.equal(result.status,"recovery_timeout");
+  assert.equal(assistant.pending,true);
+  assert.equal(assistant.recoveryStatus,"recovery_timeout");
+  assert.equal(assistant.content,"A😀B","received checkpoint must not be hidden while the original GET is temporarily unavailable");
+  assert.equal(assistant.provisionalRecoveryText,true);
+  assert.equal(assistant.lastEventId,7);
+  assert.ok(!assistant.replayTerminalStatus);
+  assert.ok(calls.length>=2);
+  assert.equal(calls[0].url,"/api/user/chat/requests/"+assistant.requestId+"/events?after=7");
+  assert.ok(calls.every(c=>c.method==="GET"&&c.credentials==="same-origin"&&c.url.includes(assistant.requestId)));
+  assert.ok(calls.slice(1).every(c=>c.url.endsWith("/recovery")));
+  assert.equal(state.recoveryInFlight.size,0);
+});
+
+test("pending checkpoint cannot regress, advance cursor, attach references or become terminal",()=>{
+  const start=source.indexOf("  function consumeSseFrame(");
+  const end=source.indexOf("  function recoveryStatusLabel(",start);
+  const parser=vm.runInNewContext(source.slice(start,end)+"\nconsumeSseFrame",{
+    appendDelta:(row,v)=>{row.content+=String(v||"");},limitAssistantText:productionLimit,
+    applyMessageReferences:()=>{throw Error("pending must not attach references");}
+  });
+  const good={status:"recovering",terminal:false,persistence_pending:true,partial_text:"A😀BC",
+    partial_text_available:true,partial_text_unverified:true};
+  const frame=(data,id=null)=>(id===null?"":"id: "+id+"\n")+"event: recovery.pending\ndata: "+JSON.stringify(data)+"\n\n";
+  for(const [data,id] of [
+    [{...good,terminal:true},null],[{...good,status:"completed"},null],
+    [{...good,persistence_pending:false},null],[{...good,partial_text_available:false},null],
+    [{...good,partial_text_unverified:false},null],[{...good,partial_text:null},null],
+    [{...good,partial_text:"A"},null],[{...good,partial_text:"A😀"},null],
+    [{...good,partial_text:"Z😀BCDEF"},null],[good,8]
+  ]){
+    const row={content:"A😀",lastEventId:7,pending:true};
+    assert.equal(parser(frame(data,id),row),false);
+    assert.equal(row.content,"A😀");
+    assert.equal(row.lastEventId,7);
+    assert.notEqual(row.provisionalRecoveryText,true);
+    assert.equal(row.pending,true);
+  }
+  const row={content:"A😀",lastEventId:7,pending:true};
+  assert.equal(parser(frame({...good,references:[{id:"not-an-authoritative-reference"}]}),row),false);
+  assert.equal(row.content,"A😀BC");
+  assert.equal(row.lastEventId,7);
+  assert.equal(row.provisionalRecoveryText,true);
+  parser("id: 8\nevent: delivery.delta\ndata: "+JSON.stringify({delta:"authoritative fixture"})+"\n\n",row);
+  assert.equal(row.content,"authoritative fixture");
+  assert.equal(row.provisionalRecoveryText,false);
+  assert.equal(row.lastEventId,8);
+});
