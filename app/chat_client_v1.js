@@ -1456,7 +1456,14 @@
       }
       if (localCompleted || (!localPending && serverPending)) {
         const merged = {...message};
-        if ((!localCompleted || !serverPending) && messageBodyWeight(existing) > messageBodyWeight(message)) {
+        // If the existing precedence selects a completed local reply, its
+        // body must stay attached to that same status. A longer non-completed
+        // snapshot of the same request is not evidence for a completed answer.
+        const sameBoundCompleted = localCompleted && message.role === "assistant"
+          && existing.role === "assistant" && /^req_[A-Za-z0-9_-]{8,120}$/.test(message.requestId || "")
+          && existing.requestId === message.requestId;
+        if ((!localCompleted || (!serverPending && !sameBoundCompleted))
+            && messageBodyWeight(existing) > messageBodyWeight(message)) {
           merged.content = existing.content;
         }
         if (serverToolWeight > localToolWeight) merged.toolEvents = existing.toolEvents;
