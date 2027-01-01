@@ -103,6 +103,76 @@ def test_bounded_markdown_display_in_chromium_firefox_webkit() -> None:
                 browser.close()
 
 
+
+def test_long_assistant_stream_storage_and_display_in_chromium_firefox_webkit() -> None:
+    """Exercise both independent limits with the real client append and renderer."""
+    client = (RENDERER.parent / "chat_client_v1.js").read_text(encoding="utf-8")
+    constants = "\n".join(next(line for line in client.splitlines() if line.startswith("  const " + name + " ="))
+                          for name in ("MAX_ASSISTANT_MESSAGE_CHARS", "ASSISTANT_TRUNCATION_NOTICE"))
+    limits = client[client.index("  function limitAssistantText("):
+                    client.index("  function normalizeMessageContent(")]
+    deltas = client[client.index("  function appendDelta("):
+                    client.index("  class StreamResponseError")]
+    source = constants + "\n" + limits + "\n" + deltas
+    with sync_playwright() as playwright:
+        for engine_name in ("chromium", "firefox", "webkit"):
+            browser = getattr(playwright, engine_name).launch(
+                headless=True, args=["--no-sandbox"] if engine_name == "chromium" else [],
+            )
+            try:
+                page = browser.new_page()
+                page.route("**/*", lambda route: route.abort())
+                page.set_content('<main id="fixture"></main>')
+                page.add_script_tag(path=str(RENDERER))
+                result = page.evaluate(r"""source => {
+                  const {appendDelta,cap,notice} = Function(source +
+                    "\nreturn {appendDelta,cap:MAX_ASSISTANT_MESSAGE_CHARS,notice:ASSISTANT_TRUNCATION_NOTICE};")();
+                  const renderer = window.Chat2APISafeRenderer;
+                  const host = document.getElementById("fixture");
+                  const prefix = "长".repeat(119999) + "😀";
+                  const available = cap - notice.length;
+                  const run = (splitPair) => {
+                    // One complete emoji straddles the renderer's own cutoff,
+                    // a second is positioned at the independent stored-body limit.
+                    const before = prefix + "长".repeat(available-prefix.length-(splitPair?1:2));
+                    const row = {content:""};
+                    appendDelta(row,before);
+                    appendDelta(row,[{text:"😀"},{content:"后".repeat(notice.length+5)}]);
+                    const expected = before + (splitPair?"\n":"😀") + notice;
+                    const saved = row.content;
+                    const afterAppend = row.content === expected;
+                    for (const delta of ["尾","😀",[{text:"later"}]]) appendDelta(row,delta);
+                    host.replaceChildren();
+                    renderer.renderMarkdown(host,row.content);
+                    const visible = host.firstElementChild?.textContent;
+                    return {
+                      capped: saved.length===cap, exact:afterAppend,
+                      stable:row.content===saved, valid:!/[\uD800-\uDFFF]/u.test(saved),
+                      displayedExact:visible==="长".repeat(119999),
+                      truncated:host.querySelectorAll(".render-truncated").length,
+                      truncatedText:host.querySelector(".render-truncated")?.textContent,
+                      noMutation:row.content===saved,
+                    };
+                  };
+                  const short = {content:""};
+                  appendDelta(short,[{text:"开始"},{content:"😀结束"}]);
+                  host.replaceChildren();
+                  renderer.renderMarkdown(host,short.content);
+                  const shortControl={exact:host.textContent==="开始😀结束",
+                    truncated:host.querySelectorAll(".render-truncated").length};
+                  return {cut:run(true),complete:run(false),short:shortControl};
+                }""", source)
+                for case in ("cut", "complete"):
+                    assert result[case] == {
+                        "capped": True, "exact": True, "stable": True, "valid": True,
+                        "displayedExact": True, "truncated": 1,
+                        "truncatedText": "[内容过长，已截断]", "noMutation": True,
+                    }, (engine_name, case, result[case])
+                assert result["short"] == {"exact": True, "truncated": 0}, engine_name
+            finally:
+                browser.close()
+
+
 def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
     """Run the actual cancellation/failure render path in isolated browser DOMs."""
     root = RENDERER.parent
