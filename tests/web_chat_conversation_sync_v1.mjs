@@ -1678,3 +1678,64 @@ test("request-bound textless terminal and unavailable recovery history survives 
     assert.equal(row.messages[0].lastEventId,4);
   }
 });
+
+test("clipped local provisional history remains an exact prefix for same-request recovery",()=>{
+  const begin=source.indexOf("  function hasPersistableMessageContent(");
+  const end=source.indexOf("  function messageContentWeight(",begin);
+  const limitBegin=source.indexOf("  function limitAssistantText(");
+  const limitEnd=source.indexOf("  function messageText(",limitBegin);
+  const eventBegin=source.indexOf("  function consumeSseFrame(");
+  const eventEnd=source.indexOf("  function recoveryStatusLabel(",eventBegin);
+  const localNotice="\n\n[本地缓存仅保留部分内容；完整回答会在服务端同步后恢复]";
+  const storage=new Map();
+  const localStorage={get length(){return storage.size},key:i=>[...storage.keys()][i],
+    getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)};
+  const state={storageKey:"owner-fixture",selectedModel:"default",conversations:[],
+    activeConversationId:"active",dirtyConversationIds:new Set(),user:{user_id:"owner-fixture"}};
+  const api=vm.runInNewContext(source.slice(limitBegin,limitEnd)+source.slice(begin,end)
+    +source.slice(eventBegin,eventEnd)+"\n({persistHistorySnapshot,loadHistory,consumeSseFrame,serverConversationPayload})",{
+    state,localStorage,MAX_MESSAGES:500,MAX_CONVERSATIONS:15,MAX_LOCAL_MESSAGES:30,
+    MAX_LOCAL_HISTORY_CHARS:1200000,MAX_LOCAL_MESSAGE_CHARS:256000,
+    MAX_ASSISTANT_MESSAGE_CHARS:256000,MAX_USER_MESSAGE_CHARS:8000,
+    LOCAL_TRUNCATION_NOTICE:localNotice,ASSISTANT_TRUNCATION_NOTICE:"[limit]",
+    id:()=>"fixture-id",normalizeToolEvents:value=>value||[],
+    normalizeToolReferences:value=>value||[],messageAttachmentIds:()=>[],normalizeMediaPlayback:value=>value||[],
+    appendDelta:(row,value)=>{row.content+=String(value||"")},toast:()=>{},
+  });
+  const active={id:"active",updatedAt:"2027-01-02T00:00:02Z",messages:
+    Array.from({length:4},(_,i)=>({id:"full-"+i,role:"assistant",content:"x".repeat(256000),pending:false,recoveryStatus:"completed"}))};
+  const prefix=localNotice+"a".repeat(175999-localNotice.length);
+  const full=prefix+"😀tail";
+  const original={id:"partial",role:"assistant",requestId:"req_cache_prefix_1234",content:full,
+    pending:true,provisionalRecoveryText:true,recoveryStatus:"recovering",lastEventId:7};
+  const row=message=>({id:"recovering",updatedAt:"2027-01-02T00:00:01Z",messages:[message]});
+  const restore=message=>{
+    state.conversations=[active,row(message)];
+    api.persistHistorySnapshot();
+    return api.loadHistory().find(item=>item.id==="recovering").messages[0];
+  };
+  const restored=restore(original);
+  assert.equal(restored.content===prefix,true,"cache budget must retain a complete-character real prefix, not inject notice into evidence");
+  assert.equal(restored.lastEventId,7);
+  assert.equal(restored.requestId,original.requestId);
+  assert.equal(restored.pending,true);
+  assert.equal(restored.provisionalRecoveryText,true);
+  api.consumeSseFrame("id: 8\nevent: recovery.partial.snapshot\ndata: "+JSON.stringify({
+    partial_text_unverified:true,partial_text:full+" more"})+"\n\n",restored);
+  assert.equal(restored.content===full+" more",true,"same-request exact snapshot must extend the restored prefix");
+  assert.equal(restored.lastEventId,8);
+  assert.equal(restored.provisionalRecoveryText,true);
+  // Divergence still cannot replace evidence; empty/cursor-only frames do not clear it.
+  api.consumeSseFrame("id: 9\nevent: recovery.partial.snapshot\ndata: "+JSON.stringify({
+    partial_text_unverified:true,partial_text:"other "+full})+"\n\n",restored);
+  assert.equal(restored.content===full+" more",true);
+  api.consumeSseFrame('id: 10\nevent: delivery.delta\ndata: {"delta":"canonical"}\n\n',restored);
+  assert.equal(restored.content,"canonical");
+  assert.equal(restored.provisionalRecoveryText,false);
+  assert.equal(original.content===full,true,"live memory is untouched");
+  for(const message of [{...original,provisionalRecoveryText:false},
+    {...original,pending:false,recoveryStatus:"completed"},{...original,requestId:"bad-id"}]){
+    const control=restore(message);
+    assert.equal(control.content.endsWith(localNotice),true,"ordinary cache truncation keeps the existing notice");
+  }
+});
