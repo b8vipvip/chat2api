@@ -785,7 +785,14 @@
     const text = String(value || "");
     if (text.length <= MAX_ASSISTANT_MESSAGE_CHARS) return text;
     const available = Math.max(0,MAX_ASSISTANT_MESSAGE_CHARS - ASSISTANT_TRUNCATION_NOTICE.length);
-    return text.slice(0,available) + ASSISTANT_TRUNCATION_NOTICE;
+    const prefix = text.slice(0,available);
+    if (/[\uD800-\uDBFF]$/.test(prefix) && /[\uDC00-\uDFFF]/.test(text[available] || "")) {
+      // The limit is in UTF-16 code units. Do not save half a character:
+      // omit the split pair and use a separator as part of the notice.
+      // Keeping the existing total bound also makes later deltas idempotent.
+      return prefix.slice(0,-1) + "\n" + ASSISTANT_TRUNCATION_NOTICE;
+    }
+    return prefix + ASSISTANT_TRUNCATION_NOTICE;
   }
 
   function appendAssistantText(assistant, value) {
