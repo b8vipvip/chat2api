@@ -1160,7 +1160,13 @@
         let content = normalizeMessageContent(message.content, message.role, limit);
         if (message.role === "assistant" && typeof message.content === "string" &&
             message.content.length > limit) {
-          const notice = limit > LOCAL_TRUNCATION_NOTICE.length ? LOCAL_TRUNCATION_NOTICE : "";
+          // A request-bound provisional recovery checkpoint is compared
+          // against exact received prefixes on reconnect. The cache notice
+          // is not part of that evidence; preserve the pending state and
+          // real prefix instead of inserting synthetic text into the body.
+          const provisional = message.pending === true && message.provisionalRecoveryText === true
+            && /^req_[A-Za-z0-9_-]{8,120}$/.test(message.requestId || "");
+          const notice = !provisional && limit > LOCAL_TRUNCATION_NOTICE.length ? LOCAL_TRUNCATION_NOTICE : "";
           const budget = limit - notice.length;
           let prefix = message.content.slice(0,budget);
           // Keep only already received complete characters in the local
