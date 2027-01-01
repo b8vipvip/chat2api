@@ -1,5 +1,7 @@
 # chat2api 版本契约
 
+- v0.22.538：Web Chat 同请求历史合并时保留已完成回复正文，不把较长非完成快照正文作为完成答案；保持现有身份、恢复游标和终态门禁。
+
 - v0.22.537：自有 Web Chat 主助手正文保持256000 UTF-16上限；当实际截断位置跨有效代理对时，不再存储半个字符，省略该被切断字符并在原截断说明前使用额外分隔换行，固定总长度避免后续流式追加改变既有截断正文及说明。完整边界、正常短正文/ASCII及正常追加不变。精确 .536 定向基线红，候选120 Node、24 FastAPI/SQLite、语法、PR完整CI/Smoke/Observer及实际托管定向回归通过；真实长正文和单代码/表格/混合完整终态仍待验收。Server/Chrome Bridge/Worker Bundle 0.22.537，Agent 0.3.20/Python 0.7.4保持。
 
 - v0.22.536：自有 Web Chat 原请求收到空字符串、null、空数组或无文本段的 delivery.delta/普通 SSE content 时不再清除已收到的未确认正文及 provenance；仅 appendDelta 实际可接收非空文本时替换。原 cursor、认证/归属、终态/ACK、正常空白/多段正文不变。精确 .535 两个回归失败（8空/元数据变体）；候选119 Node、24 FastAPI/SQLite、语法、PR CI/Smoke/Observer与实际托管定向回归通过。真实单代码/表格/混合完整终态仍未通过。Server/Chrome Bridge/Worker Bundle 0.22.536，Agent 0.3.20/Python 0.7.4 保持。
