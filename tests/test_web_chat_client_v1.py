@@ -268,7 +268,10 @@ def test_chat_client_page_assets_and_auth_boundary(tmp_path: Path) -> None:
         assert "slice(-MAX_MESSAGES)" in script.text
         assert "ASSISTANT_TRUNCATION_NOTICE" in script.text
         assert "limitAssistantText" in script.text
-        assert "const limit = Math.min(MAX_LOCAL_MESSAGE_CHARS, remaining)" in script.text
+        assert "reserved + message.content.length > MAX_LOCAL_HISTORY_CHARS" in script.text
+        assert "const available = remaining - reserved" in script.text
+        assert "const limit = Math.min(MAX_LOCAL_MESSAGE_CHARS, available)" in script.text
+        assert "if (reserved && weight > available) continue" in script.text
         assert "MAX_LOCAL_HISTORY_CHARS = 1200000" in script.text
         assert 'article.classList.add("long-text-layout-deferred")' in script.text
         assert "message.id!==state.streamingMessageId" in script.text
