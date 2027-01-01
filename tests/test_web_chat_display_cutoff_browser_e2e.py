@@ -170,9 +170,34 @@ def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
                     snapshot={version:1,revision:1,finality:"live-provisional",interrupted_preview:true,
                       assets:[],files:[],root:{tag:"div",children:[
                         {tag:"p",text:"separate checkpoint"},
+                        {tag:"table",children:[{tag:"tbody",children:[
+                          {tag:"tr",children:[{tag:"th",text:"Item"},{tag:"th",text:"Result"}]},
+                          {tag:"tr",children:[{tag:"td",text:"A"},{tag:"td",text:"OK"}]},
+                          {tag:"tr",children:[{tag:"td",text:"B"},{tag:"td",text:"Pending"}]}
+                        ]}]},
                         {tag:"pre",children:[{tag:"code",text:"x = 1\nprint(x)"}]}]}};
                     render();
-                    out[status]={fallback,projection:inspect()};
+                    const projection=inspect();
+                    // A real failed mixed-content sample contained a table,
+                    // PRE/code and control labels. Its only permitted local
+                    // reading control was wrap; it must not change the body,
+                    // introduce new actions, or affect the unverified status.
+                    const body=document.querySelector(".message-body");
+                    const code=body.querySelector("pre code");
+                    const wrap=body.querySelector(".native-code-wrap-toggle");
+                    const cells=()=>[...body.querySelectorAll("table th,table td")].map(cell=>cell.textContent);
+                    const readWrap=()=>({pressed:wrap?.getAttribute("aria-pressed"),
+                      wrapped:body.querySelector("pre")?.classList.contains("native-code-wrap"),
+                      codeText:code?.textContent,cells:cells(),
+                      bodyActions:body.querySelectorAll("button").length,
+                      copy:body.querySelectorAll(".native-code-copy,.code-copy").length,
+                      links:body.querySelectorAll("a").length,
+                      uncertain:body.textContent.includes("未确认完整")});
+                    const before=readWrap();
+                    wrap?.click();
+                    const after=readWrap();
+                    wrap?.click();
+                    out[status]={fallback,projection,wrap:{before,after,restored:readWrap()}};
                   }
                   const unconfirmedReferences=renderedReferences;
                   message.recoveryStatus="completed"; snapshot=null; render();
@@ -189,6 +214,16 @@ def test_interrupted_reply_actions_in_chromium_firefox_webkit() -> None:
                     assert fallback["links"] == fallback["codeCopy"] == 0, (engine_name, status)
                     assert projection["uncertain"] and projection["code"] == 1, (engine_name, status)
                     assert projection["links"] == projection["codeCopy"] == 0, (engine_name, status)
+                    reading = result[status]["wrap"]
+                    for phase, pressed, wrapped in (("before", "false", False),
+                                                      ("after", "true", True),
+                                                      ("restored", "false", False)):
+                        view = reading[phase]
+                        assert view["pressed"] == pressed and view["wrapped"] is wrapped, (engine_name, status, phase)
+                        assert view["codeText"] == "x = 1\nprint(x)", (engine_name, status, phase)
+                        assert view["cells"] == ["Item", "Result", "A", "OK", "B", "Pending"], (engine_name, status, phase)
+                        assert view["bodyActions"] == 1 and view["copy"] == view["links"] == 0, (engine_name, status, phase)
+                        assert view["uncertain"] is True, (engine_name, status, phase)
                     for display in (fallback, projection):
                         assert not normal_actions.intersection(display["buttons"]), (engine_name, status)
                         assert "重新生成此回复" in display["buttons"], (engine_name, status)
