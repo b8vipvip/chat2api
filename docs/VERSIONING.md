@@ -1,5 +1,7 @@
 # chat2api 版本契约
 
+- v0.22.546：自有 Web Chat 已收到的同一安全URL多 citation ID（aliases）在历史同步、缓存、复制及Markdown/rich citation 渲染中保留，原同来源编号去重，冲突别名不猜测，不新增外部引用或访问链接；保持权属、请求、权限及终态/ACK。
+
 - v0.22.545：自有 Web Chat active recovery GET、压缩回放 reset 及恢复控制器保留已存在的同 owner 有界 journal 引用，避免早期引用事件压缩后丢失。running Mode1仅原非终态journal，引用无正文也可恢复；不补造引用、不改变权属、游标、终态/ACK。
 
 - v0.22.544：自有 Web Chat 同请求回放中已消费的正游标非空 canonical 正文不再被后来 recovery.delta/recovery.partial.snapshot 未确认预览覆盖，后续 canonical delivery.delta 正确接续正文；预览事件的合法游标及引用继续消费，既有仅未确认/零游标和终态规则不变。保持权属、权限、外部协议、终态/ACK。
