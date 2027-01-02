@@ -607,3 +607,137 @@ def test_owner_journal_replay_preserves_mixed_content_across_browser_reload(tmp_
                         context.close()
             finally:
                 browser.close()
+
+
+@pytest.mark.parametrize("status", ["running", "recovering"])
+@pytest.mark.parametrize("transport", ["get", "reset", "controller"])
+def test_active_compaction_recovers_existing_owner_references(tmp_path, monkeypatch, status, transport):
+    """Compaction and polling must retain already received owner-bound citations."""
+    import asyncio
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    from fastapi import Request, Response
+    import app.web_chat_event_journal_v1 as journal_module
+
+    # Real retention leaves only the last Worker delta but not its preceding
+    # reference event. The existing bounded journal summary retains it.
+    monkeypatch.setattr(journal_module, "_MAX_EVENTS_PER_REQUEST", 1)
+    journal = journal_module.WebChatEventJournal(tmp_path)
+    asyncio.run(journal.open())
+    reference = {"id": "turn0search0", "title": "Fixture source", "url": "https://docs.example.org/source"}
+    ref_id = asyncio.run(journal.append_worker_event(
+        REQUEST_ID, OWNER_KEY, {"type": "chat.references", "references": [reference]},
+    ))
+    last_id = asyncio.run(journal.append_worker_event(
+        REQUEST_ID, OWNER_KEY, {"type": "chat.delta", "delta": "durable partial"},
+    ))
+    page = asyncio.run(journal.events_after(REQUEST_ID, OWNER_KEY, 0))
+    snapshot = asyncio.run(journal.snapshot(REQUEST_ID, OWNER_KEY))
+    assert ref_id < page["first_event_id"] == last_id
+    assert snapshot["references"] and snapshot["references"][0]["id"] == reference["id"]
+    assert snapshot["terminal_status"] == ""
+    app, _, _ = make_fixture()
+    app.state.web_chat_event_journal = journal
+    row = app.state.telemetry.get_archived(REQUEST_ID)
+    row["status"] = status
+    app.state.telemetry.get = app.state.telemetry.get_archived
+    if status == "recovering":
+        app.state.broker.requests.clear()
+    base = f"/api/user/chat/requests/{REQUEST_ID}"
+    with TestClient(app) as client:
+        client.cookies.set(USER_SESSION_COOKIE, "other")
+        assert client.get(base + "/recovery").status_code == 404
+        assert client.get(base + "/events?after=0").status_code == 404
+        client.cookies.set(USER_SESSION_COOKIE, "owner")
+        active = client.get(base + "/recovery")
+        assert active.status_code == 200
+        payload = active.json()
+        assert payload["terminal"] is False and payload["active"] is True
+        assert payload["response_text_available"] is False and payload["last_event_id"] == last_id
+        assert payload["partial_text_unverified"] is True
+
+    if transport == "get":
+        assert payload.get("references") == snapshot["references"]
+    elif transport == "reset":
+        # Consume just the actual route's first frame while the request stays
+        # active. Close the isolated iterator, rather than falsely terminalize
+        # the request merely to make a test stream stop.
+        endpoint = next(route.endpoint for route in app.routes
+                        if getattr(route, "path", None) == "/api/user/chat/requests/{request_id}/events")
+        async def first_frame():
+            request = Request({"type": "http", "method": "GET", "path": base + "/events",
+                "headers": [(b"cookie", f"{USER_SESSION_COOKIE}=owner".encode())], "app": app})
+            stream = await endpoint(REQUEST_ID, request, Response(), after=0, last_event_id=None)
+            try:
+                return await anext(stream.body_iterator)
+            finally:
+                await stream.body_iterator.aclose()
+        frame = asyncio.run(first_frame())
+        assert f"id: {last_id - 1}\nevent: replay.reset" in frame
+        reset = json.loads(next(line[6:] for line in frame.splitlines() if line.startswith("data: ")))
+        assert reset["status"] == status and reset["terminal"] is False
+        assert reset["partial_text_unverified"] is True
+        assert reset.get("references") == snapshot["references"]
+        assert "response_text" not in reset
+    else:
+        if not shutil.which("node"):
+            pytest.skip("Node.js required for exact polling controller")
+        script = r"""
+const assert=require("node:assert/strict"),fs=require("node:fs"),vm=require("node:vm");
+const fixture=JSON.parse(fs.readFileSync(0,"utf8"));
+const source=fs.readFileSync("app/chat_stream_recovery_v1.js","utf8");
+const api=vm.runInNewContext(source+"\nwindow.Chat2APIStreamRecoveryV1",
+  {window:{},AbortController,TextDecoder,setTimeout,clearTimeout});
+(async()=>{
+ const updates=[],calls=[];
+ const recovery=api.create({onUpdate:update=>updates.push(update),pollIntervalMs:250,maxDurationMs:3000,
+   fetcher:async(url,options)=>{
+     calls.push([url,options.method,options.credentials]);
+     return calls.length===1?new Response(JSON.stringify(fixture.payload)):new Response("{");
+   }});
+ const result=await recovery.resume({request_id:fixture.payload.request_id,assistant_message_id:"fixture_reply"});
+ assert.equal(result.status,"invalid_response");
+ const running=updates.find(x=>x.status==="running");
+ assert.ok(running&&running.terminal===false&&running.partial_text_unverified===true);
+ assert.deepEqual(JSON.parse(JSON.stringify(running.references||[])),fixture.references);
+ assert.ok(calls.every(([u,m,c])=>u.includes(fixture.payload.request_id)&&m==="GET"&&c==="same-origin"));
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+        root = Path(__file__).resolve().parents[1]
+        result = subprocess.run(["node", "-e", script], cwd=root,
+            input=json.dumps({"payload": payload, "references": snapshot["references"]}),
+            text=True, capture_output=True, timeout=15)
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert row["status"] == status
+    assert asyncio.run(journal.snapshot(REQUEST_ID, OWNER_KEY))["terminal_status"] == ""
+
+
+@pytest.mark.parametrize("mode,with_reference,expected", [
+    (True, True, True), (False, True, False), (True, False, False),
+])
+def test_bodyless_active_reference_poll_is_mode_and_evidence_bound(tmp_path, mode, with_reference, expected):
+    import asyncio
+    from app.web_chat_event_journal_v1 import WebChatEventJournal
+
+    journal = WebChatEventJournal(tmp_path)
+    asyncio.run(journal.open())
+    if with_reference:
+        asyncio.run(journal.append_worker_event(REQUEST_ID, OWNER_KEY, {
+            "type": "chat.references",
+            "references": [{"id": "turn0search0", "title": "Fixture source", "url": "https://docs.example.org/source"}],
+        }))
+    app, _, _ = make_fixture(mode=mode)
+    app.state.web_chat_event_journal = journal
+    with TestClient(app) as client:
+        client.cookies.set(USER_SESSION_COOKIE, "other")
+        assert client.get(f"/api/user/chat/requests/{REQUEST_ID}/recovery").status_code == 404
+        client.cookies.set(USER_SESSION_COOKIE, "owner")
+        payload = client.get(f"/api/user/chat/requests/{REQUEST_ID}/recovery").json()
+    assert payload["status"] == "running" and payload["terminal"] is False
+    assert payload["response_text_available"] is False and not payload.get("partial_text")
+    assert bool(payload.get("references")) is expected
+    if expected:
+        assert payload["references"][0]["id"] == "turn0search0"

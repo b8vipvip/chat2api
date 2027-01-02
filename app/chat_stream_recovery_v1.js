@@ -213,6 +213,7 @@
                 payload.partial_text_unverified === true &&
                 typeof payload.partial_text === "string" && payload.partial_text
               ? {partial_text:payload.partial_text, partial_text_unverified:true} : {}),
+            ...(Array.isArray(payload.references) ? {references:payload.references} : {}),
             last_event_id:Number.isSafeInteger(payload.last_event_id) ? payload.last_event_id : 0,
           });
           const requestedDelay = Number(payload.retry_after_ms);

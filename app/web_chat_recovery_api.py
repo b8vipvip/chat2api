@@ -364,7 +364,11 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
             # must still expose already durable, owner-scoped Mode 1 progress.
             # Never project a journal terminal ahead of authoritative telemetry.
             active_partial = ""
+            active_references = []
             if row.get("web_chat_mode") is True and not journal_snapshot.get("terminal_status"):
+                active_references = journal_snapshot.get("references")
+                if not isinstance(active_references, list):
+                    active_references = []
                 active_partial = _best_partial_text(
                     row.get("response_text_provisional"),
                     journal_snapshot.get("delivered_text"),
@@ -382,6 +386,9 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                 "response_text_available": False,
                 **({"partial_text": active_partial, "partial_text_available": True,
                     "partial_text_unverified": True} if active_partial else {}),
+                # The bounded owner journal already retains these references,
+                # even when the original event has been compacted away.
+                **({"references": active_references} if active_references else {}),
                 "retry_after_ms": 1000,
                 "last_event_id": last_event_id,
                 "updated_at": updated_at,
@@ -611,6 +618,12 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                         if partial_text:
                             payload["partial_text"] = partial_text
                             payload["partial_text_unverified"] = True
+                        # The reset may be the only surviving copy of references
+                        # from compacted events. Carry the existing owner-bound
+                        # summary, without promoting the active reply to final.
+                        refs = snapshot.get("references")
+                        if isinstance(refs, list) and refs:
+                            payload["references"] = refs
                     reset_event_id = last_id if payload.get("terminal") is True else int(first_id) - 1
                     yield (
                         f"id: {reset_event_id}\nevent: replay.reset\ndata: "
