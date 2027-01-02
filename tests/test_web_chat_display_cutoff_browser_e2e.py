@@ -888,3 +888,129 @@ def test_canonical_pending_cache_reservation_reload_in_chromium_firefox_webkit()
                         context.close()
             finally:
                 browser.close()
+
+
+def test_bodyless_recovery_poll_cursor_survives_browser_reload() -> None:
+    """Exercise actual browser fetch, recovery callbacks, cache and replay."""
+    import json
+    from urllib.parse import parse_qs, urlsplit
+
+    root = RENDERER.parent
+    client = (root / "chat_client_v1.js").read_text(encoding="utf-8")
+    constants = "\n".join(next(line for line in client.splitlines() if line.startswith("  const " + name + " ="))
+                          for name in ("MAX_CONVERSATIONS", "MAX_MESSAGES", "MAX_LOCAL_MESSAGES",
+                                       "MAX_LOCAL_HISTORY_CHARS", "MAX_LOCAL_MESSAGE_CHARS",
+                                       "MAX_ASSISTANT_MESSAGE_CHARS", "MAX_USER_MESSAGE_CHARS",
+                                       "LOCAL_TRUNCATION_NOTICE", "ASSISTANT_TRUNCATION_NOTICE"))
+    source = "\n".join([
+        constants,
+        client[client.index("  function id("):client.index("  const CLIENT_DIAGNOSTIC_DETAIL_KEYS")],
+        client[client.index("  function limitAssistantText("):client.index("  async function syncServerConversations(")],
+        client[client.index("  function appendDelta("):client.index("  class StreamResponseError")],
+        client[client.index("  function consumeSseFrame("):client.index("  function recoveryStatusLabel(")],
+        client[client.index("  function makeRecoveryController("):client.index("  function assistantMessageForRequest(")],
+    ])
+    exercise = r"""async ({source,reload})=>{
+      const state={user:{user_id:"fixture-owner"},storageKey:"fixture-owner-history",selectedModel:"fixture",
+        activeConversationId:"conversation",conversations:[],dirtyConversationIds:new Set(),
+        outboxEntries:new Map(),recoveryInFlight:new Set()};
+      const realRecovery=window.Chat2APIStreamRecoveryV1;
+      const recoveryWindow={crypto:window.crypto,location:window.location,Chat2APIStreamRecoveryV1:{
+        create:options=>realRecovery.create({...options,pollIntervalMs:250,maxDurationMs:10000})
+      }};
+      const api=Function("state","window","toast",source+`
+        function currentConversation(){return state.conversations[0];}
+        function renderMessages(){}
+        function resizeComposer(){}
+        function applyMessageReferences(){}
+        function saveHistory(){persistHistorySnapshot();}
+        return {loadHistory,recoverPendingMessage};
+      `)(state,recoveryWindow,msg=>{throw Error("unexpected warning "+msg);});
+      const requestId="req_fixture_bodyless_542";
+      const prefix="A😀";
+      if(reload)state.conversations=api.loadHistory();
+      else state.conversations=[{id:"conversation",updatedAt:"2027-01-02T00:00:01Z",
+        messages:[{id:"message_fixture_542",role:"assistant",requestId,content:prefix,pending:true,
+          recoveryStatus:"recovering",lastEventId:7}]}];
+      const row=state.conversations[0],reply=row.messages[0];
+      const inspect=()=>({identity:reply.id==="message_fixture_542"&&reply.requestId===requestId,
+        content:reply.content,cursor:reply.lastEventId,pending:reply.pending,
+        provisional:reply.provisionalRecoveryText===true});
+      const before=inspect();
+      const result=await api.recoverPendingMessage(row,reply);
+      const cache=JSON.parse(localStorage.getItem(state.storageKey))[0].messages[0];
+      return {before,after:inspect(),status:result.status,cached:cache.content===reply.content&&
+        cache.lastEventId===reply.lastEventId&&cache.requestId===requestId&&cache.pending===true,
+        inFlight:state.recoveryInFlight.size};
+    }"""
+    origin = "https://webchat-bodyless-recovery-fixture.invalid"
+    request_id = "req_fixture_bodyless_542"
+    base = origin + "/api/user/chat/requests/" + request_id
+    with sync_playwright() as playwright:
+        for engine_name in ("chromium", "firefox", "webkit"):
+            browser = getattr(playwright, engine_name).launch(
+                headless=True, args=["--no-sandbox"] if engine_name == "chromium" else [],
+            )
+            try:
+                for active in ({"status": "queued", "phase": "admission"},
+                               {"status": "running", "phase": "finalizing"}):
+                    context = browser.new_context()
+                    phase = "first"
+                    polls = 0
+                    calls = []
+
+                    def route_fixture(route):
+                        nonlocal polls
+                        req = route.request
+                        if req.url == origin + "/" and req.is_navigation_request():
+                            return route.fulfill(status=200, content_type="text/html", body="<main>fixture</main>")
+                        if req.method != "GET" or not req.url.startswith(base + "/"):
+                            return route.abort()
+                        calls.append((phase, req.url, req.method, req.headers.get("last-event-id")))
+                        if req.url.startswith(base + "/events?"):
+                            if phase == "first":
+                                return route.fulfill(status=503, body="")
+                            after = int(parse_qs(urlsplit(req.url).query)["after"][0])
+                            frames = "".join(f"id: {i}\nevent: delivery.delta\ndata: "
+                                             + json.dumps({"delta": text}) + "\n\n"
+                                             for i, text in ((8, " B"), (9, " C")) if i > after)
+                            return route.fulfill(status=200, content_type="text/event-stream", body=frames)
+                        if req.url == base + "/recovery":
+                            if phase == "first" and polls == 0:
+                                polls += 1
+                                return route.fulfill(status=200, content_type="application/json",
+                                    body=json.dumps({"request_id": request_id, "terminal": False, "active": True,
+                                        "recoverable": True, "last_event_id": 9, "retry_after_ms": 250,
+                                        "response_text": "", "response_text_available": False, **active}))
+                            return route.fulfill(status=200, content_type="application/json", body="{")
+                        return route.abort()
+
+                    try:
+                        page = context.new_page()
+                        page.route("**/*", route_fixture)
+                        # Load the exact checked-in controller after each real document load.
+                        page.goto(origin + "/")
+                        page.add_script_tag(path=str(root / "chat_stream_recovery_v1.js"))
+                        before = page.evaluate(exercise, {"source": source, "reload": False})
+                        phase = "second"
+                        page.reload()
+                        page.add_script_tag(path=str(root / "chat_stream_recovery_v1.js"))
+                        after = page.evaluate(exercise, {"source": source, "reload": True})
+                        initial = {"identity": True, "content": "A😀", "cursor": 7,
+                                   "pending": True, "provisional": False}
+                        recovered = {**initial, "content": "A😀 B C", "cursor": 9}
+                        assert before == {"before": initial, "after": initial, "status": "invalid_response",
+                                          "cached": True, "inFlight": 0}, (engine_name, active, before)
+                        assert after == {"before": initial, "after": recovered, "status": "invalid_response",
+                                         "cached": True, "inFlight": 0}, (engine_name, active, after)
+                        assert calls == [
+                            ("first", base + "/events?after=7", "GET", "7"),
+                            ("first", base + "/recovery", "GET", None),
+                            ("first", base + "/recovery", "GET", None),
+                            ("second", base + "/events?after=7", "GET", "7"),
+                            ("second", base + "/recovery", "GET", None),
+                        ], (engine_name, active, calls)
+                    finally:
+                        context.close()
+            finally:
+                browser.close()
