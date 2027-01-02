@@ -894,8 +894,15 @@
           && url.origin === window.location.origin) return null;
       const rawId = typeof value.id === "string" ? value.id.trim().slice(0,128) : "";
       const referenceId = /^[A-Za-z0-9_.:-]{1,128}$/.test(rawId) ? rawId : "";
+      // The owner journal can deduplicate a source URL while preserving
+      // multiple citation IDs on that single source. Keep those exact IDs
+      // through history/cache, without inferring a new source or URL.
+      const ids = referenceId ? [...new Set([referenceId,...(Array.isArray(value.ids)
+        ? value.ids.slice(0,32).filter(id=>typeof id==="string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(id))
+        : [])])].slice(0,32) : [];
       return {
         ...(referenceId ? {id:referenceId} : {}),
+        ...(ids.length > 1 ? {ids} : {}),
         url: url.href,
         title: cleanToolReferenceText(value.title, 180) || host,
         snippet: cleanToolReferenceText(value.snippet, 420),
@@ -907,24 +914,33 @@
 
   function normalizeToolReferences(value) {
     if (!Array.isArray(value)) return [];
-    const positions = new Map(), rows = [];
+    const positions = new Map(), urls = new Map(), rows = [];
     value.slice(0,32).forEach(item => {
       const reference = safeToolReference(item);
       if (!reference) return;
       const identity = reference.id ? "id:" + reference.id : "url:" + reference.url;
-      const existingIndex = positions.get(identity);
+      const existingIndex = positions.get(identity) ?? urls.get(reference.url);
       if (existingIndex !== undefined) {
         const existing = rows[existingIndex];
+        // Only aliases on the exact same validated URL may enrich this row.
+        // A conflicting URL must never retarget an already received ID.
+        if (existing.url !== reference.url) return;
+        const ids = [...new Set([existing.id,...(existing.ids || []),reference.id,...(reference.ids || [])]
+          .filter(Boolean))].slice(0,32);
         rows[existingIndex] = {
           ...existing,
+          ...(existing.id || reference.id ? {id:existing.id || reference.id} : {}),
+          ...(ids.length > 1 ? {ids} : {}),
           title: reference.title || existing.title,
           snippet: reference.snippet || existing.snippet,
           start_index: existing.start_index ?? reference.start_index,
           end_index: existing.end_index ?? reference.end_index,
         };
+        positions.set(identity,existingIndex);
         return;
       }
       positions.set(identity, rows.length);
+      urls.set(reference.url,rows.length);
       rows.push(reference);
     });
     return rows.slice(0,32);
@@ -937,7 +953,8 @@
     return a.every((item,index) => {
       const other = b[index] || {};
       return ["id","url","title","snippet","start_index","end_index"]
-        .every(key => item?.[key] === other[key]);
+        .every(key => item?.[key] === other[key])
+        && JSON.stringify(item?.ids || []) === JSON.stringify(other.ids || []);
     });
   }
 
@@ -952,16 +969,21 @@
   function citationTextForMessage(message) {
     const text = messageText(message);
     const references = referencesForMessage(message);
-    const numberById = new Map();
+    const numberById = new Map(), ambiguous = new Set();
     references.forEach((item,index) => {
-      if (item.id && !numberById.has(item.id)) numberById.set(item.id,index + 1);
+      for (const id of new Set([item.id,...(Array.isArray(item.ids) ? item.ids : [])].filter(Boolean))) {
+        if (ambiguous.has(id)) continue;
+        if (numberById.has(id) && numberById.get(id)!==index+1) {
+          numberById.delete(id); ambiguous.add(id);
+        } else numberById.set(id,index+1);
+      }
     });
     return text.replace(
       /\uE200cite\uE202([A-Za-z0-9_.:-]{1,128}(?:\uE202[A-Za-z0-9_.:-]{1,128})*)\uE201/g,
       (_marker, encodedIds) => {
-        const numbers = encodedIds.split("\uE202")
+        const numbers = [...new Set(encodedIds.split("\uE202")
           .map(referenceId => numberById.get(referenceId))
-          .filter(Number.isInteger);
+          .filter(Number.isInteger))];
         return numbers.length ? " [" + numbers.join(", ") + "]" : "";
       },
     );

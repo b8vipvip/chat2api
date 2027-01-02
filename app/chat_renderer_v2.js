@@ -229,8 +229,12 @@
       const identity = hasId ? "id:" + rawId : "url:" + url;
       if (seen.has(identity)) continue;
       seen.add(identity);
+      const ids = hasId ? [...new Set([rawId,...(Array.isArray(item.ids)
+        ? item.ids.slice(0,32).filter(id=>typeof id==="string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(id))
+        : [])])].slice(0,32) : [];
       result.push({
         id: hasId ? rawId : "source-" + (result.length + 1),
+        ...(ids.length > 1 ? {ids} : {}),
         url,
         title: safeCitationText(item.title, 180),
         snippet: safeCitationText(item.snippet, 420),
@@ -391,9 +395,11 @@
       }
       if (seen.has(id)) continue;
       seen.add(id);
-      const reference = references.find(item => item.id === id);
-      if (reference) matches.push(reference);
-      else unresolved = true;
+      const candidates = references.filter(item => item.id === id || item.ids?.includes(id));
+      // An alias must identify exactly one validated source. Different
+      // references claiming the same ID are ambiguous, never guessed.
+      if (candidates.length !== 1) { unresolved = true; continue; }
+      if (!matches.includes(candidates[0])) matches.push(candidates[0]);
     }
     if (!matches.length) {
       const unavailable = node("span", "citation-unresolved", "[引用来源不可用]");
@@ -403,7 +409,7 @@
     }
     matches.forEach((reference, index) => {
       if (index) parent.appendChild(document.createTextNode(" "));
-      const number = references.findIndex(item => item.id === reference.id) + 1;
+      const number = references.indexOf(reference) + 1;
       const link = node("a", "inline-citation", "[" + number + "]");
       link.href = reference.url;
       const host = new URL(reference.url).hostname;
@@ -1139,15 +1145,16 @@
         const hasUrl = part.url !== undefined && part.url !== null && part.url !== "";
         // A supplied ID and URL must identify the same verified reference.
         // Do not silently select one of two conflicting sources.
-        const verified = references.find(item =>
-          (referenceId || candidateUrl) &&
-          (!referenceId || item.id === referenceId) &&
-          (!hasUrl || (candidateUrl && item.url === candidateUrl))
+        const candidates = references.filter(item => referenceId
+          ? item.id === referenceId || item.ids?.includes(referenceId)
+          : Boolean(candidateUrl && item.url === candidateUrl)
         );
+        const verified = candidates.length === 1 &&
+          (!hasUrl || (candidateUrl && candidates[0].url === candidateUrl)) ? candidates[0] : null;
         if (verified) {
           appendCitationMarker(
             div,
-            CITE_OPEN + verified.id + CITE_CLOSE,
+            CITE_OPEN + (referenceId || verified.id) + CITE_CLOSE,
             references,
           );
         } else {
