@@ -1,5 +1,7 @@
 # chat2api 版本契约
 
+- v0.22.547：自有 Web Chat 已验证同URL的消息引用与工具事件引用使用不同ID时，来源卡不重复，依据同一规范URL对齐编号；冲突ID的不同URL不借编号，不改变来源安全、可见事件、请求归属、恢复协议及终态/ACK。
+
 - v0.22.546：自有 Web Chat 已收到的同一安全URL多 citation ID（aliases）在历史同步、缓存、复制及Markdown/rich citation 渲染中保留，原同来源编号去重，冲突别名不猜测，不新增外部引用或访问链接；保持权属、请求、权限及终态/ACK。
 
 - v0.22.545：自有 Web Chat active recovery GET、压缩回放 reset 及恢复控制器保留已存在的同 owner 有界 journal 引用，避免早期引用事件压缩后丢失。running Mode1仅原非终态journal，引用无正文也可恢复；不补造引用、不改变权属、游标、终态/ACK。
