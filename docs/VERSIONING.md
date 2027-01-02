@@ -1,5 +1,7 @@
 # chat2api 版本契约
 
+- v0.22.545：自有 Web Chat active recovery GET、压缩回放 reset 及恢复控制器保留已存在的同 owner 有界 journal 引用，避免早期引用事件压缩后丢失。running Mode1仅原非终态journal，引用无正文也可恢复；不补造引用、不改变权属、游标、终态/ACK。
+
 - v0.22.544：自有 Web Chat 同请求回放中已消费的正游标非空 canonical 正文不再被后来 recovery.delta/recovery.partial.snapshot 未确认预览覆盖，后续 canonical delivery.delta 正确接续正文；预览事件的合法游标及引用继续消费，既有仅未确认/零游标和终态规则不变。保持权属、权限、外部协议、终态/ACK。
 
 - v0.22.543：自有 Web Chat 已消费正游标及非空 canonical 正文的待恢复请求，active GET 未确认快照不再替换此正文或提前推进消费游标；后续原请求 replay 补齐未消费文本，既有仅未确认检查点及合法终态规则不变。不改请求归属、权限、外部协议、终态/ACK。
