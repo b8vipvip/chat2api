@@ -351,33 +351,26 @@ def test_completed_replay_never_exposes_unavailable_archive_text_as_final(
         assert recovered["response_text"] == (archived if formal_available else "")
 
 
-@pytest.mark.parametrize("status", ["running", "recovering"])
-def test_interleaved_recovery_preview_and_delivery_keep_consumed_canonical_prefix(tmp_path, status):
-    """Actual owner journal replay must not turn a consumed prefix into a preview."""
+def _interleaved_replay_fixture(tmp_path, status, prefix="A😀", worker_suffix=" B", tail=" C"):
+    """Capture actual owner-scoped replay and later completed snapshot in isolation."""
     import asyncio
-    import json
-    import shutil
-    import subprocess
-    from pathlib import Path
-
     from app.web_chat_event_journal_v1 import WebChatEventJournal
 
-    if not shutil.which("node"):
-        pytest.skip("Node.js required for exact client parser check")
     journal = WebChatEventJournal(tmp_path)
     asyncio.run(journal.open())
     # Model an already durably delivered prefix, a later Worker checkpoint,
     # then the idempotent missing canonical delivery suffix. Only the isolated
     # journal is used; no real request, model, or provider is contacted.
     asyncio.run(journal.append_worker_event(
-        REQUEST_ID, OWNER_KEY, {"type": "chat.delta", "delta": "A😀"},
+        REQUEST_ID, OWNER_KEY, {"type": "chat.delta", "delta": prefix},
     ))
-    consumed = asyncio.run(journal.append_delivery(REQUEST_ID, OWNER_KEY, "A😀"))
+    consumed = asyncio.run(journal.append_delivery(REQUEST_ID, OWNER_KEY, prefix))
     cursor = consumed["chunk_event_ids"][-1]
     checkpoint = asyncio.run(journal.append_worker_event(
-        REQUEST_ID, OWNER_KEY, {"type": "chat.delta", "delta": " B"},
+        REQUEST_ID, OWNER_KEY, {"type": "chat.delta", "delta": worker_suffix},
     ))
-    delivered = asyncio.run(journal.append_delivery(REQUEST_ID, OWNER_KEY, "A😀 B C"))
+    final = prefix + worker_suffix + tail
+    delivered = asyncio.run(journal.append_delivery(REQUEST_ID, OWNER_KEY, final))
     assert checkpoint > cursor and delivered["chunk_event_ids"][0] > checkpoint
     terminal_cursor = asyncio.run(journal.append_delivery_terminal(REQUEST_ID, OWNER_KEY, delivered["text_chars"]))
     app, _, _ = make_fixture()
@@ -393,10 +386,35 @@ def test_interleaved_recovery_preview_and_delivery_keep_consumed_canonical_prefi
         assert client.get(path + f"?after={cursor}").status_code == 404
         client.cookies.set(USER_SESSION_COOKIE, "owner")
         response = client.get(path + f"?after={cursor}")
-    assert response.status_code == 200
-    expected_preview = "recovery.delta" if status == "running" else "recovery.partial.snapshot"
-    assert f"id: {checkpoint}\nevent: {expected_preview}" in response.text
-    assert "event: delivery.delta" in response.text and "event: delivery.completed" in response.text
+        assert response.status_code == 200
+        expected_preview = "recovery.delta" if status == "running" else "recovery.partial.snapshot"
+        assert f"id: {checkpoint}\nevent: {expected_preview}" in response.text
+        assert "event: delivery.delta" in response.text and "event: delivery.completed" in response.text
+        # The fixture now supplies a genuinely completed archive row, then
+        # obtains the actual owner-scoped recovery response for that row.
+        row.update(status="completed", response_text=final, response_text_available=True)
+        client.cookies.set(USER_SESSION_COOKIE, "other")
+        assert client.get(path.removesuffix("/events") + "/recovery").status_code == 404
+        client.cookies.set(USER_SESSION_COOKIE, "owner")
+        completed = client.get(path.removesuffix("/events") + "/recovery")
+        assert completed.status_code == 200
+        assert completed.json()["response_text_available"] is True
+        assert completed.json()["response_text"] == final
+    return {"sse": response.text, "cursor": cursor, "terminalCursor": terminal_cursor,
+            "requestId": REQUEST_ID, "prefix": prefix, "final": final, "completed": completed.json()}
+
+
+@pytest.mark.parametrize("status", ["running", "recovering"])
+def test_interleaved_recovery_preview_and_delivery_keep_consumed_canonical_prefix(tmp_path, status):
+    """Actual owner journal replay must not turn a consumed prefix into a preview."""
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    if not shutil.which("node"):
+        pytest.skip("Node.js required for exact client parser check")
+    fixture = _interleaved_replay_fixture(tmp_path, status)
     # Execute the production client parser against the exact server response,
     # starting from the actual already-consumed delivery cursor. The marker
     # still requires a separate owner GET; this test does not certify completion.
@@ -446,7 +464,146 @@ for(const event of ["recovery.delta","recovery.partial.snapshot"]){
 """
     root = Path(__file__).resolve().parents[1]
     result = subprocess.run(["node", "-e", script], cwd=root,
-        input=json.dumps({"sse": response.text, "cursor": cursor, "terminalCursor": terminal_cursor,
-                          "requestId": REQUEST_ID}),
+        input=json.dumps(fixture),
         text=True, capture_output=True, timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_owner_journal_replay_preserves_mixed_content_across_browser_reload(tmp_path):
+    """Actual SQLite responses travel through browser recovery and final Markdown."""
+    import json
+    from pathlib import Path
+    from playwright.sync_api import sync_playwright
+
+    root = Path(__file__).resolve().parents[1] / "app"
+    client = (root / "chat_client_v1.js").read_text(encoding="utf-8")
+    constants = "\n".join(next(line for line in client.splitlines() if line.startswith("  const " + name + " ="))
+                          for name in ("MAX_CONVERSATIONS", "MAX_MESSAGES", "MAX_LOCAL_MESSAGES",
+                                       "MAX_LOCAL_HISTORY_CHARS", "MAX_LOCAL_MESSAGE_CHARS",
+                                       "MAX_ASSISTANT_MESSAGE_CHARS", "MAX_USER_MESSAGE_CHARS",
+                                       "LOCAL_TRUNCATION_NOTICE", "ASSISTANT_TRUNCATION_NOTICE"))
+    source = "\n".join([
+        constants,
+        client[client.index("  function id("):client.index("  const CLIENT_DIAGNOSTIC_DETAIL_KEYS")],
+        client[client.index("  function limitAssistantText("):client.index("  async function syncServerConversations(")],
+        client[client.index("  function appendDelta("):client.index("  class StreamResponseError")],
+        client[client.index("  function consumeSseFrame("):client.index("  function recoveryStatusLabel(")],
+        client[client.index("  function makeRecoveryController("):client.index("  function assistantMessageForRequest(")],
+    ])
+    exercise = r"""async ({source,fixture,seed})=>{
+      const state={user:{user_id:"fixture-owner"},storageKey:"fixture-owner-history",selectedModel:"fixture",
+        activeConversationId:"conversation",conversations:[],dirtyConversationIds:new Set(),
+        outboxEntries:new Map(),recoveryInFlight:new Set()};
+      const realRecovery=window.Chat2APIStreamRecoveryV1;
+      const recoveryWindow={crypto:window.crypto,location:window.location,Chat2APIStreamRecoveryV1:{
+        create:options=>realRecovery.create({...options,pollIntervalMs:250,maxDurationMs:10000})
+      }};
+      const api=Function("state","window","toast",source+`
+        function currentConversation(){return state.conversations[0];}
+        function renderMessages(){}
+        function resizeComposer(){}
+        function applyMessageReferences(){}
+        function saveHistory(){persistHistorySnapshot();}
+        return {loadHistory,persistHistorySnapshot,recoverPendingMessage};
+      `)(state,recoveryWindow,msg=>{throw Error("unexpected warning "+msg);});
+      if(seed){
+        state.conversations=[{id:"conversation",updatedAt:"2027-01-02T00:00:01Z",
+          messages:[{id:"message_fixture_544",role:"assistant",requestId:fixture.requestId,
+            content:fixture.prefix,pending:true,recoveryStatus:"recovering",lastEventId:fixture.cursor}]}];
+        api.persistHistorySnapshot();
+        return true;
+      }
+      state.conversations=api.loadHistory();
+      const row=state.conversations[0],reply=row.messages[0];
+      const inspect=()=>({identity:reply.id==="message_fixture_544"&&reply.requestId===fixture.requestId,
+        content:reply.content,cursor:reply.lastEventId,pending:reply.pending,
+        provisional:reply.provisionalRecoveryText===true});
+      const before=inspect();
+      const result=await api.recoverPendingMessage(row,reply);
+      const cache=JSON.parse(localStorage.getItem(state.storageKey))[0].messages[0];
+      // Only the later owner-confirmed final body gets the normal renderer.
+      // An isolated fixture does not establish any upstream native UI behavior.
+      let view=null;
+      if(!reply.pending&&reply.recoveryStatus==="completed"&&window.Chat2APISafeRenderer){
+        const host=document.querySelector("main");
+        window.Chat2APISafeRenderer.renderMarkdown(host,reply.content);
+        view={title:host.textContent.includes("A😀"),
+          cells:[...host.querySelectorAll("th,td")].map(node=>node.textContent),
+          code:[...host.querySelectorAll(".code-block pre code")].map(node=>node.textContent),
+          end:host.textContent.includes("End marker")};
+      }
+      return {before,after:inspect(),status:result.status,cached:cache.content===reply.content&&
+        cache.lastEventId===reply.lastEventId&&cache.requestId===fixture.requestId&&cache.pending===reply.pending,
+        view,inFlight:state.recoveryInFlight.size};
+    }"""
+    fixtures = {
+        status: _interleaved_replay_fixture(tmp_path / status, status,
+            prefix="A😀\n\n| Item | Count |\n| --- | --- |\n",
+            worker_suffix="| Apple | 2 |\n",
+            tail="\n```python\nprint(7)\n```\n\nEnd marker")
+        for status in ("running", "recovering")
+    }
+    origin = "https://webchat-journal-replay-fixture.invalid"
+    base = origin + "/api/user/chat/requests/" + REQUEST_ID
+    with sync_playwright() as playwright:
+        for engine_name in ("chromium", "firefox", "webkit"):
+            browser = getattr(playwright, engine_name).launch(
+                headless=True, args=["--no-sandbox"] if engine_name == "chromium" else [],
+            )
+            try:
+                for status, fixture in fixtures.items():
+                    context = browser.new_context()
+                    try:
+                        page = context.new_page()
+                        phase = "first"
+                        calls = []
+
+                        def route_fixture(route):
+                            req = route.request
+                            if req.url == origin + "/" and req.is_navigation_request():
+                                return route.fulfill(status=200, content_type="text/html", body="<main></main>")
+                            if req.method != "GET" or not req.url.startswith(base + "/"):
+                                return route.abort()
+                            calls.append((phase, req.url, req.headers.get("last-event-id")))
+                            if phase == "first" and req.url == base + f"/events?after={fixture['cursor']}":
+                                return route.fulfill(status=200, content_type="text/event-stream", body=fixture["sse"])
+                            if phase == "final" and req.url == base + f"/events?after={fixture['terminalCursor']}":
+                                return route.fulfill(status=503, body="")
+                            if req.url == base + "/recovery":
+                                # First transport interruption is an explicit test fault.
+                                # Final owner snapshot is the actual FastAPI GET result.
+                                data = "{" if phase == "first" else json.dumps(fixture["completed"])
+                                return route.fulfill(status=200, content_type="application/json", body=data)
+                            return route.abort()
+
+                        page.route("**/*", route_fixture)
+                        page.goto(origin + "/")
+                        page.add_script_tag(path=str(root / "chat_stream_recovery_v1.js"))
+                        assert page.evaluate(exercise, {"source": source, "fixture": fixture, "seed": True})
+                        page.reload()
+                        page.add_script_tag(path=str(root / "chat_stream_recovery_v1.js"))
+                        interrupted = page.evaluate(exercise, {"source": source, "fixture": fixture, "seed": False})
+                        phase = "final"
+                        page.reload()
+                        page.add_script_tag(path=str(root / "chat_stream_recovery_v1.js"))
+                        page.add_script_tag(path=str(root / "chat_renderer_v2.js"))
+                        completed = page.evaluate(exercise, {"source": source, "fixture": fixture, "seed": False})
+                        initial = {"identity": True, "content": fixture["prefix"], "cursor": fixture["cursor"],
+                                   "pending": True, "provisional": False}
+                        recovered = {**initial, "content": fixture["final"], "cursor": fixture["terminalCursor"]}
+                        assert interrupted == {"before": initial, "after": recovered, "status": "recovery_unavailable",
+                                               "cached": True, "view": None, "inFlight": 0}, (engine_name, status, interrupted)
+                        assert completed == {"before": recovered, "after": {**recovered, "pending": False},
+                                             "status": "completed", "cached": True, "inFlight": 0,
+                                             "view": {"title": True, "cells": ["Item", "Count", "Apple", "2"],
+                                                      "code": ["print(7)"], "end": True}}, (engine_name, status, completed)
+                        assert calls == [
+                            ("first", base + f"/events?after={fixture['cursor']}", str(fixture["cursor"])),
+                            ("first", base + "/recovery", None),
+                            ("final", base + f"/events?after={fixture['terminalCursor']}", str(fixture["terminalCursor"])),
+                            ("final", base + "/recovery", None),
+                        ], (engine_name, status, calls)
+                    finally:
+                        context.close()
+            finally:
+                browser.close()
