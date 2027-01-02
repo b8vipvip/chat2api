@@ -1336,3 +1336,79 @@ def test_late_terminal_preview_survives_real_browser_reload(tmp_path, monkeypatc
                     context.close()
             finally:
                 browser.close()
+
+
+@pytest.mark.parametrize("status,compacted,mode", [
+    ("running", True, True), ("recovering", True, True), ("recovering", False, True),
+    ("running", True, False), ("recovering", True, False), ("recovering", False, False),
+])
+@pytest.mark.parametrize("archive", ["durable partial 😀 archived suffix", "durable"])
+def test_replay_matches_get_for_existing_archive_checkpoint(tmp_path, monkeypatch, status, compacted, mode, archive):
+    """Actual retained SQLite frames shouldn't hide a longer owner checkpoint."""
+    import asyncio
+    import json
+    from fastapi import Request, Response
+    import app.web_chat_event_journal_v1 as journal_module
+
+    if compacted:
+        monkeypatch.setattr(journal_module, "_MAX_EVENTS_PER_REQUEST", 1)
+    journal = journal_module.WebChatEventJournal(tmp_path)
+    asyncio.run(journal.open())
+    first = asyncio.run(journal.append_worker_event(
+        REQUEST_ID, OWNER_KEY, {"type": "chat.delta", "delta": "durable "},
+    ))
+    last = asyncio.run(journal.append_worker_event(
+        REQUEST_ID, OWNER_KEY, {"type": "chat.delta", "delta": "partial"},
+    ))
+    page = asyncio.run(journal.events_after(REQUEST_ID, OWNER_KEY, 0))
+    assert (page["first_event_id"] == last) is compacted
+    assert first < last
+    app, _, _ = make_fixture()
+    app.state.web_chat_event_journal = journal
+    row = app.state.telemetry.get_archived(REQUEST_ID)
+    row.update(status=status, web_chat_mode=mode, response_text_provisional=archive,
+               response_text_provisional_unverified=True,
+               response_text="not available as a formal response")
+    app.state.telemetry.get = app.state.telemetry.get_archived
+    if status == "recovering":
+        app.state.broker.requests.clear()
+    base = f"/api/user/chat/requests/{REQUEST_ID}"
+    with TestClient(app) as client:
+        client.cookies.set(USER_SESSION_COOKIE, "other")
+        assert client.get(base + "/recovery").status_code == 404
+        assert client.get(base + "/events").status_code == 404
+        client.cookies.set(USER_SESSION_COOKIE, "owner")
+        active = client.get(base + "/recovery")
+        assert active.status_code == 200
+        eligible = status == "recovering" or mode
+        expected = max(archive, "durable partial", key=len) if eligible else "durable partial"
+        if eligible:
+            assert active.json()["partial_text"] == expected
+            assert active.json()["partial_text_unverified"] is True
+        else:
+            assert not active.json().get("partial_text")
+        assert active.json()["response_text"] == ""
+        assert active.json()["response_text_available"] is False
+        assert active.json()["terminal"] is False
+
+    endpoint = next(route.endpoint for route in app.routes
+                    if getattr(route, "path", None) == "/api/user/chat/requests/{request_id}/events")
+
+    async def first_frame():
+        request = Request({"type": "http", "method": "GET", "path": base + "/events",
+            "headers": [(b"cookie", f"{USER_SESSION_COOKIE}=owner".encode())], "app": app})
+        stream = await endpoint(REQUEST_ID, request, Response(), after=0, last_event_id=None)
+        try:
+            return await anext(stream.body_iterator)
+        finally:
+            await stream.body_iterator.aclose()
+
+    frame = asyncio.run(first_frame())
+    event = "replay.reset" if compacted else "recovery.partial.snapshot"
+    assert f"id: {last - 1 if compacted else first}\nevent: {event}" in frame
+    body = json.loads(next(line[6:] for line in frame.splitlines() if line.startswith("data: ")))
+    assert body["partial_text_unverified"] is True
+    assert body["partial_text"] == expected
+    assert "response_text" not in body and body.get("terminal") is not True
+    assert row["status"] == status
+    assert asyncio.run(journal.snapshot(REQUEST_ID, OWNER_KEY))["terminal_status"] == ""
