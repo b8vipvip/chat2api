@@ -609,7 +609,7 @@ def test_owner_journal_replay_preserves_mixed_content_across_browser_reload(tmp_
                 browser.close()
 
 
-def _compacted_reference_fixture(tmp_path, monkeypatch, status, *, aliases=False):
+def _compacted_reference_fixture(tmp_path, monkeypatch, status, *, aliases=False, archive=None):
     """Capture owner GET and first reset frame with the request still active."""
     import asyncio
     import json
@@ -646,6 +646,8 @@ def _compacted_reference_fixture(tmp_path, monkeypatch, status, *, aliases=False
     app.state.web_chat_event_journal = journal
     row = app.state.telemetry.get_archived(REQUEST_ID)
     row["status"] = status
+    if archive is not None:
+        row.update(response_text_provisional=archive, response_text_provisional_unverified=True)
     app.state.telemetry.get = app.state.telemetry.get_archived
     if status == "recovering":
         app.state.broker.requests.clear()
@@ -761,10 +763,12 @@ def test_bodyless_active_reference_poll_is_mode_and_evidence_bound(tmp_path, mod
         assert payload["references"][0]["id"] == "turn0search0"
 
 
-@pytest.mark.parametrize("aliases,tool_event", [(False, False), (True, False), (True, True)],
-                         ids=["single-id", "two-aliases", "tool-event-alias"])
-def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path, monkeypatch, aliases, tool_event):
-    """Actual owner references survive recovery without actionable unverified links."""
+@pytest.mark.parametrize("aliases,tool_event,archive", [
+    (False, False, None), (True, False, None), (True, True, None),
+    (False, False, "durable partial 😀 archived suffix"),
+], ids=["single-id", "two-aliases", "tool-event-alias", "archive-checkpoint"])
+def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path, monkeypatch, aliases, tool_event, archive):
+    """Actual owner references and archived checkpoints survive recovery and reload."""
     import asyncio
     import json
     from pathlib import Path
@@ -835,6 +839,11 @@ def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path
       api.renderMessages();
       const cache=JSON.parse(localStorage.getItem(state.storageKey))[0].messages[0];
       const body=document.querySelector(".message-body");
+      if(reply.pending && fixture.archive){
+        if(!body.textContent.includes(fixture.archive))throw Error("unverified archived checkpoint not visible");
+        if(cache.content!==fixture.archive || cache.lastEventId!==reply.lastEventId ||
+           cache.provisionalRecoveryText!==true) throw Error("archived checkpoint not persisted with provenance");
+      }
       const view={unverified:body.textContent.includes("未确认完整"),
         inline:[...body.querySelectorAll("a.inline-citation")].map(a=>[a.textContent,a.href]),
         standalone:[...body.querySelectorAll("a.message-tool-reference")].map(a=>[a.textContent,a.href]),
@@ -855,7 +864,9 @@ def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path
     fixtures = {}
     for status in ("running", "recovering"):
         journal, app, row, payload, snapshot, frame, _ = _compacted_reference_fixture(
-            tmp_path / status, monkeypatch, status, aliases=aliases)
+            tmp_path / status, monkeypatch, status, aliases=aliases, archive=archive)
+        if archive is not None:
+            assert payload["partial_text"] == archive
         final_text = "Reference answer \uE200cite\uE202turn0search0\uE201"
         if aliases:
             final_text += " again \uE200cite\uE202turn0search1\uE201 and \uE200cite\uE202turn0search0\uE202turn0search1\uE201"
@@ -868,7 +879,7 @@ def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path
         assert final["terminal"] is True and final["response_text"] == final_text
         assert final["references"] == snapshot["references"]
         fixtures[status] = {"requestId": REQUEST_ID, "active": payload, "reset": frame,
-                            "final": final, "resetCursor": payload["last_event_id"] - 1,
+                            "final": final, "resetCursor": payload["last_event_id"] - 1, "archive": archive,
                             "refs": [[r["id"], r["title"], r["url"], r.get("ids", [])] for r in snapshot["references"]]}
         if tool_event:
             ref = {k: v for k, v in final["references"][0].items() if k != "ids"}
@@ -931,10 +942,16 @@ def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path
                             page.reload()
                             for name in ("chat_stream_recovery_v1.js", "chat_renderer_v2.js"):
                                 page.add_script_tag(path=str(root / name))
+                            if archive is not None:
+                                # Render the actual persisted pending row before
+                                # allowing the later owner-confirmed final GET.
+                                reloaded_preview = page.evaluate(exercise, {**args, "reload": True, "readOnly": True})
+                                assert reloaded_preview["after"] == first["after"]
+                                assert reloaded_preview["view"] == first["view"]
                             final = page.evaluate(exercise, {**args, "reload": True})
                             initial = {"identity": True, "body": "", "cursor": 0, "pending": True,
                                        "provisional": False, "refs": []}
-                            retained = {**initial, "body": "durable partial", "cursor": cursor,
+                            retained = {**initial, "body": archive or "durable partial", "cursor": cursor,
                                         "provisional": True, "refs": fixture["refs"]}
                             assert first == {"before": initial, "after": retained, "status": "invalid_response",
                                              "view": {"unverified": True, "inline": [], "standalone": [], "links": 0,
