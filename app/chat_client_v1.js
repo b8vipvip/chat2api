@@ -9083,6 +9083,13 @@
       if (operation === "save-worker" && requestId && typeof root === "string" && root) {
         const text = boundedInterruptedText(root);
         if (text) {
+          // A transient journal read failure may return a shorter archive
+          // prefix after a concurrent same-request owner read already saved
+          // the longer checkpoint. Retain only that exact persisted prefix
+          // relationship; never join divergent representations, change
+          // terminal status, or extend the older preview's expiry.
+          const previous = rows.find(row => matches(row) && row.source === "worker-journal");
+          if (previous && previous.text.length > text.length && previous.text.startsWith(text)) return true;
           keep.push({owner,scope:state.storageKey,conversationId,requestId,text,
             source:"worker-journal",until:now+1800000});
           workerPreviewAdded = true;
@@ -9110,7 +9117,7 @@
       }
       if (keep.length) sessionStorage.setItem(previewCacheKey,JSON.stringify(keep.slice(-4)));
       else sessionStorage.removeItem(previewCacheKey);
-      // Only acknowledge a Worker preview after the tab-local write succeeds.
+      // A new Worker preview is acknowledged only after its tab-local write succeeds.
       if (workerPreviewAdded) return true;
     } catch (_) { /* Private browsing or quota denial must not break streaming. */ }
     return "";
