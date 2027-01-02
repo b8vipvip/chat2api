@@ -8150,12 +8150,19 @@
         if (!sameRecovery() || !update || update.request_id !== assistant.requestId || update.assistant_message_id !== assistant.id) return;
         if (Array.isArray(update.references)) applyMessageReferences(assistant, update.references);
         assistant.recoveryStatus = String(update.status || "recovering").slice(0, 40);
-        // A bodyless active GET reports the journal head, not events that
-        // this client has consumed. Keep the existing delivery cursor so a
-        // later replay can fetch those missing deltas. Terminal snapshots
-        // and explicit provisional checkpoints retain their existing rules.
+        // A journal head is not the consumed delivery cursor. When this
+        // pending reply has canonical text paired with a positive cursor,
+        // retain both through a polling outage: an unverified GET preview
+        // must not replace that prefix and cause later replay to skip it.
+        // Replies without a consumed canonical prefix retain their existing
+        // provisional checkpoint rules; verified terminal snapshots still
+        // replace the body below.
+        const hasConsumedCanonicalPrefix = assistant.pending === true &&
+          assistant.provisionalRecoveryText !== true &&
+          typeof assistant.content === "string" && assistant.content.length > 0 &&
+          Number.isSafeInteger(assistant.lastEventId) && assistant.lastEventId > 0;
         const cursorEvidence = update.terminal === true ||
-          (update.partial_text_unverified === true &&
+          (!hasConsumedCanonicalPrefix && update.partial_text_unverified === true &&
             typeof update.partial_text === "string" && update.partial_text.length > 0);
         if (cursorEvidence && Number.isSafeInteger(update.last_event_id)
             && update.last_event_id > Number(assistant.lastEventId || 0)) {
@@ -8174,7 +8181,7 @@
         } else if (update.status === "stalled" && update.terminal === true
             && typeof update.partial_text === "string" && update.partial_text) {
           assistant.content = limitAssistantText(update.partial_text);
-        } else if (update.partial_text_unverified === true && typeof update.partial_text === "string") {
+        } else if (!hasConsumedCanonicalPrefix && update.partial_text_unverified === true && typeof update.partial_text === "string") {
           // Polling and SSE replay share the same provisional-text rule:
           // only exact prefix growth may change what is already shown, and
           // canonical delivery must replace that provisional text, not append.
