@@ -1565,7 +1565,7 @@ const api=vm.runInNewContext(fs.readFileSync("app/chat_stream_recovery_v1.js","u
 
 
 def test_failed_request_duration_survives_browser_reload(tmp_path, monkeypatch):
-    """Actual failed terminal replay preserves the archived header and distinct preview."""
+    """Replay and direct SSE fallback use durable owner timing in all three browsers."""
     from pathlib import Path
     from playwright.sync_api import sync_playwright
 
@@ -1618,15 +1618,22 @@ def test_failed_request_duration_survives_browser_reload(tmp_path, monkeypatch):
         function submitNativeInteraction(){throw Error("unexpected interaction");}
         function resizeComposer(){}
         function saveHistory(){persistHistorySnapshot();}
-        return {loadHistory,recoverPendingMessage,renderMessages,interruptedTextCache};
+        return {loadHistory,recoverPendingMessage,reconcileServerFallbackTerminal,renderMessages,interruptedTextCache};
       `)(state,recoveryWindow,msg=>{throw Error("unexpected warning "+msg);});
       if(reload)state.conversations=api.loadHistory();
       else state.conversations=[{id:"conversation",updatedAt:"2027-01-02T02:10:00Z",
         messages:[{id:"message_fixture_550",role:"assistant",requestId:fixture.requestId,
           createdAt:"2027-01-02T02:10:00Z", startedAt:"2027-01-02T02:10:00Z",
-          content:"",pending:true,recoveryStatus:"recovering",lastEventId:0}]}];
+          content:fixture.direct?fixture.fallback:"",pending:!fixture.direct,
+          recoveryStatus:fixture.direct?"error":"recovering",lastEventId:0,
+          ...(fixture.direct?{finishedAt:"2027-01-02T02:10:01Z"}:{})}]}];
       const row=state.conversations[0],reply=row.messages[0];
-      const result=reload?{status:reply.recoveryStatus}:await api.recoverPendingMessage(row,reply);
+      let result;
+      if(reload)result={status:reply.recoveryStatus};
+      else if(fixture.direct){
+        await api.reconcileServerFallbackTerminal(row,reply);
+        result={status:reply.recoveryStatus};
+      }else result=await api.recoverPendingMessage(row,reply);
       api.renderMessages();
       const saved=JSON.parse(localStorage.getItem(state.storageKey))[0].messages[0];
       const body=document.querySelector(".message-body");
@@ -1645,8 +1652,13 @@ def test_failed_request_duration_survives_browser_reload(tmp_path, monkeypatch):
         verified:body.hasAttribute("data-chat2api-native-render-finality"),
         inFlight:state.recoveryInFlight.size};
     }"""
-    fixtures = {kind: _failed_terminal_timing_fixture(tmp_path / kind, monkeypatch, kind, "stalled")
-                for kind in ("normal", "compacted")}
+    fixtures = {"normal": _failed_terminal_timing_fixture(tmp_path / "normal", monkeypatch, "normal", "stalled")}
+    for status in ("error", "stalled", "cancelled"):
+        kind = "fallback_" + status
+        fixtures[kind] = {**_failed_terminal_timing_fixture(tmp_path / kind, monkeypatch, "normal", status),
+                          "direct": True}
+    # Compaction changes the module limit; build the ordinary fixtures first.
+    fixtures["compacted"] = _failed_terminal_timing_fixture(tmp_path / "compacted", monkeypatch, "compacted", "stalled")
     origin = "https://webchat-failed-timing-fixture.invalid"
     base = origin + f"/api/user/chat/requests/{REQUEST_ID}"
     with sync_playwright() as playwright:
@@ -1666,7 +1678,12 @@ def test_failed_request_duration_survives_browser_reload(tmp_path, monkeypatch):
                             if req.url == origin + "/" and req.is_navigation_request():
                                 return route.fulfill(status=200, content_type="text/html",
                                     body='<main id="chatScreen"><section id="messages"></section></main>')
-                            if req.method == "GET" and req.url == base + "/events?after=0":
+                            if fixture.get("direct") and req.method == "GET" and req.url == base + "/recovery":
+                                import json
+                                calls.append((req.method, req.url))
+                                return route.fulfill(status=200, content_type="application/json",
+                                    body=json.dumps(fixture["recovery"]))
+                            if not fixture.get("direct") and req.method == "GET" and req.url == base + "/events?after=0":
                                 calls.append((req.method, req.url))
                                 return route.fulfill(status=200, content_type="text/event-stream", body=fixture["body"])
                             unexpected.append((req.method, req.url))
@@ -1680,7 +1697,9 @@ def test_failed_request_duration_survives_browser_reload(tmp_path, monkeypatch):
                         recovered = page.evaluate(exercise, args)
                         assert recovered["header"] == "思考了 37s 2027-01-02 10:00", (engine_name, kind, recovered)
                         assert recovered["id"] == REQUEST_ID and recovered["pending"] is False
-                        assert recovered["status"] == "stalled" and recovered["label"] == "请求停滞"
+                        assert recovered["status"] == fixture["status"]
+                        assert recovered["label"] == {"error": "请求失败", "stalled": "请求停滞",
+                                                      "cancelled": "已取消"}[fixture["status"]]
                         assert recovered["started"] == fixture["start"] and recovered["finished"] == fixture["finish"]
                         assert recovered["saved"] and recovered["body"] == fixture["fallback"]
                         assert recovered["worker"] == fixture["partial"] and recovered["fallbackVisible"]
@@ -1690,7 +1709,8 @@ def test_failed_request_duration_survives_browser_reload(tmp_path, monkeypatch):
                         for name in ("chat_stream_recovery_v1.js", "chat_renderer_v2.js"):
                             page.add_script_tag(path=str(root / name))
                         assert page.evaluate(exercise, {**args, "reload": True}) == recovered, (engine_name, kind)
-                        assert calls == [("GET", base + "/events?after=0")] and unexpected == []
+                        assert calls == [("GET", base + ("/recovery" if fixture.get("direct") else "/events?after=0"))]
+                        assert unexpected == []
                     finally:
                         context.close()
             finally:
