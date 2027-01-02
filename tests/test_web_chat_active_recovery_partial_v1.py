@@ -761,8 +761,9 @@ def test_bodyless_active_reference_poll_is_mode_and_evidence_bound(tmp_path, mod
         assert payload["references"][0]["id"] == "turn0search0"
 
 
-@pytest.mark.parametrize("aliases", [False, True], ids=["single-id", "two-aliases"])
-def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path, monkeypatch, aliases):
+@pytest.mark.parametrize("aliases,tool_event", [(False, False), (True, False), (True, True)],
+                         ids=["single-id", "two-aliases", "tool-event-alias"])
+def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path, monkeypatch, aliases, tool_event):
     """Actual owner references survive recovery without actionable unverified links."""
     import asyncio
     import json
@@ -780,9 +781,7 @@ def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path
         constants,
         client[client.index("  function id("):client.index("  const CLIENT_DIAGNOSTIC_DETAIL_KEYS")],
         client[client.index("  function limitAssistantText("):client.index("  async function syncServerConversations(")],
-        client[client.index("  function appendDelta("):client.index("  class StreamResponseError")],
-        client[client.index("  const messageReferenceRenderSignatures"):client.index("  function githubToolNameFromEvent(")],
-        client[client.index("  function consumeSseFrame("):client.index("  function recoveryStatusLabel(")],
+        client[client.index("  function appendDelta("):client.index("  function recoveryStatusLabel(")],
         client[client.index("  function makeRecoveryController("):client.index("  function assistantMessageForRequest(")],
     ])
     render_source = client[client.index("  function appendTabInterruptedPreview("):client.index("  function syncSidebarNav(")]
@@ -805,7 +804,6 @@ def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path
         function recoveryStatusLabel(status){return status;}
         function createThinkingSummaryNode(){return null;}
         function buildPluginResumeEvidence(){return [];}
-        function renderToolActivity(){}
         function interruptedTextCache(){return "";}
         function reconcileMessageArticles(root,articles){root.replaceChildren(...articles);}
         function ensureNativeSnapshotObserver(){return null;}
@@ -818,7 +816,7 @@ def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path
         function submitNativeInteraction(){throw Error("unexpected interaction");}
         function resizeComposer(){}
         function saveHistory(){persistHistorySnapshot();}
-        return {loadHistory,recoverPendingMessage,renderMessages,citationTextForMessage,serverConversationPayload};
+        return {loadHistory,recoverPendingMessage,renderMessages,citationTextForMessage,serverConversationPayload,applyToolEvent};
       `)(state,recoveryWindow,msg=>{throw Error("unexpected warning "+msg);});
       if(reload)state.conversations=api.loadHistory();
       else state.conversations=[{id:"conversation",updatedAt:"2027-01-02T00:00:01Z",
@@ -831,19 +829,27 @@ def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path
         refs:(reply.references||[]).map(ref=>[ref.id,ref.title,ref.url,ref.ids||[]])});
       const before=inspect();
       const result=readOnly?{status:reply.recoveryStatus}:await api.recoverPendingMessage(row,reply);
+      if(!readOnly && result.status==="completed" && fixture.toolEvent){
+        if(!api.applyToolEvent(reply,fixture.toolEvent))throw Error("valid tool result not applied");
+      }
       api.renderMessages();
       const cache=JSON.parse(localStorage.getItem(state.storageKey))[0].messages[0];
       const body=document.querySelector(".message-body");
       const view={unverified:body.textContent.includes("未确认完整"),
         inline:[...body.querySelectorAll("a.inline-citation")].map(a=>[a.textContent,a.href]),
         standalone:[...body.querySelectorAll("a.message-tool-reference")].map(a=>[a.textContent,a.href]),
-        links:body.querySelectorAll("a").length};
+        links:body.querySelectorAll("a").length,
+        toolStatuses:[...body.querySelectorAll(".message-tool-event-status")].map(el=>el.textContent),
+        referenceHeadings:[...body.querySelectorAll(".message-tool-event-label")].map(el=>el.textContent)};
       const saved=api.serverConversationPayload(row).messages[0];
       return {before,after:inspect(),status:result.status,view,
         copyText:reply.pending?null:api.citationTextForMessage(reply),
         serverRefs:(saved.references||[]).map(ref=>[ref.id,ref.title,ref.url,ref.ids||[]]),
+        serverToolRefs:(saved.toolEvents||[]).map(ev=>[ev.callId,ev.resultId,ev.status,
+          (ev.references||[]).map(ref=>[ref.id,ref.title,ref.url,ref.ids||[]])]),
         cached:cache.requestId===reply.requestId&&cache.pending===reply.pending&&
-          JSON.stringify(cache.references||[])===JSON.stringify(reply.references||[]),
+          JSON.stringify(cache.references||[])===JSON.stringify(reply.references||[])&&
+          JSON.stringify(cache.toolEvents||[])===JSON.stringify(reply.toolEvents||[]),
         inFlight:state.recoveryInFlight.size};
     }"""
     fixtures = {}
@@ -864,6 +870,13 @@ def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path
         fixtures[status] = {"requestId": REQUEST_ID, "active": payload, "reset": frame,
                             "final": final, "resetCursor": payload["last_event_id"] - 1,
                             "refs": [[r["id"], r["title"], r["url"], r.get("ids", [])] for r in snapshot["references"]]}
+        if tool_event:
+            ref = {k: v for k, v in final["references"][0].items() if k != "ids"}
+            ref["id"] = "turn0search1"
+            fixtures[status]["toolEvent"] = {
+                "phase": "result", "tool_name": "browser.search", "call_id": "call-fixture",
+                "result_id": "result-fixture", "status": "completed", "references": [ref],
+            }
     origin = "https://webchat-compacted-reference-fixture.invalid"
     base = origin + "/api/user/chat/requests/" + REQUEST_ID
     with sync_playwright() as playwright:
@@ -924,9 +937,10 @@ def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path
                             retained = {**initial, "body": "durable partial", "cursor": cursor,
                                         "provisional": True, "refs": fixture["refs"]}
                             assert first == {"before": initial, "after": retained, "status": "invalid_response",
-                                             "view": {"unverified": True, "inline": [], "standalone": [], "links": 0},
+                                             "view": {"unverified": True, "inline": [], "standalone": [], "links": 0,
+                                                      "toolStatuses": [], "referenceHeadings": []},
                                              "cached": True, "inFlight": 0,
-                                             "copyText": None, "serverRefs": fixture["refs"]}, (engine_name, status, transport, first)
+                                             "copyText": None, "serverRefs": fixture["refs"], "serverToolRefs": []}, (engine_name, status, transport, first)
                             ref_url = fixture["refs"][0][2]
                             final_row = {**retained, "body": fixture["final"]["response_text"],
                                          "pending": False, "provisional": False}
@@ -934,8 +948,12 @@ def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path
                                 "status": "completed", "cached": True, "inFlight": 0,
                                 "copyText": "Reference answer  [1]" + (" again  [1] and  [1]" if aliases else ""),
                                 "serverRefs": fixture["refs"],
+                                "serverToolRefs": [["call-fixture", "result-fixture", "completed",
+                                    [["turn0search1", "Fixture source", ref_url, []]]]] if tool_event else [],
                                 "view": {"unverified": False, "inline": [["[1]", ref_url]] * (3 if aliases else 1),
                                          "standalone": [["[1] Fixture source", ref_url]],
+                                         "toolStatuses": ["browser · 插件调用 · 已完成"] if tool_event else [],
+                                         "referenceHeadings": ["参考来源"] if tool_event else ["引用来源"],
                                          "links": 4 if aliases else 2}}
                             assert final == expected_final, (engine_name, status, transport, final)
                             # No further recovery or external navigation on a second real reload:
