@@ -1517,7 +1517,7 @@ def _failed_terminal_timing_fixture(tmp_path, monkeypatch, transport, status):
     return {"requestId": REQUEST_ID, "status": status, "event": event,
             "cursor": cursor if event else 0, "body": initial.text,
             "start": start, "finish": finish, "fallback": subsequent.get("fallback_text"),
-            "partial": subsequent["partial_text"]}
+            "partial": subsequent["partial_text"], "recovery": subsequent}
 
 
 @pytest.mark.parametrize("transport,status", [
@@ -1695,3 +1695,24 @@ def test_failed_request_duration_survives_browser_reload(tmp_path, monkeypatch):
                         context.close()
             finally:
                 browser.close()
+
+
+@pytest.mark.parametrize("status", ["error", "stalled", "cancelled"])
+def test_fallback_send_reconciles_actual_owner_archive_timing(tmp_path, monkeypatch, status):
+    """The first SSE fallback and later owner GET must use the same durable times."""
+    import json
+    import os
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    if not shutil.which("node"):
+        pytest.skip("Node.js required for real client send/reconcile path")
+    fixture = _failed_terminal_timing_fixture(tmp_path, monkeypatch, "normal", status)
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        ["node", str(root / "tests/web_chat_fallback_terminal_reconciliation_v1.mjs")],
+        cwd=root, env={**os.environ, "CHAT2API_TEST_FALLBACK_ARCHIVE": json.dumps(fixture["recovery"])},
+        text=True, capture_output=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
