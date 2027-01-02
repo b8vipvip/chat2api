@@ -796,3 +796,95 @@ def test_clipped_provisional_cache_reload_in_chromium_firefox_webkit() -> None:
                     context.close()
             finally:
                 browser.close()
+
+
+def test_canonical_pending_cache_reservation_reload_in_chromium_firefox_webkit() -> None:
+    """Preserve complete consumed bodies across cache pressure and actual reload."""
+    client = (RENDERER.parent / "chat_client_v1.js").read_text(encoding="utf-8")
+    constants = "\n".join(next(line for line in client.splitlines() if line.startswith("  const " + name + " ="))
+                          for name in ("MAX_CONVERSATIONS", "MAX_MESSAGES", "MAX_LOCAL_MESSAGES",
+                                       "MAX_LOCAL_HISTORY_CHARS", "MAX_LOCAL_MESSAGE_CHARS",
+                                       "MAX_ASSISTANT_MESSAGE_CHARS", "MAX_USER_MESSAGE_CHARS",
+                                       "LOCAL_TRUNCATION_NOTICE", "ASSISTANT_TRUNCATION_NOTICE"))
+    source = "\n".join([
+        constants,
+        client[client.index("  function id("):
+               client.index("  const CLIENT_DIAGNOSTIC_DETAIL_KEYS")],
+        client[client.index("  function limitAssistantText("):
+               client.index("  async function syncServerConversations(")],
+        client[client.index("  function appendDelta("):
+               client.index("  function applyToolEvent(")],
+        client[client.index("  function consumeSseFrame("):
+               client.index("  function recoveryStatusLabel(")],
+    ])
+    setup = r"""({source,count})=>{
+      const state={storageKey:"fixture-owner-history",selectedModel:"fixture",conversations:[],
+        activeConversationId:"active",dirtyConversationIds:new Set(),
+        user:{user_id:"fixture-owner"},outboxEntries:new Map()};
+      const api=Function("state","toast",source+"\nreturn {persistHistorySnapshot,LOCAL_TRUNCATION_NOTICE};")
+        (state,msg=>{throw Error("unexpected storage warning: "+msg);});
+      const active={id:"active",updatedAt:"2027-01-02T00:00:02Z",messages:
+        Array.from({length:4},(_,i)=>({id:"full-"+i,role:"assistant",content:"x".repeat(256000),
+          pending:false,recoveryStatus:"completed"}))};
+      const pending=Array.from({length:count},(_,i)=>({
+        id:"pending-"+i,role:"assistant",requestId:"req_fixture_canonical_"+i,
+        content:String(i).repeat(239998)+"😀",pending:true,recoveryStatus:"recovering",lastEventId:7+i
+      }));
+      state.conversations=[active,{id:"recovering",updatedAt:"2027-01-02T00:00:01Z",messages:pending}];
+      const before=JSON.stringify(state.conversations);
+      api.persistHistorySnapshot();
+      const raw=JSON.parse(localStorage.getItem(state.storageKey));
+      const cached=raw.find(row=>row.id==="recovering").messages;
+      return {unchanged:JSON.stringify(state.conversations)===before,
+        exact:cached.length===pending.length&&cached.every((m,i)=>m.content===pending[i].content&&
+          m.requestId===pending[i].requestId&&m.lastEventId===pending[i].lastEventId),
+        ordinaryNotice:raw.find(row=>row.id==="active").messages.some(m=>m.content.endsWith(api.LOCAL_TRUNCATION_NOTICE)),
+        aggregate:raw.flatMap(row=>row.messages).reduce((sum,m)=>sum+m.content.length,0),
+        outboxes:Object.keys(localStorage).filter(key=>key.startsWith(state.storageKey+".pending.v1.")).length};
+    }"""
+    reload = r"""({source,count})=>{
+      const state={storageKey:"fixture-owner-history",selectedModel:"fixture",user:{user_id:"fixture-owner"}};
+      const api=Function("state","toast",source+"\nreturn {loadHistory,consumeSseFrame};")
+        (state,msg=>{throw Error("unexpected storage warning: "+msg);});
+      const messages=api.loadHistory().find(row=>row.id==="recovering").messages;
+      return {count:messages.length,results:messages.map((m,i)=>{
+        const body=String(i).repeat(239998)+"😀";
+        const identity=m.id==="pending-"+i&&m.requestId==="req_fixture_canonical_"+i;
+        const before=m.content===body&&m.lastEventId===7+i&&m.pending===true&&
+          m.recoveryStatus==="recovering"&&m.provisionalRecoveryText!==true;
+        const update=api.consumeSseFrame("id: "+(8+i)+"\nevent: delivery.delta\ndata: "+
+          JSON.stringify({delta:" tail "+i})+"\n\n",m);
+        return {identity,before,after:m.content===body+" tail "+i&&m.lastEventId===8+i&&
+          m.pending===true&&m.provisionalRecoveryText!==true&&!update};
+      }),outbox:state.dirtyConversationIds.has("recovering")};
+    }"""
+    url = "https://webchat-canonical-cache-fixture.invalid/"
+    with sync_playwright() as playwright:
+        for engine_name in ("chromium", "firefox", "webkit"):
+            browser = getattr(playwright, engine_name).launch(
+                headless=True, args=["--no-sandbox"] if engine_name == "chromium" else [],
+            )
+            try:
+                # One body and four independent request bodies (960k) fit the
+                # same 1.2M budget only if ordinary history yields space.
+                for count in (1, 4):
+                    context = browser.new_context()
+                    try:
+                        page = context.new_page()
+                        page.route("**/*", lambda route: route.fulfill(
+                            status=200, content_type="text/html", body="<main>fixture</main>"
+                        ) if route.request.url == url and route.request.is_navigation_request() else route.abort())
+                        page.goto(url)
+                        args = {"source": source, "count": count}
+                        cached = page.evaluate(setup, args)
+                        assert cached == {"unchanged": True, "exact": True, "ordinaryNotice": True,
+                                          "aggregate": 1200000, "outboxes": 0}, (engine_name, count, cached)
+                        page.reload()
+                        result = page.evaluate(reload, args)
+                        assert result == {"count": count, "results": [
+                            {"identity": True, "before": True, "after": True} for _ in range(count)
+                        ], "outbox": False}, (engine_name, count, result)
+                    finally:
+                        context.close()
+            finally:
+                browser.close()
