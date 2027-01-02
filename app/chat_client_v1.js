@@ -8150,7 +8150,14 @@
         if (!sameRecovery() || !update || update.request_id !== assistant.requestId || update.assistant_message_id !== assistant.id) return;
         if (Array.isArray(update.references)) applyMessageReferences(assistant, update.references);
         assistant.recoveryStatus = String(update.status || "recovering").slice(0, 40);
-        if (Number.isSafeInteger(update.last_event_id)
+        // A bodyless active GET reports the journal head, not events that
+        // this client has consumed. Keep the existing delivery cursor so a
+        // later replay can fetch those missing deltas. Terminal snapshots
+        // and explicit provisional checkpoints retain their existing rules.
+        const cursorEvidence = update.terminal === true ||
+          (update.partial_text_unverified === true &&
+            typeof update.partial_text === "string" && update.partial_text.length > 0);
+        if (cursorEvidence && Number.isSafeInteger(update.last_event_id)
             && update.last_event_id > Number(assistant.lastEventId || 0)) {
           assistant.lastEventId = update.last_event_id;
         }

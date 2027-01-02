@@ -2433,3 +2433,67 @@ test("long assistant body cutoff preserves complete UTF-16 characters and a stab
   assert.equal(limitAssistantText(short),short);
   assert.equal(limitAssistantText("x".repeat(assistantLimit+1)),"x".repeat(available)+assistantNotice);
 });
+
+test("bodyless active recovery GET does not skip unconsumed canonical delta on next replay",async()=>{
+  const api=vm.runInNewContext(recoverySource+"\nwindow.Chat2APIStreamRecoveryV1",
+    {window:{},AbortController,TextDecoder,setTimeout,clearTimeout});
+  for(const active of [
+    {status:"queued",phase:"admission"},
+    {status:"running",phase:"generating"},
+    {status:"running",phase:"finalizing"},
+    {status:"running",partial_text_available:true,partial_text_unverified:true,partial_text:""},
+  ]){
+    const assistant={id:"message_poll_cursor_fixture",requestId:"req_poll_cursor_fixture_541",role:"assistant",
+      content:"A😀",pending:true,lastEventId:7};
+    const conversation={id:"fixture-conversation",messages:[assistant]};
+    const state={user:{user_id:"owner"},storageKey:"fixture-owner",conversations:[conversation],recoveryInFlight:new Set()};
+    const calls=[];
+    let round=0,polls=0;
+    const ctx={state,window:{Chat2APIStreamRecoveryV1:{create:config=>api.create({...config,
+      maxDurationMs:1000,pollIntervalMs:250,fetcher:async(url,options)=>{
+        calls.push([round,url,options.method,options.credentials,options.headers["Last-Event-ID"]]);
+        if(url.includes("/events?after=")){
+          if(round===0)return new Response("",{status:503});
+          // The owner journal returns only events after the caller's cursor.
+          const after=Number(new URL(url,"https://fixture.invalid").searchParams.get("after"));
+          const frames=[{id:8,delta:" B"},{id:9,delta:" C"}]
+            .filter(item=>item.id>after).map(item=>"id: "+item.id+"\nevent: delivery.delta\ndata: "+
+              JSON.stringify({delta:item.delta})+"\n\n").join("");
+          return new Response(frames);
+        }
+        assert.ok(url.endsWith("/recovery"));
+        if(round===0&&polls++===0)return new Response(JSON.stringify({request_id:assistant.requestId,
+          terminal:false,active:true,recoverable:true,retry_after_ms:250,
+          last_event_id:9,response_text:"",response_text_available:false,...active}));
+        // The next read cannot settle this request; leave it recoverable.
+        return new Response("{",{status:200});
+      }})}},appendAssistantText:(row,v)=>{row.content=productionLimit(row.content+v);},
+      limitAssistantText:productionLimit,saveHistory(){},currentConversation:()=>conversation,
+      renderMessages(){},resizeComposer(){},applyMessageReferences(){}};
+    const appendStart=source.indexOf("  function appendDelta(");
+    const appendEnd=source.indexOf("  class StreamResponseError",appendStart);
+    const parserStart=source.indexOf("  function consumeSseFrame(");
+    const parserEnd=source.indexOf("  function recoveryStatusLabel(",parserStart);
+    const start=source.indexOf("  function makeRecoveryController(");
+    const end=source.indexOf("  function assistantMessageForRequest(",start);
+    const run=vm.runInNewContext(source.slice(appendStart,appendEnd)+
+      source.slice(parserStart,parserEnd)+source.slice(start,end)+"\nrecoverPendingMessage",ctx);
+    const result=await run(conversation,assistant);
+    assert.equal(result.status,"invalid_response");
+    assert.equal(assistant.content,"A😀");
+    assert.equal(assistant.pending,true);
+    const observed=assistant.lastEventId;
+    round=1;
+    const next=await run(conversation,assistant);
+    assert.equal(observed,7,"bodyless journal head is not a consumed delivery cursor");
+    assert.equal(next.status,"invalid_response");
+    assert.equal(assistant.content,"A😀 B C","both durable unconsumed deltas must be replayed");
+    assert.equal(assistant.lastEventId,9);
+    assert.equal(assistant.pending,true);
+    assert.notEqual(assistant.provisionalRecoveryText,true);
+    assert.equal(state.recoveryInFlight.size,0);
+    assert.ok(calls.every(([,url,method,credentials])=>url.includes(assistant.requestId)&&
+      method==="GET"&&credentials==="same-origin"));
+    assert.ok(calls.some(([r,url,,,header])=>r===1&&url.endsWith("/events?after=7")&&header==="7"));
+  }
+});
