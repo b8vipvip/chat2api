@@ -7898,6 +7898,15 @@
       event?.persistence_pending !== true || event?.partial_text_available !== true ||
       event?.partial_text_unverified !== true || typeof event?.partial_text !== "string"
     )) return false;
+    // Keep a received canonical prefix paired with its consumed cursor.
+    // Later Worker preview events are unverified, not replacement delivery.
+    // They may advance their own validated replay event ID, but a subsequent
+    // canonical delta must still append to the already consumed body.
+    const hasConsumedCanonicalPrefix = assistant.pending === true &&
+      assistant.role === "assistant" && /^req_[A-Za-z0-9_-]{8,120}$/.test(assistant.requestId || "") &&
+      assistant.provisionalRecoveryText !== true &&
+      typeof assistant.content === "string" && assistant.content.length > 0 &&
+      Number.isSafeInteger(assistant.lastEventId) && assistant.lastEventId > 0;
     if (eventId) {
       const previousEventId = Number(assistant.lastEventId || 0);
       if (eventId <= previousEventId) return false;
@@ -7926,7 +7935,7 @@
       return false;
     }
     if (eventName === "recovery.delta") {
-      if (event.partial_text_unverified === true && typeof event.delta === "string") {
+      if (!hasConsumedCanonicalPrefix && event.partial_text_unverified === true && typeof event.delta === "string") {
         const current = String(assistant.content || "");
         // Replay offsets are numeric UTF-16 positions. Missing or malformed
         // legacy offsets cannot establish where a fragment belongs. The
@@ -7965,7 +7974,8 @@
       if (eventName === "recovery.partial.snapshot" && Array.isArray(event.references)) {
         applyMessageReferences(assistant, event.references);
       }
-      if (event.partial_text_unverified === true && typeof event.partial_text === "string") {
+      if ((eventName !== "recovery.partial.snapshot" || !hasConsumedCanonicalPrefix) &&
+          event.partial_text_unverified === true && typeof event.partial_text === "string") {
         const candidate = limitAssistantText(event.partial_text);
         // Worker and delivery snapshots are unverified candidates. Length
         // alone cannot establish identity; extend only the exact visible
