@@ -1092,17 +1092,11 @@ assert.equal(mismatch.children[0].children[0].textContent,"引用链接（未验
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_late_terminal_read_with_journal_unavailable_does_not_shrink_saved_preview(tmp_path, monkeypatch):
-    """Two owner GETs can race: the older read lacks a durable journal suffix."""
+def _late_terminal_preview_fixture(tmp_path, monkeypatch):
+    """Actual owner recovery reads with and without the terminal journal available."""
     import asyncio
-    import json
-    import shutil
-    import subprocess
-    from pathlib import Path
     from app.web_chat_event_journal_v1 import WebChatEventJournal
 
-    if not shutil.which("node"):
-        pytest.skip("Node.js required")
     prefix = "Received A😀"
     full = prefix + " B"
     fallback = "Fixture request failed"
@@ -1137,7 +1131,19 @@ def test_late_terminal_read_with_journal_unavailable_does_not_shrink_saved_previ
         assert payload["partial_text"] == expected and payload["partial_text_unverified"] is True
         assert payload["fallback_text"] == fallback
     assert asyncio.run(journal.snapshot(REQUEST_ID, OWNER_KEY))["terminal_status"] == "error"
+    return short, long
 
+
+def test_late_terminal_read_with_journal_unavailable_does_not_shrink_saved_preview(tmp_path, monkeypatch):
+    """Two owner GETs can race: the older read lacks a durable journal suffix."""
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    if not shutil.which("node"):
+        pytest.skip("Node.js required")
+    short, long = _late_terminal_preview_fixture(tmp_path, monkeypatch)
     script = r"""
 const assert=require("node:assert/strict"),fs=require("node:fs"),vm=require("node:vm");
 const fixture=JSON.parse(fs.readFileSync(0,"utf8"));
@@ -1210,3 +1216,123 @@ const api=vm.runInNewContext(
                             input=json.dumps({"short": short, "long": long}), text=True,
                             capture_output=True, timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_late_terminal_preview_survives_real_browser_reload(tmp_path, monkeypatch):
+    """The actual failed-preview button and fallback reconciliation race in a browser."""
+    import json
+    from pathlib import Path
+    from playwright.sync_api import sync_playwright
+
+    short, long = _late_terminal_preview_fixture(tmp_path, monkeypatch)
+    root = Path(__file__).resolve().parents[1] / "app"
+    client = (root / "chat_client_v1.js").read_text(encoding="utf-8")
+
+    def extract(start, end):
+        return client[client.index(start):client.index(end)]
+
+    source = (extract("  const previewCacheKey =", "  function consumeNativeSseFrame(") +
+              extract("  async function reconcileServerFallbackTerminal(", "  function recoveryStatusLabel("))
+    bootstrap = r"""({source,fixture})=>{
+      const reply={id:"reply",role:"assistant",requestId:fixture.request_id,
+        pending:false,recoveryStatus:"error",content:fixture.fallback_text};
+      const conversation={id:"conversation",messages:[reply]};
+      const state={user:{user_id:"owner"},storageKey:"owner-history",conversations:[conversation]};
+      const notices=[];
+      let waiting=null;
+      window.fixture=Function("state","conversation","reply","toast",source+`
+        function currentConversation(){return conversation;}
+        function limitAssistantText(value){return value;}
+        function saveHistory(){}
+        function renderMessages(){
+          document.getElementById("fallback").textContent=reply.content;
+          const host=document.getElementById("preview");
+          const area=renderFailedRecoveryPreview(conversation,reply);
+          host.replaceChildren(...(area?[area]:[]));
+        }
+        function inspect(){
+          const rows=JSON.parse(sessionStorage.getItem(previewCacheKey)||"[]");
+          const checkpoint=rows.find(row=>row.source==="worker-journal"&&row.owner===state.user.user_id);
+          return {status:reply.recoveryStatus,pending:reply.pending,content:reply.content,
+            worker:interruptedTextCache("read-worker",conversation.id,reply.requestId),
+            native:interruptedTextCache("read",conversation.id,reply.requestId),
+            checkpoint:checkpoint||null,links:document.querySelectorAll("#preview a").length,
+            buttons:document.querySelectorAll("#preview button").length,
+            text:document.getElementById("preview").textContent};
+        }
+        renderMessages();
+        return {begin:()=>reconcileServerFallbackTerminal(conversation,reply),
+          addNative:()=>interruptedTextCache("save",conversation.id,reply.requestId,
+            {tag:"p",text:"independent native preview"}),inspect,
+          changeOwner:()=>{state.user={user_id:"other"};state.storageKey="other-history";renderMessages();}};
+      `)(state,conversation,reply,msg=>notices.push(msg));
+      window.fixture.start=()=>{waiting=window.fixture.begin();};
+      window.fixture.wait=()=>waiting;
+      window.fixture.notices=()=>notices;
+    }"""
+    origin = "https://webchat-terminal-preview-fixture.invalid"
+    endpoint = origin + f"/api/user/chat/requests/{REQUEST_ID}/recovery"
+    html = '<main><div id="fallback"></div><div id="preview"></div></main>'
+    with sync_playwright() as playwright:
+        for engine_name in ("chromium", "firefox", "webkit"):
+            browser = getattr(playwright, engine_name).launch(
+                headless=True, args=["--no-sandbox"] if engine_name == "chromium" else [],
+            )
+            try:
+                context = browser.new_context()
+                try:
+                    page = context.new_page()
+                    calls, delayed, unexpected = [], [], []
+
+                    def route_fixture(route):
+                        req = route.request
+                        if req.url == origin + "/" and req.is_navigation_request():
+                            return route.fulfill(status=200, content_type="text/html", body=html)
+                        if req.url != endpoint or req.method != "GET":
+                            unexpected.append((req.method, req.url))
+                            return route.abort()
+                        calls.append((req.method, req.url))
+                        if len(calls) == 1:
+                            delayed.append(route)
+                            return
+                        if len(calls) == 2:
+                            return route.fulfill(status=200, content_type="application/json", body=json.dumps(long))
+                        return route.abort()
+
+                    page.route("**/*", route_fixture)
+                    page.goto(origin + "/")
+                    page.add_script_tag(path=str(root / "chat_renderer_v2.js"))
+                    args = {"source": source, "fixture": long}
+                    page.evaluate(bootstrap, args)
+                    with page.expect_request(lambda req: req.url == endpoint):
+                        page.evaluate("window.fixture.start()")
+                    page.get_by_role("button", name="查看已保存的未完成正文").click()
+                    page.get_by_text(long["partial_text"], exact=True).wait_for()
+                    page.evaluate("window.fixture.addNative()")
+                    before = page.evaluate("window.fixture.inspect()")
+                    assert before["worker"] == long["partial_text"] and before["buttons"] == 0
+                    assert before["native"] == "independent native preview"
+                    assert len(delayed) == 1
+                    delayed[0].fulfill(status=200, content_type="application/json", body=json.dumps(short))
+                    page.evaluate("window.fixture.wait()")
+                    after = page.evaluate("window.fixture.inspect()")
+                    assert after == before, (engine_name, after, before)
+                    assert after["status"] == "error" and after["pending"] is False
+                    assert after["content"] == long["fallback_text"]
+                    assert "未确认完整" in after["text"] and long["partial_text"] in after["text"]
+                    assert after["links"] == 0
+                    assert page.evaluate("window.fixture.notices()") == []
+                    page.reload()
+                    page.add_script_tag(path=str(root / "chat_renderer_v2.js"))
+                    page.evaluate(bootstrap, args)
+                    assert page.evaluate("window.fixture.inspect()") == before, engine_name
+                    page.evaluate("window.fixture.changeOwner()")
+                    other = page.evaluate("window.fixture.inspect()")
+                    assert other["worker"] == other["native"] == "" and other["checkpoint"] is None
+                    assert long["partial_text"] not in other["text"] and other["buttons"] == 1
+                    assert calls == [("GET", endpoint), ("GET", endpoint)], (engine_name, calls)
+                    assert unexpected == [], (engine_name, unexpected)
+                finally:
+                    context.close()
+            finally:
+                browser.close()
