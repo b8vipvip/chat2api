@@ -1,5 +1,7 @@
 # chat2api 版本契约
 
+- v0.22.548：自有 Web Chat 同owner/scope/conversation/request 的已存未确认失败正文，遇较晚返回的严格旧前缀时保留实际较长检查点，不改其TTL、不拼接分歧；独立原生预览、fallback、请求状态、权限、终态/ACK保持。
+
 - v0.22.547：自有 Web Chat 已验证同URL的消息引用与工具事件引用使用不同ID时，来源卡不重复，依据同一规范URL对齐编号；冲突ID的不同URL不借编号，不改变来源安全、可见事件、请求归属、恢复协议及终态/ACK。
 
 - v0.22.546：自有 Web Chat 已收到的同一安全URL多 citation ID（aliases）在历史同步、缓存、复制及Markdown/rich citation 渲染中保留，原同来源编号去重，冲突别名不猜测，不新增外部引用或访问链接；保持权属、请求、权限及终态/ACK。
