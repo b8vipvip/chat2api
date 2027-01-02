@@ -604,7 +604,18 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                         }
                     else:
                         latest_status = str(latest_row.get("status") or "running").lower()
+                        # The owner GET already exposes a durable archive checkpoint
+                        # during recovery and active Mode 1. Compaction must not
+                        # hide that existing (still unverified) evidence.
+                        archive_partial = (
+                            latest_row.get("response_text_provisional")
+                            if latest_status == "recovering" or (
+                                latest_status == "running" and latest_row.get("web_chat_mode") is True
+                                and not snapshot.get("terminal_status")
+                            ) else None
+                        )
                         partial_text = _best_partial_text(
+                            archive_partial,
                             snapshot.get("delivered_text"),
                             snapshot.get("worker_partial_text"),
                             snapshot.get("native_partial_text"),
@@ -663,6 +674,7 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                         # durable Worker terminal outbox is being reconciled.
                         snapshot = await journal.snapshot(request_id, key_id)
                         partial_text = _best_partial_text(
+                            latest_row.get("response_text_provisional"),
                             snapshot.get("delivered_text"),
                             snapshot.get("worker_partial_text"),
                             snapshot.get("native_partial_text"),
