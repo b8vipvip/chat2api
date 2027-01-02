@@ -890,7 +890,7 @@ def test_canonical_pending_cache_reservation_reload_in_chromium_firefox_webkit()
                 browser.close()
 
 
-def test_bodyless_recovery_poll_cursor_survives_browser_reload() -> None:
+def test_active_recovery_poll_cursor_survives_browser_reload() -> None:
     """Exercise actual browser fetch, recovery callbacks, cache and replay."""
     import json
     from urllib.parse import parse_qs, urlsplit
@@ -940,7 +940,7 @@ def test_bodyless_recovery_poll_cursor_survives_browser_reload() -> None:
       const result=await api.recoverPendingMessage(row,reply);
       const cache=JSON.parse(localStorage.getItem(state.storageKey))[0].messages[0];
       return {before,after:inspect(),status:result.status,cached:cache.content===reply.content&&
-        cache.lastEventId===reply.lastEventId&&cache.requestId===requestId&&cache.pending===true,
+        cache.lastEventId===reply.lastEventId&&cache.requestId===requestId&&cache.pending===reply.pending,
         inFlight:state.recoveryInFlight.size};
     }"""
     origin = "https://webchat-bodyless-recovery-fixture.invalid"
@@ -952,8 +952,14 @@ def test_bodyless_recovery_poll_cursor_survives_browser_reload() -> None:
                 headless=True, args=["--no-sandbox"] if engine_name == "chromium" else [],
             )
             try:
-                for active in ({"status": "queued", "phase": "admission"},
-                               {"status": "running", "phase": "finalizing"}):
+                cases = [
+                    {"status": "queued", "phase": "admission"},
+                    {"status": "running", "phase": "finalizing"},
+                    *({"status": "running", "phase": "generating", "partial_text_available": True,
+                       "partial_text_unverified": True, "partial_text": text}
+                      for text in ("A😀 B", "A😀", "A", "different longer snapshot")),
+                ]
+                for active in cases:
                     context = browser.new_context()
                     phase = "first"
                     polls = 0
@@ -976,6 +982,11 @@ def test_bodyless_recovery_poll_cursor_survives_browser_reload() -> None:
                                              for i, text in ((8, " B"), (9, " C")) if i > after)
                             return route.fulfill(status=200, content_type="text/event-stream", body=frames)
                         if req.url == base + "/recovery":
+                            if phase == "final":
+                                return route.fulfill(status=200, content_type="application/json",
+                                    body=json.dumps({"request_id": request_id, "status": "completed",
+                                        "terminal": True, "response_text_available": True,
+                                        "response_text": "A😀 B C final"}))
                             if phase == "first" and polls == 0:
                                 polls += 1
                                 return route.fulfill(status=200, content_type="application/json",
@@ -996,6 +1007,10 @@ def test_bodyless_recovery_poll_cursor_survives_browser_reload() -> None:
                         page.reload()
                         page.add_script_tag(path=str(root / "chat_stream_recovery_v1.js"))
                         after = page.evaluate(exercise, {"source": source, "reload": True})
+                        phase = "final"
+                        page.reload()
+                        page.add_script_tag(path=str(root / "chat_stream_recovery_v1.js"))
+                        final = page.evaluate(exercise, {"source": source, "reload": True})
                         initial = {"identity": True, "content": "A😀", "cursor": 7,
                                    "pending": True, "provisional": False}
                         recovered = {**initial, "content": "A😀 B C", "cursor": 9}
@@ -1003,12 +1018,17 @@ def test_bodyless_recovery_poll_cursor_survives_browser_reload() -> None:
                                           "cached": True, "inFlight": 0}, (engine_name, active, before)
                         assert after == {"before": initial, "after": recovered, "status": "invalid_response",
                                          "cached": True, "inFlight": 0}, (engine_name, active, after)
+                        assert final == {"before": recovered,
+                                         "after": {**recovered, "content": "A😀 B C final", "pending": False},
+                                         "status": "completed", "cached": True, "inFlight": 0}, (engine_name, active, final)
                         assert calls == [
                             ("first", base + "/events?after=7", "GET", "7"),
                             ("first", base + "/recovery", "GET", None),
                             ("first", base + "/recovery", "GET", None),
                             ("second", base + "/events?after=7", "GET", "7"),
                             ("second", base + "/recovery", "GET", None),
+                            ("final", base + "/events?after=9", "GET", "9"),
+                            ("final", base + "/recovery", "GET", None),
                         ], (engine_name, active, calls)
                     finally:
                         context.close()
