@@ -1429,3 +1429,128 @@ def test_replay_matches_get_for_existing_archive_checkpoint(tmp_path, monkeypatc
     assert "response_text" not in body and body.get("terminal") is not True
     assert row["status"] == status
     assert asyncio.run(journal.snapshot(REQUEST_ID, OWNER_KEY))["terminal_status"] == ""
+
+
+@pytest.mark.parametrize("transport,status", [
+    ("lost_get", "stalled"), ("lost_replay", "stalled"),
+    ("normal", "error"), ("compacted", "error"), ("tail", "error"),
+    ("normal", "cancelled"), ("compacted", "cancelled"), ("tail", "cancelled"),
+    ("normal", "stalled"), ("compacted", "stalled"), ("tail", "stalled"),
+])
+def test_failed_terminal_transports_preserve_durable_request_timing(tmp_path, monkeypatch, transport, status):
+    """Recovering a failed turn preserves actual persisted request times, not reconnect time."""
+    import asyncio
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+    import app.telemetry as telemetry_module
+    import app.web_chat_event_journal_v1 as journal_module
+
+    # Both persistence authorities are real: a private temporary telemetry
+    # archive and the durable SQLite journal. Only account and Broker state
+    # are isolated; no model request or external service is involved.
+    if transport == "compacted":
+        monkeypatch.setattr(journal_module, "_MAX_EVENTS_PER_REQUEST", 1)
+    journal = journal_module.WebChatEventJournal(tmp_path)
+    asyncio.run(journal.open())
+    telemetry = telemetry_module.TelemetryStore(tmp_path)
+    start = "2027-01-02T10:00:00.000+08:00"
+    finish = "2027-01-02T10:00:37.000+08:00"
+    monkeypatch.setattr(telemetry_module, "utc_now", lambda: start)
+    asyncio.run(telemetry.upsert({
+        "request_id": REQUEST_ID, "api_key_id": OWNER_KEY, "status": "running",
+        "web_chat_mode": True, "response_text": "", "response_text_available": False,
+    }))
+    asyncio.run(journal.append_worker_event(
+        REQUEST_ID, OWNER_KEY, {"type": "chat.delta", "delta": "received partial 😀"},
+    ))
+    lost = transport.startswith("lost_")
+    if transport != "lost_replay":
+        asyncio.run(journal.append_terminal(REQUEST_ID, OWNER_KEY, status, "fixture failure"))
+    monkeypatch.setattr(telemetry_module, "utc_now", lambda: finish)
+    if not lost:
+        asyncio.run(telemetry.upsert({
+            "request_id": REQUEST_ID, "status": status, "response_text": "received partial 😀",
+            "response_text_available": False, "web_chat_fallback_text": "system notice",
+            "web_chat_fallback_available": True,
+        }))
+    app, _, _ = make_fixture()
+    app.state.broker.requests.clear()
+    app.state.telemetry = telemetry
+    app.state.web_chat_event_journal = journal
+    base = f"/api/user/chat/requests/{REQUEST_ID}"
+    event = None
+    with TestClient(app) as client:
+        client.cookies.set(USER_SESSION_COOKIE, "other")
+        assert client.get(base + "/recovery").status_code == 404
+        assert client.get(base + "/events").status_code == 404
+        assert telemetry.get_archived(REQUEST_ID)["status"] == ("running" if lost else status)
+        client.cookies.set(USER_SESSION_COOKIE, "owner")
+        if transport == "lost_get":
+            initial = client.get(base + "/recovery")
+            assert initial.status_code == 200
+            body = initial.json()
+        else:
+            cursor = (asyncio.run(journal.snapshot(REQUEST_ID, OWNER_KEY))["last_event_id"]
+                      if transport == "tail" else 0)
+            initial = client.get(base + f"/events?after={cursor}")
+            assert initial.status_code == 200
+            frames = [dict(line.split(": ", 1) for line in block.splitlines() if ": " in line)
+                      for block in initial.text.strip().split("\n\n")]
+            last = frames[-1]
+            event = last["event"]
+            assert event == ("recovery.stalled" if transport == "lost_replay" else
+                             "replay.reset" if transport == "compacted" else
+                             "recovery.terminal" if transport == "tail" else "delivery." + status)
+            body = json.loads(last["data"])
+        # Compare the very first terminal delivery with the exact later GET
+        # after the real persisted failure. Later reconnect must not change
+        # the actual error, body provenance or timestamp.
+        monkeypatch.setattr(telemetry_module, "utc_now", lambda: "2027-01-02T10:10:00+08:00")
+        subsequent = client.get(base + "/recovery").json()
+        assert subsequent["status"] == body["status"] == status
+        assert subsequent["terminal"] is True and subsequent["response_text_available"] is False
+        assert subsequent["partial_text"] == body["partial_text"] == "received partial 😀"
+        assert body["partial_text_unverified"] is True
+        if not lost:
+            assert body["fallback_text_available"] is True and body["fallback_text"] == "system notice"
+        assert subsequent["started_at"] == start and subsequent["finished_at"] == finish
+        assert body.get("started_at") == subsequent["started_at"]
+        assert body.get("finished_at") == subsequent["finished_at"]
+        if event is None:
+            assert body["updated_at"] == subsequent["updated_at"]
+        assert telemetry.get_archived(REQUEST_ID)["finished_at"] == finish
+        assert not app.state.broker.requests
+
+    if shutil.which("node"):
+        # The actual JS recovery controller must carry the archived timestamps
+        # to recoverPendingMessage, which uses them for the message duration.
+        script = r"""
+const assert=require("node:assert/strict"),fs=require("node:fs"),vm=require("node:vm");
+const fixture=JSON.parse(fs.readFileSync(0,"utf8"));
+const api=vm.runInNewContext(fs.readFileSync("app/chat_stream_recovery_v1.js","utf8")+
+  "\nwindow.Chat2APIStreamRecoveryV1",{window:{},AbortController,TextDecoder,setTimeout,clearTimeout});
+(async()=>{
+  const calls=[];
+  const controller=api.create({maxDurationMs:3000,fetcher:async(url,options)=>{
+    calls.push([url,options.method,options.credentials]);
+    return new Response(fixture.body,{status:200});
+  }});
+  const record={request_id:fixture.requestId,assistant_message_id:"fixture_message"};
+  const result=fixture.event?await controller.replay(record,fixture.cursor):await controller.resume(record);
+  assert.equal(result.status,fixture.status);
+  assert.equal(result.terminal,true);
+  assert.equal(result.started_at,fixture.start);
+  assert.equal(result.finished_at,fixture.finish);
+  assert.equal(Date.parse(result.finished_at)-Date.parse(result.started_at),37000);
+  assert.equal(calls.length,1);
+  assert.ok(calls[0][0].includes(fixture.requestId)&&calls[0][1]==="GET"&&calls[0][2]==="same-origin");
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+        result = subprocess.run(["node", "-e", script], cwd=Path(__file__).resolve().parents[1],
+            input=json.dumps({"requestId": REQUEST_ID, "status": status, "event": event,
+                              "cursor": cursor if event else 0, "body": initial.text,
+                              "start": start, "finish": finish}),
+            text=True, capture_output=True, timeout=15)
+        assert result.returncode == 0, result.stdout + result.stderr

@@ -65,6 +65,11 @@ def _terminal_failure_fields(row: dict, snapshot: dict) -> dict:
         "partial_text_unverified": bool(partial),
         "fallback_text": fallback,
         "fallback_text_available": bool(fallback),
+        # Failed responses recovered through a compacted reset or terminal
+        # cursor carry the same archived timing as ordinary delivery and GET.
+        # Never infer a duration from the reconnect or journal event time.
+        "started_at": row.get("recorded_at"),
+        "finished_at": row.get("finished_at"),
     }
 
 
@@ -463,7 +468,9 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                 "partial_text_unverified": bool(partial_text),
                 "last_event_id": last_event_id,
                 "error_code": "request_stalled",
-                "updated_at": updated_at,
+                "updated_at": saved.get("updated_at") or updated_at,
+                "started_at": saved.get("recorded_at"),
+                "finished_at": saved.get("finished_at"),
             }
 
         # A running telemetry row with no Broker state and no durable stalled
@@ -907,6 +914,8 @@ def install_web_chat_recovery_api(app: FastAPI) -> FastAPI:
                         "partial_text": partial_text,
                         "partial_text_available": bool(partial_text),
                         "partial_text_unverified": bool(partial_text),
+                        "started_at": saved.get("recorded_at"),
+                        "finished_at": saved.get("finished_at"),
                     }
                     yield (
                         f"id: {int(snapshot.get('last_event_id') or cursor)}"
