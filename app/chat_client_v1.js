@@ -8146,13 +8146,22 @@
       if (controller.signal.aborted || !sameFailure() || payload?.request_id !== requestId ||
           payload.terminal !== true || !["error","stalled","cancelled"].includes(payload.status)) return;
       const previousStatus = assistant.recoveryStatus, previousText = assistant.content;
+      const previousStart = assistant.startedAt, previousFinish = assistant.finishedAt;
+      // The SSE fallback only closes delivery. Its local receipt time is not
+      // the durable request finish. Use the same owner-verified timestamps as
+      // ordinary recovery, retaining any earlier plugin/tool turn start.
+      const finishedAt = payload.finished_at || payload.finishedAt;
+      if (Number.isFinite(Date.parse(finishedAt))) assistant.finishedAt = finishedAt;
+      if (Number.isFinite(Date.parse(payload.started_at)) && !assistant.toolEvents?.length &&
+          !String(requestId).startsWith("req_plugin_")) assistant.startedAt = payload.started_at;
       const preview = rememberFailedRecoveryPreview(conversation, assistant, payload, owner, storageKey);
       assistant.recoveryStatus = payload.status;
       assistant.provisionalRecoveryText = false;
       if (payload.fallback_text_available === true && typeof payload.fallback_text === "string" && payload.fallback_text) {
         assistant.content = limitAssistantText(payload.fallback_text);
       }
-      if (preview || previousStatus !== assistant.recoveryStatus || previousText !== assistant.content) {
+      if (preview || previousStatus !== assistant.recoveryStatus || previousText !== assistant.content ||
+          previousStart !== assistant.startedAt || previousFinish !== assistant.finishedAt) {
         saveHistory();
         if (currentConversation()?.id === conversation.id) renderMessages();
       }
