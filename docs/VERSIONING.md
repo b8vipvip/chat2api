@@ -1,5 +1,7 @@
 # chat2api 版本契约
 
+- v0.22.552：自有 Web Chat 已提交同请求显式 SSE error 收尾后，同 owner 失败归档通过既有单次 GET 自动恢复已收到的未确认 Worker 原文及真实起止时间，系统notice独立；不重发，不改变权属、外部协议、终态/ACK。
+
 - v0.22.551：自有 Web Chat 首次 SSE 失败 fallback 收尾，同 owner 同请求后续终态 GET 使用已存档合法起止时间（工具/插件开始时间保留），时间独立变化也保存/重绘；不改变请求状态、正文来源、权属、终态/ACK。
 
 - v0.22.550：自有 Web Chat 失败恢复首次 lost-Broker GET/SSE、压缩 reset 及终态游标后的回放保留同 owner 已持久化的请求起止时间，确保恢复耗时与归档一致，不使用重连时间，不改正文/fallback、归属、游标及终态/ACK。
