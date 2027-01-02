@@ -609,7 +609,7 @@ def test_owner_journal_replay_preserves_mixed_content_across_browser_reload(tmp_
                 browser.close()
 
 
-def _compacted_reference_fixture(tmp_path, monkeypatch, status):
+def _compacted_reference_fixture(tmp_path, monkeypatch, status, *, aliases=False):
     """Capture owner GET and first reset frame with the request still active."""
     import asyncio
     import json
@@ -625,6 +625,12 @@ def _compacted_reference_fixture(tmp_path, monkeypatch, status):
     ref_id = asyncio.run(journal.append_worker_event(
         REQUEST_ID, OWNER_KEY, {"type": "chat.references", "references": [reference]},
     ))
+    if aliases:
+        asyncio.run(journal.append_worker_event(
+            REQUEST_ID, OWNER_KEY, {"type": "chat.references", "references": [
+                {**reference, "id": "turn0search1"},
+            ]},
+        ))
     last_id = asyncio.run(journal.append_worker_event(
         REQUEST_ID, OWNER_KEY, {"type": "chat.delta", "delta": "durable partial"},
     ))
@@ -633,6 +639,9 @@ def _compacted_reference_fixture(tmp_path, monkeypatch, status):
     assert ref_id < page["first_event_id"] == last_id
     assert snapshot["references"] and snapshot["references"][0]["id"] == reference["id"]
     assert snapshot["terminal_status"] == ""
+    if aliases:
+        assert len(snapshot["references"]) == 1
+        assert snapshot["references"][0]["ids"] == ["turn0search0", "turn0search1"]
     app, _, _ = make_fixture()
     app.state.web_chat_event_journal = journal
     row = app.state.telemetry.get_archived(REQUEST_ID)
@@ -752,7 +761,8 @@ def test_bodyless_active_reference_poll_is_mode_and_evidence_bound(tmp_path, mod
         assert payload["references"][0]["id"] == "turn0search0"
 
 
-def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path, monkeypatch):
+@pytest.mark.parametrize("aliases", [False, True], ids=["single-id", "two-aliases"])
+def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path, monkeypatch, aliases):
     """Actual owner references survive recovery without actionable unverified links."""
     import asyncio
     import json
@@ -776,7 +786,7 @@ def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path
         client[client.index("  function makeRecoveryController("):client.index("  function assistantMessageForRequest(")],
     ])
     render_source = client[client.index("  function appendTabInterruptedPreview("):client.index("  function syncSidebarNav(")]
-    exercise = r"""async ({source,renderSource,fixture,reload})=>{
+    exercise = r"""async ({source,renderSource,fixture,reload,readOnly=false})=>{
       const state={user:{user_id:"fixture-owner"},storageKey:"fixture-owner-history",selectedModel:"fixture",
         activeConversationId:"conversation",conversations:[],dirtyConversationIds:new Set(),
         outboxEntries:new Map(),recoveryInFlight:new Set(),streaming:false,forceScrollToBottom:false};
@@ -808,7 +818,7 @@ def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path
         function submitNativeInteraction(){throw Error("unexpected interaction");}
         function resizeComposer(){}
         function saveHistory(){persistHistorySnapshot();}
-        return {loadHistory,recoverPendingMessage,renderMessages};
+        return {loadHistory,recoverPendingMessage,renderMessages,citationTextForMessage,serverConversationPayload};
       `)(state,recoveryWindow,msg=>{throw Error("unexpected warning "+msg);});
       if(reload)state.conversations=api.loadHistory();
       else state.conversations=[{id:"conversation",updatedAt:"2027-01-02T00:00:01Z",
@@ -818,9 +828,9 @@ def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path
       const inspect=()=>({identity:reply.id==="message_fixture_545"&&reply.requestId===fixture.requestId,
         body:reply.content,cursor:reply.lastEventId,pending:reply.pending,
         provisional:reply.provisionalRecoveryText===true,
-        refs:(reply.references||[]).map(ref=>[ref.id,ref.title,ref.url])});
+        refs:(reply.references||[]).map(ref=>[ref.id,ref.title,ref.url,ref.ids||[]])});
       const before=inspect();
-      const result=await api.recoverPendingMessage(row,reply);
+      const result=readOnly?{status:reply.recoveryStatus}:await api.recoverPendingMessage(row,reply);
       api.renderMessages();
       const cache=JSON.parse(localStorage.getItem(state.storageKey))[0].messages[0];
       const body=document.querySelector(".message-body");
@@ -828,7 +838,10 @@ def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path
         inline:[...body.querySelectorAll("a.inline-citation")].map(a=>[a.textContent,a.href]),
         standalone:[...body.querySelectorAll("a.message-tool-reference")].map(a=>[a.textContent,a.href]),
         links:body.querySelectorAll("a").length};
+      const saved=api.serverConversationPayload(row).messages[0];
       return {before,after:inspect(),status:result.status,view,
+        copyText:reply.pending?null:api.citationTextForMessage(reply),
+        serverRefs:(saved.references||[]).map(ref=>[ref.id,ref.title,ref.url,ref.ids||[]]),
         cached:cache.requestId===reply.requestId&&cache.pending===reply.pending&&
           JSON.stringify(cache.references||[])===JSON.stringify(reply.references||[]),
         inFlight:state.recoveryInFlight.size};
@@ -836,8 +849,10 @@ def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path
     fixtures = {}
     for status in ("running", "recovering"):
         journal, app, row, payload, snapshot, frame, _ = _compacted_reference_fixture(
-            tmp_path / status, monkeypatch, status)
+            tmp_path / status, monkeypatch, status, aliases=aliases)
         final_text = "Reference answer \uE200cite\uE202turn0search0\uE201"
+        if aliases:
+            final_text += " again \uE200cite\uE202turn0search1\uE201 and \uE200cite\uE202turn0search0\uE202turn0search1\uE201"
         delivery = asyncio.run(journal.append_delivery(REQUEST_ID, OWNER_KEY, final_text))
         asyncio.run(journal.append_delivery_terminal(REQUEST_ID, OWNER_KEY, delivery["text_chars"]))
         row.update(status="completed", response_text=final_text, response_text_available=True)
@@ -848,7 +863,7 @@ def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path
         assert final["references"] == snapshot["references"]
         fixtures[status] = {"requestId": REQUEST_ID, "active": payload, "reset": frame,
                             "final": final, "resetCursor": payload["last_event_id"] - 1,
-                            "refs": [[r["id"], r["title"], r["url"]] for r in snapshot["references"]]}
+                            "refs": [[r["id"], r["title"], r["url"], r.get("ids", [])] for r in snapshot["references"]]}
     origin = "https://webchat-compacted-reference-fixture.invalid"
     base = origin + "/api/user/chat/requests/" + REQUEST_ID
     with sync_playwright() as playwright:
@@ -910,15 +925,28 @@ def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path
                                         "provisional": True, "refs": fixture["refs"]}
                             assert first == {"before": initial, "after": retained, "status": "invalid_response",
                                              "view": {"unverified": True, "inline": [], "standalone": [], "links": 0},
-                                             "cached": True, "inFlight": 0}, (engine_name, status, transport, first)
+                                             "cached": True, "inFlight": 0,
+                                             "copyText": None, "serverRefs": fixture["refs"]}, (engine_name, status, transport, first)
                             ref_url = fixture["refs"][0][2]
-                            assert final == {"before": retained,
-                                "after": {**retained, "body": fixture["final"]["response_text"],
-                                          "pending": False, "provisional": False},
+                            final_row = {**retained, "body": fixture["final"]["response_text"],
+                                         "pending": False, "provisional": False}
+                            expected_final = {"before": retained, "after": final_row,
                                 "status": "completed", "cached": True, "inFlight": 0,
-                                "view": {"unverified": False, "inline": [["[1]", ref_url]],
-                                         "standalone": [["[1] Fixture source", ref_url]], "links": 2}}, (
-                                             engine_name, status, transport, final)
+                                "copyText": "Reference answer  [1]" + (" again  [1] and  [1]" if aliases else ""),
+                                "serverRefs": fixture["refs"],
+                                "view": {"unverified": False, "inline": [["[1]", ref_url]] * (3 if aliases else 1),
+                                         "standalone": [["[1] Fixture source", ref_url]],
+                                         "links": 4 if aliases else 2}}
+                            assert final == expected_final, (engine_name, status, transport, final)
+                            # No further recovery or external navigation on a second real reload:
+                            # verify the complete body and alias set are in durable browser cache.
+                            phase = "persisted"
+                            page.reload()
+                            for name in ("chat_stream_recovery_v1.js", "chat_renderer_v2.js"):
+                                page.add_script_tag(path=str(root / name))
+                            persisted = page.evaluate(exercise, {**args, "reload": True, "readOnly": True})
+                            assert persisted == {**expected_final, "before": final_row}, (
+                                engine_name, status, transport, persisted)
                             expected = [("first", base + "/events?after=0", "0"),
                                         ("first", base + "/recovery", None)]
                             if transport == "get":
