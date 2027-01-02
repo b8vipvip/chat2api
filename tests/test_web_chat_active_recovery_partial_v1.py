@@ -930,3 +930,117 @@ def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path
                             context.close()
             finally:
                 browser.close()
+
+
+def test_owner_reference_aliases_survive_client_history_copy_and_inline_renderer(tmp_path):
+    """One already known source may have multiple durable citation marker IDs."""
+    import asyncio
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+    from app.web_chat_event_journal_v1 import WebChatEventJournal
+
+    if not shutil.which("node"):
+        pytest.skip("Node.js required")
+    journal = WebChatEventJournal(tmp_path)
+    asyncio.run(journal.open())
+    refs = [{"id": "turn0search0", "title": "Fixture source", "url": "https://docs.example.org/source"},
+            {"id": "turn0search1", "title": "Same source", "url": "https://docs.example.org/source"}]
+    for ref in refs:
+        asyncio.run(journal.append_worker_event(REQUEST_ID, OWNER_KEY, {"type": "chat.references", "references": [ref]}))
+    body = "Read \uE200cite\uE202turn0search0\uE201 again \uE200cite\uE202turn0search1\uE201"
+    delivery = asyncio.run(journal.append_delivery(REQUEST_ID, OWNER_KEY, body))
+    asyncio.run(journal.append_delivery_terminal(REQUEST_ID, OWNER_KEY, delivery["text_chars"]))
+    app, _, _ = make_fixture()
+    app.state.web_chat_event_journal = journal
+    row = app.state.telemetry.get_archived(REQUEST_ID)
+    row.update(status="completed", response_text=body, response_text_available=True)
+    app.state.telemetry.get = app.state.telemetry.get_archived
+    with TestClient(app) as client:
+        client.cookies.set(USER_SESSION_COOKIE, "other")
+        assert client.get(f"/api/user/chat/requests/{REQUEST_ID}/recovery").status_code == 404
+        client.cookies.set(USER_SESSION_COOKIE, "owner")
+        response = client.get(f"/api/user/chat/requests/{REQUEST_ID}/recovery").json()
+    assert response["response_text"] == body and response["response_text_available"] is True
+    assert len(response["references"]) == 1
+    assert response["references"][0]["ids"] == ["turn0search0", "turn0search1"]
+    script = r"""
+const assert=require("node:assert/strict"),fs=require("node:fs"),vm=require("node:vm");
+const fixture=JSON.parse(fs.readFileSync(0,"utf8"));
+const s=fs.readFileSync("app/chat_client_v1.js","utf8");
+const r=fs.readFileSync("app/chat_renderer_v2.js","utf8");
+const constants=s.split("\n").filter(line=>["MAX_CONVERSATIONS","MAX_MESSAGES","MAX_LOCAL_MESSAGES",
+  "MAX_LOCAL_HISTORY_CHARS","MAX_LOCAL_MESSAGE_CHARS","MAX_ASSISTANT_MESSAGE_CHARS","MAX_USER_MESSAGE_CHARS",
+  "LOCAL_TRUNCATION_NOTICE","ASSISTANT_TRUNCATION_NOTICE"].some(name=>line.startsWith("  const "+name+" ="))).join("\n");
+const client=vm.runInNewContext(constants+"\n"+s.slice(s.indexOf("  function id("),s.indexOf("  const CLIENT_DIAGNOSTIC_DETAIL_KEYS"))+
+  s.slice(s.indexOf("  function limitAssistantText("),s.indexOf("  async function syncServerConversations("))+
+  "\n({normalizeConversationRow,serverConversationPayload,citationTextForMessage,normalizeToolReferences,toolReferencesEqual})",
+  {state:{selectedModel:"fixture"},URL,window:{location:{origin:"https://fixture.invalid"}}});
+const original={id:"fixture",messages:[{id:"fixture_reply",role:"assistant",requestId:fixture.request_id,
+  pending:false,recoveryStatus:"completed",content:fixture.response_text,references:fixture.references}]};
+const saved=client.serverConversationPayload(client.normalizeConversationRow(original));
+const msg=client.normalizeConversationRow(saved).messages[0];
+assert.equal(msg.references.length,1);
+assert.deepEqual(JSON.parse(JSON.stringify(msg.references[0].ids||[])),["turn0search0","turn0search1"]);
+assert.equal(client.citationTextForMessage(msg),"Read  [1] again  [1]");
+const node=(tag)=>({tag,children:[],appendChild(n){this.children.push(n);},setAttribute(){}});
+const document={createElement:node,createTextNode:text=>({tag:"#text",textContent:text}),baseURI:"https://fixture.invalid/"};
+const renderer=vm.runInNewContext(r.split("\n").filter(line=>line.startsWith("  const CITE_")).join("\n")+"\n"+
+  r.slice(r.indexOf("  function node("),r.indexOf("  const sourcePopoverDocuments"))+
+  r.slice(r.indexOf("  function safeUrl("),r.indexOf("  function appendLink("))+
+  r.slice(r.indexOf("  function safeCitationUrl("),r.indexOf("  function safeMarkdownImageUrl("))+
+  r.slice(r.indexOf("  function appendCitationMarker("),r.indexOf("  function inline(",r.indexOf("  function appendCitationMarker(")))+
+  "\n({normalizeCitationReferences,appendCitationMarker})",{URL,document,window:{location:{origin:"https://fixture.invalid"}}});
+const normalized=renderer.normalizeCitationReferences(msg.references);
+const frame=ids=>"\uE200cite\uE202"+ids.join("\uE202")+"\uE201";
+for(const ids of [["turn0search0"],["turn0search1"],["turn0search0","turn0search1"]]){
+  const host=node("main");renderer.appendCitationMarker(host,frame(ids),normalized);
+  const links=host.children.filter(x=>x.tag==="a");
+  assert.equal(links.length,1,"both aliases refer to the same single card");
+  assert.equal(links[0].href,fixture.references[0].url);
+  assert.equal(links[0].textContent,"[1]");
+  assert.equal(host.children.some(x=>x.className==="citation-unresolved"),false);
+}
+const originalRef=fixture.references[0];
+const one=client.normalizeToolReferences([{...originalRef,ids:["turn0search0"]}]);
+const enriched=client.normalizeToolReferences([...one,originalRef]);
+assert.equal(client.toolReferencesEqual(one,enriched),false,"a newly received alias causes a real update");
+assert.equal(client.toolReferencesEqual(enriched,client.normalizeToolReferences(enriched)),true);
+assert.deepEqual(JSON.parse(JSON.stringify(enriched[0].ids)),originalRef.ids);
+const olderLocal=client.normalizeToolReferences([{...originalRef,id:"turn0search1",ids:undefined},originalRef]);
+assert.equal(olderLocal.length,1);
+assert.deepEqual(JSON.parse(JSON.stringify(olderLocal[0].ids)),["turn0search1","turn0search0"]);
+assert.equal(olderLocal[0].id,"turn0search1");
+assert.equal(client.citationTextForMessage({...msg,references:olderLocal}),"Read  [1] again  [1]");
+const conflicting={id:"turn0search2",ids:["turn0search2","turn0search1"],url:"https://docs.example.org/other",title:"Other source"};
+const ambiguous=client.normalizeToolReferences([...msg.references,conflicting]);
+const host=node("main");
+renderer.appendCitationMarker(host,frame(["turn0search1"]),renderer.normalizeCitationReferences(ambiguous));
+assert.equal(host.children.filter(x=>x.tag==="a").length,0,"ambiguous alias must not choose a different source");
+assert.equal(host.children.some(x=>x.className==="citation-unresolved"),true);
+assert.ok(!client.citationTextForMessage({...msg,references:ambiguous,content:frame(["turn0search1"])}).includes("["));
+const invalid=client.normalizeToolReferences([{...originalRef,ids:["turn0search0","bad id","turn0search1","x".repeat(129)]},
+ {id:"turn0search9",ids:["turn0search9","turn0search8"],url:"javascript:alert(1)"}]);
+assert.equal(invalid.length,1);
+assert.deepEqual(JSON.parse(JSON.stringify(invalid[0].ids)),originalRef.ids);
+const otherUrl=client.normalizeToolReferences([...msg.references,{...originalRef,
+  ids:["turn0search0","turn0search9"],url:"https://docs.example.org/other"}]);
+assert.deepEqual(JSON.parse(JSON.stringify(otherUrl[0].ids)),originalRef.ids);
+const richWindow={location:{origin:"https://fixture.invalid"}};
+vm.runInNewContext(r,{URL,document,window:richWindow});
+const rich=richWindow.Chat2APISafeRenderer;
+for(const part of [{type:"citation",id:"turn0search1",url:originalRef.url},
+                   {type:"citation",url:originalRef.url}]){
+  const main=node("main");rich.renderRichBlocks(main,[part],[...msg.references,conflicting].filter(x=>x!==conflicting||
+    part.id===undefined));
+  assert.equal(main.children[0].children[0].className,"inline-citation");
+  assert.equal(main.children[0].children[0].href,originalRef.url);
+}
+const mismatch=node("main");
+rich.renderRichBlocks(mismatch,[{type:"citation",id:"turn0search1",url:"https://docs.example.org/other"}],msg.references);
+assert.equal(mismatch.children[0].children[0].textContent,"引用链接（未验证）：");
+"""
+    result = subprocess.run(["node", "-e", script], cwd=Path(__file__).resolve().parents[1],
+                            input=json.dumps(response), text=True, capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
