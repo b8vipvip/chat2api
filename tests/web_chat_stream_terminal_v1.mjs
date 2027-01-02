@@ -2434,15 +2434,10 @@ test("long assistant body cutoff preserves complete UTF-16 characters and a stab
   assert.equal(limitAssistantText("x".repeat(assistantLimit+1)),"x".repeat(available)+assistantNotice);
 });
 
-test("bodyless active recovery GET does not skip unconsumed canonical delta on next replay",async()=>{
+async function assertCanonicalCursorSurvivesPollFailure(activeCases){
   const api=vm.runInNewContext(recoverySource+"\nwindow.Chat2APIStreamRecoveryV1",
     {window:{},AbortController,TextDecoder,setTimeout,clearTimeout});
-  for(const active of [
-    {status:"queued",phase:"admission"},
-    {status:"running",phase:"generating"},
-    {status:"running",phase:"finalizing"},
-    {status:"running",partial_text_available:true,partial_text_unverified:true,partial_text:""},
-  ]){
+  for(const active of activeCases){
     const assistant={id:"message_poll_cursor_fixture",requestId:"req_poll_cursor_fixture_541",role:"assistant",
       content:"A😀",pending:true,lastEventId:7};
     const conversation={id:"fixture-conversation",messages:[assistant]};
@@ -2462,6 +2457,8 @@ test("bodyless active recovery GET does not skip unconsumed canonical delta on n
           return new Response(frames);
         }
         assert.ok(url.endsWith("/recovery"));
+        if(round===2)return new Response(JSON.stringify({request_id:assistant.requestId,status:"completed",
+          terminal:true,response_text_available:true,response_text:"A😀 B C final"}));
         if(round===0&&polls++===0)return new Response(JSON.stringify({request_id:assistant.requestId,
           terminal:false,active:true,recoverable:true,retry_after_ms:250,
           last_event_id:9,response_text:"",response_text_available:false,...active}));
@@ -2480,12 +2477,13 @@ test("bodyless active recovery GET does not skip unconsumed canonical delta on n
       source.slice(parserStart,parserEnd)+source.slice(start,end)+"\nrecoverPendingMessage",ctx);
     const result=await run(conversation,assistant);
     assert.equal(result.status,"invalid_response");
-    assert.equal(assistant.content,"A😀");
+    assert.equal(assistant.content,"A😀","unverified polling snapshot may not replace the consumed canonical prefix");
     assert.equal(assistant.pending,true);
+    assert.notEqual(assistant.provisionalRecoveryText,true);
     const observed=assistant.lastEventId;
     round=1;
     const next=await run(conversation,assistant);
-    assert.equal(observed,7,"bodyless journal head is not a consumed delivery cursor");
+    assert.equal(observed,7,"active journal head is not a consumed delivery cursor");
     assert.equal(next.status,"invalid_response");
     assert.equal(assistant.content,"A😀 B C","both durable unconsumed deltas must be replayed");
     assert.equal(assistant.lastEventId,9);
@@ -2495,5 +2493,27 @@ test("bodyless active recovery GET does not skip unconsumed canonical delta on n
     assert.ok(calls.every(([,url,method,credentials])=>url.includes(assistant.requestId)&&
       method==="GET"&&credentials==="same-origin"));
     assert.ok(calls.some(([r,url,,,header])=>r===1&&url.endsWith("/events?after=7")&&header==="7"));
+    round=2;
+    const final=await run(conversation,assistant);
+    assert.equal(final.status,"completed");
+    assert.equal(assistant.content,"A😀 B C final");
+    assert.equal(assistant.pending,false);
+    assert.notEqual(assistant.provisionalRecoveryText,true);
+    assert.ok(calls.some(([r,url,,,header])=>r===2&&url.endsWith("/events?after=9")&&header==="9"));
   }
+}
+
+test("bodyless active recovery GET does not skip unconsumed canonical delta on next replay",async()=>{
+  await assertCanonicalCursorSurvivesPollFailure([
+    {status:"queued",phase:"admission"},
+    {status:"running",phase:"generating"},
+    {status:"running",phase:"finalizing"},
+    {status:"running",partial_text_available:true,partial_text_unverified:true,partial_text:""},
+  ]);
+});
+
+test("active unverified polling snapshots cannot replace an already consumed canonical prefix",async()=>{
+  await assertCanonicalCursorSurvivesPollFailure(["A😀 B","A😀","A","different longer snapshot"]
+    .map(partial_text=>({status:"running",phase:"generating",partial_text_available:true,
+      partial_text_unverified:true,partial_text})));
 });
