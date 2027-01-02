@@ -1,5 +1,7 @@
 # chat2api 版本契约
 
+- v0.22.549：自有 Web Chat 同 owner 的现有未确认归档正文在 running Mode1 压缩 reset 与 recovering 普通/压缩 replay 中与 GET 一致保留有界候选，不拼接、不升格为正式正文，保持权限、游标、终态/ACK及非Mode1 running 规则。
+
 - v0.22.548：自有 Web Chat 同owner/scope/conversation/request 的已存未确认失败正文，遇较晚返回的严格旧前缀时保留实际较长检查点，不改其TTL、不拼接分歧；独立原生预览、fallback、请求状态、权限、终态/ACK保持。
 
 - v0.22.547：自有 Web Chat 已验证同URL的消息引用与工具事件引用使用不同ID时，来源卡不重复，依据同一规范URL对齐编号；冲突ID的不同URL不借编号，不改变来源安全、可见事件、请求归属、恢复协议及终态/ACK。
