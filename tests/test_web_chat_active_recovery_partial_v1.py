@@ -609,16 +609,10 @@ def test_owner_journal_replay_preserves_mixed_content_across_browser_reload(tmp_
                 browser.close()
 
 
-@pytest.mark.parametrize("status", ["running", "recovering"])
-@pytest.mark.parametrize("transport", ["get", "reset", "controller"])
-def test_active_compaction_recovers_existing_owner_references(tmp_path, monkeypatch, status, transport):
-    """Compaction and polling must retain already received owner-bound citations."""
+def _compacted_reference_fixture(tmp_path, monkeypatch, status):
+    """Capture owner GET and first reset frame with the request still active."""
     import asyncio
     import json
-    import shutil
-    import subprocess
-    from pathlib import Path
-
     from fastapi import Request, Response
     import app.web_chat_event_journal_v1 as journal_module
 
@@ -659,29 +653,44 @@ def test_active_compaction_recovers_existing_owner_references(tmp_path, monkeypa
         assert payload["response_text_available"] is False and payload["last_event_id"] == last_id
         assert payload["partial_text_unverified"] is True
 
+    # Consume just the actual route's first frame while the request stays
+    # active. Close the isolated iterator without changing request truth.
+    endpoint = next(route.endpoint for route in app.routes
+                    if getattr(route, "path", None) == "/api/user/chat/requests/{request_id}/events")
+
+    async def first_frame():
+        request = Request({"type": "http", "method": "GET", "path": base + "/events",
+            "headers": [(b"cookie", f"{USER_SESSION_COOKIE}=owner".encode())], "app": app})
+        stream = await endpoint(REQUEST_ID, request, Response(), after=0, last_event_id=None)
+        try:
+            return await anext(stream.body_iterator)
+        finally:
+            await stream.body_iterator.aclose()
+
+    frame = asyncio.run(first_frame())
+    assert f"id: {last_id - 1}\nevent: replay.reset" in frame
+    reset = json.loads(next(line[6:] for line in frame.splitlines() if line.startswith("data: ")))
+    assert reset["status"] == status and reset["terminal"] is False
+    assert reset["partial_text_unverified"] is True
+    assert "response_text" not in reset
+    return journal, app, row, payload, snapshot, frame, reset
+
+
+@pytest.mark.parametrize("status", ["running", "recovering"])
+@pytest.mark.parametrize("transport", ["get", "reset", "controller"])
+def test_active_compaction_recovers_existing_owner_references(tmp_path, monkeypatch, status, transport):
+    """Compaction and polling must retain already received owner-bound citations."""
+    import asyncio
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    journal, _, row, payload, snapshot, _, reset = _compacted_reference_fixture(tmp_path, monkeypatch, status)
     if transport == "get":
         assert payload.get("references") == snapshot["references"]
     elif transport == "reset":
-        # Consume just the actual route's first frame while the request stays
-        # active. Close the isolated iterator, rather than falsely terminalize
-        # the request merely to make a test stream stop.
-        endpoint = next(route.endpoint for route in app.routes
-                        if getattr(route, "path", None) == "/api/user/chat/requests/{request_id}/events")
-        async def first_frame():
-            request = Request({"type": "http", "method": "GET", "path": base + "/events",
-                "headers": [(b"cookie", f"{USER_SESSION_COOKIE}=owner".encode())], "app": app})
-            stream = await endpoint(REQUEST_ID, request, Response(), after=0, last_event_id=None)
-            try:
-                return await anext(stream.body_iterator)
-            finally:
-                await stream.body_iterator.aclose()
-        frame = asyncio.run(first_frame())
-        assert f"id: {last_id - 1}\nevent: replay.reset" in frame
-        reset = json.loads(next(line[6:] for line in frame.splitlines() if line.startswith("data: ")))
-        assert reset["status"] == status and reset["terminal"] is False
-        assert reset["partial_text_unverified"] is True
         assert reset.get("references") == snapshot["references"]
-        assert "response_text" not in reset
     else:
         if not shutil.which("node"):
             pytest.skip("Node.js required for exact polling controller")
@@ -741,3 +750,183 @@ def test_bodyless_active_reference_poll_is_mode_and_evidence_bound(tmp_path, mod
     assert bool(payload.get("references")) is expected
     if expected:
         assert payload["references"][0]["id"] == "turn0search0"
+
+
+def test_compacted_owner_references_survive_browser_recovery_and_reload(tmp_path, monkeypatch):
+    """Actual owner references survive recovery without actionable unverified links."""
+    import asyncio
+    import json
+    from pathlib import Path
+    from playwright.sync_api import sync_playwright
+
+    root = Path(__file__).resolve().parents[1] / "app"
+    client = (root / "chat_client_v1.js").read_text(encoding="utf-8")
+    constants = "\n".join(next(line for line in client.splitlines() if line.startswith("  const " + name + " ="))
+                          for name in ("MAX_CONVERSATIONS", "MAX_MESSAGES", "MAX_LOCAL_MESSAGES",
+                                       "MAX_LOCAL_HISTORY_CHARS", "MAX_LOCAL_MESSAGE_CHARS",
+                                       "MAX_ASSISTANT_MESSAGE_CHARS", "MAX_USER_MESSAGE_CHARS",
+                                       "LOCAL_TRUNCATION_NOTICE", "ASSISTANT_TRUNCATION_NOTICE"))
+    source = "\n".join([
+        constants,
+        client[client.index("  function id("):client.index("  const CLIENT_DIAGNOSTIC_DETAIL_KEYS")],
+        client[client.index("  function limitAssistantText("):client.index("  async function syncServerConversations(")],
+        client[client.index("  function appendDelta("):client.index("  class StreamResponseError")],
+        client[client.index("  const messageReferenceRenderSignatures"):client.index("  function githubToolNameFromEvent(")],
+        client[client.index("  function consumeSseFrame("):client.index("  function recoveryStatusLabel(")],
+        client[client.index("  function makeRecoveryController("):client.index("  function assistantMessageForRequest(")],
+    ])
+    render_source = client[client.index("  function appendTabInterruptedPreview("):client.index("  function syncSidebarNav(")]
+    exercise = r"""async ({source,renderSource,fixture,reload})=>{
+      const state={user:{user_id:"fixture-owner"},storageKey:"fixture-owner-history",selectedModel:"fixture",
+        activeConversationId:"conversation",conversations:[],dirtyConversationIds:new Set(),
+        outboxEntries:new Map(),recoveryInFlight:new Set(),streaming:false,forceScrollToBottom:false};
+      const realRecovery=window.Chat2APIStreamRecoveryV1;
+      const recoveryWindow={crypto:window.crypto,location:window.location,
+        Chat2APISafeRenderer:window.Chat2APISafeRenderer,
+        Chat2APIStreamRecoveryV1:{create:options=>realRecovery.create({...options,
+          pollIntervalMs:250,maxDurationMs:10000})}};
+      const api=Function("state","window","toast",source+renderSource+`
+        function currentConversation(){return state.conversations[0];}
+        function $(id){return document.getElementById(id);}
+        function shouldAutoScroll(){return false;}
+        function showOnly(){}
+        function nativeSnapshotForMessage(){return null;}
+        function nativePlaybackOptions(){return null;}
+        function recoveryStatusLabel(status){return status;}
+        function createThinkingSummaryNode(){return null;}
+        function buildPluginResumeEvidence(){return [];}
+        function renderToolActivity(){}
+        function interruptedTextCache(){return "";}
+        function reconcileMessageArticles(root,articles){root.replaceChildren(...articles);}
+        function ensureNativeSnapshotObserver(){return null;}
+        function observeNativeSnapshotArticle(){}
+        function hydrateNativeSnapshotsNearViewport(){}
+        function bindNativeSnapshotScrollPruning(){}
+        function pruneActiveNativeSnapshots(){}
+        function nativeSnapshotCanDeferLayout(){return false;}
+        function nativeSnapshotCanEvict(){return false;}
+        function submitNativeInteraction(){throw Error("unexpected interaction");}
+        function resizeComposer(){}
+        function saveHistory(){persistHistorySnapshot();}
+        return {loadHistory,recoverPendingMessage,renderMessages};
+      `)(state,recoveryWindow,msg=>{throw Error("unexpected warning "+msg);});
+      if(reload)state.conversations=api.loadHistory();
+      else state.conversations=[{id:"conversation",updatedAt:"2027-01-02T00:00:01Z",
+        messages:[{id:"message_fixture_545",role:"assistant",requestId:fixture.requestId,
+          content:"",pending:true,recoveryStatus:"recovering",lastEventId:0}]}];
+      const row=state.conversations[0],reply=row.messages[0];
+      const inspect=()=>({identity:reply.id==="message_fixture_545"&&reply.requestId===fixture.requestId,
+        body:reply.content,cursor:reply.lastEventId,pending:reply.pending,
+        provisional:reply.provisionalRecoveryText===true,
+        refs:(reply.references||[]).map(ref=>[ref.id,ref.title,ref.url])});
+      const before=inspect();
+      const result=await api.recoverPendingMessage(row,reply);
+      api.renderMessages();
+      const cache=JSON.parse(localStorage.getItem(state.storageKey))[0].messages[0];
+      const body=document.querySelector(".message-body");
+      const view={unverified:body.textContent.includes("未确认完整"),
+        inline:[...body.querySelectorAll("a.inline-citation")].map(a=>[a.textContent,a.href]),
+        standalone:[...body.querySelectorAll("a.message-tool-reference")].map(a=>[a.textContent,a.href]),
+        links:body.querySelectorAll("a").length};
+      return {before,after:inspect(),status:result.status,view,
+        cached:cache.requestId===reply.requestId&&cache.pending===reply.pending&&
+          JSON.stringify(cache.references||[])===JSON.stringify(reply.references||[]),
+        inFlight:state.recoveryInFlight.size};
+    }"""
+    fixtures = {}
+    for status in ("running", "recovering"):
+        journal, app, row, payload, snapshot, frame, _ = _compacted_reference_fixture(
+            tmp_path / status, monkeypatch, status)
+        final_text = "Reference answer \uE200cite\uE202turn0search0\uE201"
+        delivery = asyncio.run(journal.append_delivery(REQUEST_ID, OWNER_KEY, final_text))
+        asyncio.run(journal.append_delivery_terminal(REQUEST_ID, OWNER_KEY, delivery["text_chars"]))
+        row.update(status="completed", response_text=final_text, response_text_available=True)
+        with TestClient(app) as client:
+            client.cookies.set(USER_SESSION_COOKIE, "owner")
+            final = client.get(f"/api/user/chat/requests/{REQUEST_ID}/recovery").json()
+        assert final["terminal"] is True and final["response_text"] == final_text
+        assert final["references"] == snapshot["references"]
+        fixtures[status] = {"requestId": REQUEST_ID, "active": payload, "reset": frame,
+                            "final": final, "resetCursor": payload["last_event_id"] - 1,
+                            "refs": [[r["id"], r["title"], r["url"]] for r in snapshot["references"]]}
+    origin = "https://webchat-compacted-reference-fixture.invalid"
+    base = origin + "/api/user/chat/requests/" + REQUEST_ID
+    with sync_playwright() as playwright:
+        for engine_name in ("chromium", "firefox", "webkit"):
+            browser = getattr(playwright, engine_name).launch(
+                headless=True, args=["--no-sandbox"] if engine_name == "chromium" else [],
+            )
+            try:
+                for status, fixture in fixtures.items():
+                    for transport in ("get", "reset"):
+                        context = browser.new_context()
+                        try:
+                            page = context.new_page()
+                            phase = "first"
+                            polls = 0
+                            calls = []
+                            cursor = fixture["active"]["last_event_id"] if transport == "get" else fixture["resetCursor"]
+
+                            def route_fixture(route):
+                                nonlocal polls
+                                req = route.request
+                                if req.url == origin + "/" and req.is_navigation_request():
+                                    return route.fulfill(status=200, content_type="text/html",
+                                        body='<main id="chatScreen"><section id="messages"></section></main>')
+                                if req.method != "GET" or not req.url.startswith(base + "/"):
+                                    return route.abort()
+                                calls.append((phase, req.url, req.headers.get("last-event-id")))
+                                if phase == "first" and req.url == base + "/events?after=0":
+                                    if transport == "reset":
+                                        return route.fulfill(status=200, content_type="text/event-stream", body=fixture["reset"])
+                                    return route.fulfill(status=503, body="")
+                                if phase == "final" and req.url == base + f"/events?after={cursor}":
+                                    return route.fulfill(status=503, body="")
+                                if req.url == base + "/recovery":
+                                    if phase == "final":
+                                        data = json.dumps(fixture["final"])
+                                    elif transport == "get" and polls == 0:
+                                        polls += 1
+                                        data = json.dumps(fixture["active"])
+                                    else:
+                                        data = "{"
+                                    return route.fulfill(status=200, content_type="application/json", body=data)
+                                return route.abort()
+
+                            page.route("**/*", route_fixture)
+                            page.goto(origin + "/")
+                            for name in ("chat_stream_recovery_v1.js", "chat_renderer_v2.js"):
+                                page.add_script_tag(path=str(root / name))
+                            args = {"source": source, "renderSource": render_source, "fixture": fixture, "reload": False}
+                            first = page.evaluate(exercise, args)
+                            phase = "final"
+                            page.reload()
+                            for name in ("chat_stream_recovery_v1.js", "chat_renderer_v2.js"):
+                                page.add_script_tag(path=str(root / name))
+                            final = page.evaluate(exercise, {**args, "reload": True})
+                            initial = {"identity": True, "body": "", "cursor": 0, "pending": True,
+                                       "provisional": False, "refs": []}
+                            retained = {**initial, "body": "durable partial", "cursor": cursor,
+                                        "provisional": True, "refs": fixture["refs"]}
+                            assert first == {"before": initial, "after": retained, "status": "invalid_response",
+                                             "view": {"unverified": True, "inline": [], "standalone": [], "links": 0},
+                                             "cached": True, "inFlight": 0}, (engine_name, status, transport, first)
+                            ref_url = fixture["refs"][0][2]
+                            assert final == {"before": retained,
+                                "after": {**retained, "body": fixture["final"]["response_text"],
+                                          "pending": False, "provisional": False},
+                                "status": "completed", "cached": True, "inFlight": 0,
+                                "view": {"unverified": False, "inline": [["[1]", ref_url]],
+                                         "standalone": [["[1] Fixture source", ref_url]], "links": 2}}, (
+                                             engine_name, status, transport, final)
+                            expected = [("first", base + "/events?after=0", "0"),
+                                        ("first", base + "/recovery", None)]
+                            if transport == "get":
+                                expected.append(("first", base + "/recovery", None))
+                            expected += [("final", base + f"/events?after={cursor}", str(cursor)),
+                                         ("final", base + "/recovery", None)]
+                            assert calls == expected, (engine_name, status, transport, calls)
+                        finally:
+                            context.close()
+            finally:
+                browser.close()
