@@ -1,5 +1,7 @@
 # chat2api 版本契约
 
+- v0.22.550：自有 Web Chat 失败恢复首次 lost-Broker GET/SSE、压缩 reset 及终态游标后的回放保留同 owner 已持久化的请求起止时间，确保恢复耗时与归档一致，不使用重连时间，不改正文/fallback、归属、游标及终态/ACK。
+
 - v0.22.549：自有 Web Chat 同 owner 的现有未确认归档正文在 running Mode1 压缩 reset 与 recovering 普通/压缩 replay 中与 GET 一致保留有界候选，不拼接、不升格为正式正文，保持权限、游标、终态/ACK及非Mode1 running 规则。
 
 - v0.22.548：自有 Web Chat 同owner/scope/conversation/request 的已存未确认失败正文，遇较晚返回的严格旧前缀时保留实际较长检查点，不改其TTL、不拼接分歧；独立原生预览、fallback、请求状态、权限、终态/ACK保持。
