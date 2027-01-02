@@ -3,7 +3,8 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 const source=readFileSync(process.argv[2] || new URL('../app/chat_client_v1.js',import.meta.url),'utf8');
 const archived=process.env.CHAT2API_TEST_FALLBACK_ARCHIVE ? JSON.parse(process.env.CHAT2API_TEST_FALLBACK_ARCHIVE) : null;
-const rid=archived?.request_id || 'req_0123456789abcdef0123456789abcdef';
+const errorArchive=process.env.CHAT2API_TEST_EXPLICIT_ERROR_ARCHIVE ? JSON.parse(process.env.CHAT2API_TEST_EXPLICIT_ERROR_ARCHIVE) : null;
+const rid=archived?.request_id || errorArchive?.request_id || 'req_0123456789abcdef0123456789abcdef';
 const fallback=archived?.fallback_text || 'Chat2API 服务暂时无法完成本次请求。';
 const partial=archived?.partial_text || '```python\nprint("代码验收-478")\n```';
 const terminal={request_id:rid,terminal:true,status:'stalled',partial_text_unverified:true,partial_text:partial,fallback_text_available:true,fallback_text:fallback};
@@ -22,7 +23,7 @@ function setup(payload,scenario={}) {
  const node={classList:{add(){},remove(){}},focus(){},setAttribute(){}};
  const state={voiceActive:false,webChatKeyId:'key-a',webChatScopes:['chat','models'],user:{user_id:'user-a'},storageKey:'scope-a',conversations:[conversation],selectedModel:'model',models:[{id:'model',capabilities:['text']}],pendingImages:[],pendingImagesConversationId:'',pendingFiles:[],pendingFilesConversationId:''};
  if(scenario.missingCollection)delete state.conversations;
- const frames=[`data: ${JSON.stringify({choices:[{delta:{content:fallback}}]})}`, scenario.frame??exactFrame, 'data: [DONE]'];
+ const frames=[scenario.initialFrame??`data: ${JSON.stringify({choices:[{delta:{content:fallback}}]})}`, scenario.frame??exactFrame, 'data: [DONE]'];
  const body=new ReadableStream({start(c){c.enqueue(new TextEncoder().encode(frames.join('\r\n\r\n')+'\r\n\r\n'));c.close();}});
  const cx={state,currentConversation:()=>conversation,window:{Chat2APIStreamRecoveryV1:{createRequestId:()=>rid}},apiJson:async()=>({user:{user_id:'user-a'}}),
   fetch:async(url,opts)=>{calls.push({url,method:opts?.method,credentials:opts?.credentials,cache:opts?.cache});if(url.endsWith('/completions'))return {ok:true,body};assert.equal(url,`/api/user/chat/requests/${rid}/recovery`);if(scenario.mutate)scenario.mutate(state,conversation);if(scenario.throwFetch)throw Error('offline');return {ok:scenario.ok!==false,json:async()=>{if(scenario.late)await new Promise(resolve=>setImmediate(resolve));return payload;}};},
@@ -79,3 +80,48 @@ const toolResult=await tool.run();
 assert.equal(toolResult.message.startedAt,'2027-01-02T09:59:50.000+08:00','preserve plugin/tool start');
 assert.equal(toolResult.message.finishedAt,finish);
 console.log('fallback durable timing, timing-only persistence/render and guarded controls passed');
+
+// The owned server persists a media_storage_error as error before emitting
+// an explicit SSE error envelope (no fallback stop marker). That failure
+// still has same-owner recoverable provisional Worker text in the journal.
+const explicit={initialFrame:'data: '+JSON.stringify({choices:[{delta:{role:'assistant'}}]}),
+ frame:'data: '+JSON.stringify({error:{type:'media_storage_error',message:'fixture archive failure'}}),late:true};
+const failedArchive=errorArchive || {...terminal,status:'error',started_at:start,finished_at:finish,
+ response_text_available:false,fallback_text_available:false,fallback_text:''};
+assert.equal(failedArchive.terminal,true);
+assert.equal(failedArchive.status,'error');
+assert.equal(failedArchive.response_text_available,false);
+assert.equal(failedArchive.fallback_text_available,false);
+const failed=setup(failedArchive,explicit);
+const failure=await failed.run();
+assert.equal(failed.calls.length,2,'explicit SSE error must query the same submitted request once');
+assert.deepEqual(failed.calls.map(c=>c.method),['POST','GET']);
+assert.equal(failed.calls[1].url,`/api/user/chat/requests/${rid}/recovery`);
+assert.equal(failed.calls[1].credentials,'same-origin');
+assert.equal(failed.calls[1].cache,'no-store');
+assert.equal(failure.message.pending,false);
+assert.equal(failure.message.recoveryStatus,'error');
+assert.equal(failure.message.content,'本次请求暂时未能完成。你的消息已保留，请稍后重试；无需切换 API Key 或 Worker。');
+assert.equal(failure.message.startedAt,failedArchive.started_at);
+assert.equal(failure.message.finishedAt,failedArchive.finished_at);
+assert.deepEqual(failed.previews,[{request:rid,owner:'user-a',scope:'scope-a',partial:failedArchive.partial_text}]);
+assert.equal(failure.saved.at(-1).content,failure.message.content);
+assert.ok(!failure.message.content.includes(failedArchive.partial_text),'unverified Worker text is stored independently, never appended to the system notice');
+for(const [name,change,scenario] of [
+ ['wrong request',{request_id:'req_other'},{}],
+ ['nonterminal',{terminal:false},{}],
+ ['completed is not a failed record',{status:'completed',response_text:'not this failure'},{}],
+ ['owner changed',{}, {mutate:s=>s.user={user_id:'different'}}],
+ ['scope changed',{}, {mutate:s=>s.storageKey='scope-b'}],
+ ['changed message',{}, {mutate:(_s,c)=>c.messages.at(-1).requestId='req_new'}],
+ ['http denial',{}, {ok:false}],
+ ['network error',{}, {throwFetch:true}],
+]){
+ const item=setup({...failedArchive,...change},{...explicit,...scenario});
+ const r=await item.run();assert.equal(item.calls.length,2,name);
+ assert.equal(item.previews.length,0,name);
+ assert.equal(r.message.recoveryStatus,'error',name);
+ assert.equal(r.message.content,failure.message.content,name);
+ assert.notEqual(r.message.startedAt,failedArchive.started_at,name);
+}
+console.log('explicit SSE error exact owner archive and 8 negative controls passed');

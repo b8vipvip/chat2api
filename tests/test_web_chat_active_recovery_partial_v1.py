@@ -1431,7 +1431,7 @@ def test_replay_matches_get_for_existing_archive_checkpoint(tmp_path, monkeypatc
     assert asyncio.run(journal.snapshot(REQUEST_ID, OWNER_KEY))["terminal_status"] == ""
 
 
-def _failed_terminal_timing_fixture(tmp_path, monkeypatch, transport, status):
+def _failed_terminal_timing_fixture(tmp_path, monkeypatch, transport, status, *, server_fallback=True):
     """Recovering a failed turn preserves actual persisted request times, not reconnect time."""
     import asyncio
     import json
@@ -1462,9 +1462,12 @@ def _failed_terminal_timing_fixture(tmp_path, monkeypatch, transport, status):
     monkeypatch.setattr(telemetry_module, "utc_now", lambda: finish)
     if not lost:
         asyncio.run(telemetry.upsert({
-            "request_id": REQUEST_ID, "status": status, "response_text": "received partial 😀",
-            "response_text_available": False, "web_chat_fallback_text": "system notice",
-            "web_chat_fallback_available": True,
+            "request_id": REQUEST_ID, "status": status,
+            "response_text": "received partial 😀" if server_fallback else "",
+            "response_text_available": False,
+            **({"web_chat_fallback_text": "system notice", "web_chat_fallback_available": True}
+               if server_fallback else {"response_text_provisional": "received partial 😀",
+                                        "response_text_provisional_unverified": True}),
         }))
     app, _, _ = make_fixture()
     app.state.broker.requests.clear()
@@ -1505,7 +1508,9 @@ def _failed_terminal_timing_fixture(tmp_path, monkeypatch, transport, status):
         assert subsequent["partial_text"] == body["partial_text"] == "received partial 😀"
         assert body["partial_text_unverified"] is True
         if not lost:
-            assert body["fallback_text_available"] is True and body["fallback_text"] == "system notice"
+            assert body["fallback_text_available"] is server_fallback
+            if server_fallback:
+                assert body["fallback_text"] == "system notice"
         assert subsequent["started_at"] == start and subsequent["finished_at"] == finish
         assert body.get("started_at") == subsequent["started_at"]
         assert body.get("finished_at") == subsequent["finished_at"]
@@ -1733,6 +1738,27 @@ def test_fallback_send_reconciles_actual_owner_archive_timing(tmp_path, monkeypa
     result = subprocess.run(
         ["node", str(root / "tests/web_chat_fallback_terminal_reconciliation_v1.mjs")],
         cwd=root, env={**os.environ, "CHAT2API_TEST_FALLBACK_ARCHIVE": json.dumps(fixture["recovery"])},
+        text=True, capture_output=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_explicit_sse_error_recovers_actual_owner_archive(tmp_path, monkeypatch):
+    """A real failed owner record without server fallback remains recoverable after SSE error."""
+    import json
+    import os
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    if not shutil.which("node"):
+        pytest.skip("Node.js required for actual Web Chat send path")
+    fixture = _failed_terminal_timing_fixture(tmp_path, monkeypatch, "normal", "error",
+                                              server_fallback=False)
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        ["node", str(root / "tests/web_chat_fallback_terminal_reconciliation_v1.mjs")],
+        cwd=root, env={**os.environ, "CHAT2API_TEST_EXPLICIT_ERROR_ARCHIVE": json.dumps(fixture["recovery"])},
         text=True, capture_output=True, timeout=20,
     )
     assert result.returncode == 0, result.stdout + result.stderr

@@ -8126,9 +8126,10 @@
     return false;
   }
 
-  // The fallback envelope closes delivery but does not encode the archived
-  // terminal status. Reconcile the exact owner record once, without replay or
-  // redispatch, so a watchdog stall is not presented as a generic failure.
+  // A fallback envelope or explicit SSE error closes delivery but does not
+  // carry the durable request's full failure record. Reconcile the exact
+  // owner record once, without replay or redispatch, retaining any stored
+  // unverified Worker checkpoint separately from the failure notice.
   async function reconcileServerFallbackTerminal(conversation, assistant) {
     const owner = state.user?.user_id, storageKey = state.storageKey;
     const requestId = assistant?.requestId;
@@ -10192,6 +10193,13 @@
           ? assistant.content + "\n\n" + fallback
           : fallback;
         saveHistory();
+        // The owned server persists a terminal archive before emitting an
+        // explicit SSE error (e.g. media storage failure). The error frame
+        // has no Worker checkpoint. Read only this submitted request's
+        // failure record; do not redispatch or treat it as a completed answer.
+        if (requestSubmitted && assistant.requestId === requestId) {
+          void reconcileServerFallbackTerminal(conversation, assistant);
+        }
         toast("请求未能完成：" + error.message);
         return;
       }
