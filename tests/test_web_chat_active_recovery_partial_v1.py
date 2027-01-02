@@ -1431,19 +1431,10 @@ def test_replay_matches_get_for_existing_archive_checkpoint(tmp_path, monkeypatc
     assert asyncio.run(journal.snapshot(REQUEST_ID, OWNER_KEY))["terminal_status"] == ""
 
 
-@pytest.mark.parametrize("transport,status", [
-    ("lost_get", "stalled"), ("lost_replay", "stalled"),
-    ("normal", "error"), ("compacted", "error"), ("tail", "error"),
-    ("normal", "cancelled"), ("compacted", "cancelled"), ("tail", "cancelled"),
-    ("normal", "stalled"), ("compacted", "stalled"), ("tail", "stalled"),
-])
-def test_failed_terminal_transports_preserve_durable_request_timing(tmp_path, monkeypatch, transport, status):
+def _failed_terminal_timing_fixture(tmp_path, monkeypatch, transport, status):
     """Recovering a failed turn preserves actual persisted request times, not reconnect time."""
     import asyncio
     import json
-    import shutil
-    import subprocess
-    from pathlib import Path
     import app.telemetry as telemetry_module
     import app.web_chat_event_journal_v1 as journal_module
 
@@ -1523,6 +1514,25 @@ def test_failed_terminal_transports_preserve_durable_request_timing(tmp_path, mo
         assert telemetry.get_archived(REQUEST_ID)["finished_at"] == finish
         assert not app.state.broker.requests
 
+    return {"requestId": REQUEST_ID, "status": status, "event": event,
+            "cursor": cursor if event else 0, "body": initial.text,
+            "start": start, "finish": finish, "fallback": subsequent.get("fallback_text"),
+            "partial": subsequent["partial_text"]}
+
+
+@pytest.mark.parametrize("transport,status", [
+    ("lost_get", "stalled"), ("lost_replay", "stalled"),
+    ("normal", "error"), ("compacted", "error"), ("tail", "error"),
+    ("normal", "cancelled"), ("compacted", "cancelled"), ("tail", "cancelled"),
+    ("normal", "stalled"), ("compacted", "stalled"), ("tail", "stalled"),
+])
+def test_failed_terminal_transports_preserve_durable_request_timing(tmp_path, monkeypatch, transport, status):
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    fixture = _failed_terminal_timing_fixture(tmp_path, monkeypatch, transport, status)
     if shutil.which("node"):
         # The actual JS recovery controller must carry the archived timestamps
         # to recoverPendingMessage, which uses them for the message duration.
@@ -1549,8 +1559,139 @@ const api=vm.runInNewContext(fs.readFileSync("app/chat_stream_recovery_v1.js","u
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
         result = subprocess.run(["node", "-e", script], cwd=Path(__file__).resolve().parents[1],
-            input=json.dumps({"requestId": REQUEST_ID, "status": status, "event": event,
-                              "cursor": cursor if event else 0, "body": initial.text,
-                              "start": start, "finish": finish}),
+            input=json.dumps(fixture),
             text=True, capture_output=True, timeout=15)
         assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_failed_request_duration_survives_browser_reload(tmp_path, monkeypatch):
+    """Actual failed terminal replay preserves the archived header and distinct preview."""
+    from pathlib import Path
+    from playwright.sync_api import sync_playwright
+
+    root = Path(__file__).resolve().parents[1] / "app"
+    client = (root / "chat_client_v1.js").read_text(encoding="utf-8")
+
+    def extract(start, end):
+        return client[client.index(start):client.index(end)]
+
+    constants = "\n".join(next(line for line in client.splitlines() if line.startswith("  const " + name + " ="))
+                          for name in ("MAX_CONVERSATIONS", "MAX_MESSAGES", "MAX_LOCAL_MESSAGES",
+                                       "MAX_LOCAL_HISTORY_CHARS", "MAX_LOCAL_MESSAGE_CHARS",
+                                       "MAX_ASSISTANT_MESSAGE_CHARS", "MAX_USER_MESSAGE_CHARS",
+                                       "LOCAL_TRUNCATION_NOTICE", "ASSISTANT_TRUNCATION_NOTICE"))
+    source = "\n".join([
+        constants,
+        extract("  function id(", "  const CLIENT_DIAGNOSTIC_DETAIL_KEYS"),
+        extract("  function limitAssistantText(", "  async function syncServerConversations("),
+        extract("  function appendDelta(", "  function recoveryStatusLabel("),
+        extract("  function recoveryStatusLabel(", "  function assistantMessageForRequest("),
+        extract("  function appendTabInterruptedPreview(", "  function syncSidebarNav("),
+        extract("  const previewCacheKey =", "  function consumeNativeSseFrame("),
+    ])
+    exercise = r"""async ({source,fixture,reload})=>{
+      const state={user:{user_id:"owner"},storageKey:"fixture-owner-history",selectedModel:"fixture",
+        activeConversationId:"conversation",conversations:[],dirtyConversationIds:new Set(),
+        outboxEntries:new Map(),recoveryInFlight:new Set(),streaming:false,forceScrollToBottom:false};
+      const realRecovery=window.Chat2APIStreamRecoveryV1;
+      const recoveryWindow={crypto:window.crypto,location:window.location,
+        Chat2APISafeRenderer:window.Chat2APISafeRenderer,
+        Chat2APIStreamRecoveryV1:{create:options=>realRecovery.create({...options,
+          pollIntervalMs:250,maxDurationMs:10000})}};
+      const api=Function("state","window","toast",source+`
+        function currentConversation(){return state.conversations[0];}
+        function $(id){return document.getElementById(id);}
+        function shouldAutoScroll(){return false;}
+        function showOnly(){}
+        function nativeSnapshotForMessage(){return null;}
+        function nativePlaybackOptions(){return null;}
+        function createThinkingSummaryNode(){return null;}
+        function buildPluginResumeEvidence(){return [];}
+        function reconcileMessageArticles(root,articles){root.replaceChildren(...articles);}
+        function ensureNativeSnapshotObserver(){return null;}
+        function observeNativeSnapshotArticle(){}
+        function hydrateNativeSnapshotsNearViewport(){}
+        function bindNativeSnapshotScrollPruning(){}
+        function pruneActiveNativeSnapshots(){}
+        function nativeSnapshotCanDeferLayout(){return false;}
+        function nativeSnapshotCanEvict(){return false;}
+        function submitNativeInteraction(){throw Error("unexpected interaction");}
+        function resizeComposer(){}
+        function saveHistory(){persistHistorySnapshot();}
+        return {loadHistory,recoverPendingMessage,renderMessages,interruptedTextCache};
+      `)(state,recoveryWindow,msg=>{throw Error("unexpected warning "+msg);});
+      if(reload)state.conversations=api.loadHistory();
+      else state.conversations=[{id:"conversation",updatedAt:"2027-01-02T02:10:00Z",
+        messages:[{id:"message_fixture_550",role:"assistant",requestId:fixture.requestId,
+          createdAt:"2027-01-02T02:10:00Z", startedAt:"2027-01-02T02:10:00Z",
+          content:"",pending:true,recoveryStatus:"recovering",lastEventId:0}]}];
+      const row=state.conversations[0],reply=row.messages[0];
+      const result=reload?{status:reply.recoveryStatus}:await api.recoverPendingMessage(row,reply);
+      api.renderMessages();
+      const saved=JSON.parse(localStorage.getItem(state.storageKey))[0].messages[0];
+      const body=document.querySelector(".message-body");
+      const header=document.querySelector(".message-time");
+      const preview=[...document.querySelectorAll(".native-interrupted-preview")]
+        .find(el=>el.textContent.includes(fixture.partial));
+      return {id:reply.requestId,pending:reply.pending,status:result.status,body:reply.content,
+        started:reply.startedAt,finished:reply.finishedAt,
+        header:header.textContent,headerTitle:header.title,
+        label:document.querySelector(".recovery-status").textContent,
+        saved:saved.startedAt===reply.startedAt&&saved.finishedAt===reply.finishedAt&&
+          saved.requestId===reply.requestId&&saved.recoveryStatus===reply.recoveryStatus&&saved.content===reply.content,
+        worker:api.interruptedTextCache("read-worker",row.id,reply.requestId),
+        preview:preview?.textContent||"",fallbackVisible:body.textContent.includes(fixture.fallback),
+        links:document.querySelectorAll(".message-body a,.native-interrupted-preview a").length,
+        verified:body.hasAttribute("data-chat2api-native-render-finality"),
+        inFlight:state.recoveryInFlight.size};
+    }"""
+    fixtures = {kind: _failed_terminal_timing_fixture(tmp_path / kind, monkeypatch, kind, "stalled")
+                for kind in ("normal", "compacted")}
+    origin = "https://webchat-failed-timing-fixture.invalid"
+    base = origin + f"/api/user/chat/requests/{REQUEST_ID}"
+    with sync_playwright() as playwright:
+        for engine_name in ("chromium", "firefox", "webkit"):
+            browser = getattr(playwright, engine_name).launch(
+                headless=True, args=["--no-sandbox"] if engine_name == "chromium" else [],
+            )
+            try:
+                for kind, fixture in fixtures.items():
+                    context = browser.new_context()
+                    try:
+                        page = context.new_page()
+                        calls, unexpected = [], []
+
+                        def route_fixture(route):
+                            req = route.request
+                            if req.url == origin + "/" and req.is_navigation_request():
+                                return route.fulfill(status=200, content_type="text/html",
+                                    body='<main id="chatScreen"><section id="messages"></section></main>')
+                            if req.method == "GET" and req.url == base + "/events?after=0":
+                                calls.append((req.method, req.url))
+                                return route.fulfill(status=200, content_type="text/event-stream", body=fixture["body"])
+                            unexpected.append((req.method, req.url))
+                            return route.abort()
+
+                        page.route("**/*", route_fixture)
+                        page.goto(origin + "/")
+                        for name in ("chat_stream_recovery_v1.js", "chat_renderer_v2.js"):
+                            page.add_script_tag(path=str(root / name))
+                        args = {"source": source, "fixture": fixture, "reload": False}
+                        recovered = page.evaluate(exercise, args)
+                        assert recovered["header"] == "思考了 37s 2027-01-02 10:00", (engine_name, kind, recovered)
+                        assert recovered["id"] == REQUEST_ID and recovered["pending"] is False
+                        assert recovered["status"] == "stalled" and recovered["label"] == "请求停滞"
+                        assert recovered["started"] == fixture["start"] and recovered["finished"] == fixture["finish"]
+                        assert recovered["saved"] and recovered["body"] == fixture["fallback"]
+                        assert recovered["worker"] == fixture["partial"] and recovered["fallbackVisible"]
+                        assert "未确认完整" in recovered["preview"] and fixture["partial"] in recovered["preview"]
+                        assert recovered["links"] == 0 and not recovered["verified"] and recovered["inFlight"] == 0
+                        page.reload()
+                        for name in ("chat_stream_recovery_v1.js", "chat_renderer_v2.js"):
+                            page.add_script_tag(path=str(root / name))
+                        assert page.evaluate(exercise, {**args, "reload": True}) == recovered, (engine_name, kind)
+                        assert calls == [("GET", base + "/events?after=0")] and unexpected == []
+                    finally:
+                        context.close()
+            finally:
+                browser.close()
