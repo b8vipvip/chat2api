@@ -349,3 +349,104 @@ def test_completed_replay_never_exposes_unavailable_archive_text_as_final(
         recovered = client.get(path + "/recovery").json()
         assert recovered["response_text_available"] is formal_available
         assert recovered["response_text"] == (archived if formal_available else "")
+
+
+@pytest.mark.parametrize("status", ["running", "recovering"])
+def test_interleaved_recovery_preview_and_delivery_keep_consumed_canonical_prefix(tmp_path, status):
+    """Actual owner journal replay must not turn a consumed prefix into a preview."""
+    import asyncio
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    from app.web_chat_event_journal_v1 import WebChatEventJournal
+
+    if not shutil.which("node"):
+        pytest.skip("Node.js required for exact client parser check")
+    journal = WebChatEventJournal(tmp_path)
+    asyncio.run(journal.open())
+    # Model an already durably delivered prefix, a later Worker checkpoint,
+    # then the idempotent missing canonical delivery suffix. Only the isolated
+    # journal is used; no real request, model, or provider is contacted.
+    asyncio.run(journal.append_worker_event(
+        REQUEST_ID, OWNER_KEY, {"type": "chat.delta", "delta": "A😀"},
+    ))
+    consumed = asyncio.run(journal.append_delivery(REQUEST_ID, OWNER_KEY, "A😀"))
+    cursor = consumed["chunk_event_ids"][-1]
+    checkpoint = asyncio.run(journal.append_worker_event(
+        REQUEST_ID, OWNER_KEY, {"type": "chat.delta", "delta": " B"},
+    ))
+    delivered = asyncio.run(journal.append_delivery(REQUEST_ID, OWNER_KEY, "A😀 B C"))
+    assert checkpoint > cursor and delivered["chunk_event_ids"][0] > checkpoint
+    terminal_cursor = asyncio.run(journal.append_delivery_terminal(REQUEST_ID, OWNER_KEY, delivered["text_chars"]))
+    app, _, _ = make_fixture()
+    app.state.web_chat_event_journal = journal
+    row = app.state.telemetry.get_archived(REQUEST_ID)
+    row["status"] = status
+    app.state.telemetry.get = app.state.telemetry.get_archived
+    if status == "recovering":
+        app.state.broker.requests.clear()
+    path = f"/api/user/chat/requests/{REQUEST_ID}/events"
+    with TestClient(app) as client:
+        client.cookies.set(USER_SESSION_COOKIE, "other")
+        assert client.get(path + f"?after={cursor}").status_code == 404
+        client.cookies.set(USER_SESSION_COOKIE, "owner")
+        response = client.get(path + f"?after={cursor}")
+    assert response.status_code == 200
+    expected_preview = "recovery.delta" if status == "running" else "recovery.partial.snapshot"
+    assert f"id: {checkpoint}\nevent: {expected_preview}" in response.text
+    assert "event: delivery.delta" in response.text and "event: delivery.completed" in response.text
+    # Execute the production client parser against the exact server response,
+    # starting from the actual already-consumed delivery cursor. The marker
+    # still requires a separate owner GET; this test does not certify completion.
+    script = r"""
+const assert=require("node:assert/strict"),fs=require("node:fs"),vm=require("node:vm");
+const fixture=JSON.parse(fs.readFileSync(0,"utf8"));
+const source=fs.readFileSync("app/chat_client_v1.js","utf8");
+const constants=source.split("\n").filter(line=>line.startsWith("  const MAX_ASSISTANT_MESSAGE_CHARS =")||
+  line.startsWith("  const ASSISTANT_TRUNCATION_NOTICE =")).join("\n");
+const parts=[constants,
+  source.slice(source.indexOf("  function limitAssistantText("),source.indexOf("  function normalizeMessageContent(")),
+  source.slice(source.indexOf("  function appendDelta("),source.indexOf("  class StreamResponseError")),
+  source.slice(source.indexOf("  function consumeSseFrame("),source.indexOf("  function recoveryStatusLabel("))];
+const parse=vm.runInNewContext(parts.join("\n")+"\nconsumeSseFrame",{
+  applyMessageReferences(row,refs){row.references=refs;}
+});
+const row={id:"fixture_reply",role:"assistant",requestId:fixture.requestId,pending:true,
+  content:"A😀",lastEventId:fixture.cursor};
+let terminal=false;
+for(const frame of fixture.sse.split(/\r?\n\r?\n/).filter(Boolean)){
+  terminal=parse(frame,row)||terminal;
+}
+assert.equal(row.content,"A😀 B C","replay must retain the already consumed prefix");
+assert.notEqual(row.provisionalRecoveryText,true);
+assert.equal(row.pending,true);
+assert.equal(row.lastEventId,fixture.terminalCursor);
+assert.equal(terminal,true);
+assert.equal(row.replayTerminalStatus,"completed");
+const frame=(id,event,data)=>"id: "+id+"\nevent: "+event+"\ndata: "+JSON.stringify(data)+"\n\n";
+for(const event of ["recovery.delta","recovery.partial.snapshot"]){
+  const prefix={role:"assistant",requestId:fixture.requestId,pending:true,content:"A😀"};
+  const refs=[{id:"fixture-reference",title:"Fixture source",url:"https://example.invalid/source"}];
+  const payload=event==="recovery.delta"?{delta:" B",offset:3,partial_text_unverified:true}:
+    {partial_text:"A😀 B",partial_text_unverified:true,references:refs};
+  for(const control of [{...prefix,lastEventId:0},{...prefix,lastEventId:fixture.cursor,provisionalRecoveryText:true}]){
+    parse(frame(fixture.cursor+1,event,payload),control);
+    assert.equal(control.content,"A😀 B","no consumed canonical prefix: existing provisional progression");
+    assert.equal(control.provisionalRecoveryText,true);
+  }
+  const canonical={...prefix,lastEventId:fixture.cursor};
+  parse(frame(fixture.cursor+1,event,payload),canonical);
+  assert.equal(canonical.content,"A😀");
+  assert.notEqual(canonical.provisionalRecoveryText,true);
+  assert.equal(canonical.lastEventId,fixture.cursor+1);
+  if(event==="recovery.partial.snapshot")assert.equal(canonical.references[0].id,"fixture-reference");
+}
+"""
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(["node", "-e", script], cwd=root,
+        input=json.dumps({"sse": response.text, "cursor": cursor, "terminalCursor": terminal_cursor,
+                          "requestId": REQUEST_ID}),
+        text=True, capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
