@@ -7298,8 +7298,12 @@
     const eventKeys = new Set(eventReferences.map(item =>
       item.id ? "id:" + item.id : "url:" + item.url
     ));
+    const eventUrls = new Set(eventReferences.map(item => item.url));
+    // A normalized source can carry different marker IDs in the history
+    // and a tool event. Do not render a second card for that exact URL.
     const standalone = references.filter(item =>
-      !eventKeys.has(item.id ? "id:" + item.id : "url:" + item.url)
+      !eventKeys.has(item.id ? "id:" + item.id : "url:" + item.url) &&
+      !eventUrls.has(item.url)
     );
     if (!standalone.length) return;
     const section = document.createElement("section");
@@ -7816,8 +7820,11 @@
     section.className = "message-tool-events";
     let hasVisibleContent = false;
     const messageReferences = referencesForMessage(message);
+    // Source numbers describe validated URLs, not whichever alias happened
+    // to be primary in an individual tool event. An ID on a different URL
+    // cannot inherit the original source number.
     const referenceNumbers = new Map(messageReferences.map((reference,index) => [
-      reference.id ? "id:" + reference.id : "url:" + reference.url, index + 1,
+      reference.url, index + 1,
     ]));
     const actionLabels = {
       "github.list_user_repositories":"账户仓库清单",
@@ -7869,9 +7876,7 @@
           link.rel = "noopener noreferrer nofollow";
           link.referrerPolicy = "no-referrer";
           const title = document.createElement("strong");
-          const referenceNumber = referenceNumbers.get(
-            reference.id ? "id:" + reference.id : "url:" + reference.url
-          );
+          const referenceNumber = referenceNumbers.get(reference.url);
           title.textContent = (referenceNumber ? "[" + referenceNumber + "] " : "") + reference.title;
           link.appendChild(title);
           if (reference.snippet) {

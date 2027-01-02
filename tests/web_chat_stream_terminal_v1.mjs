@@ -394,7 +394,7 @@ test("preserves request-scoped tool calls and results as safe presentation state
   });
   const api = vm.runInContext(
     source.slice(referenceStart, referenceEnd) + "\n" + source.slice(start, end)
-      + "\n({applyToolEvent,consumeSseFrame,renderToolActivity})",
+      + "\n({applyToolEvent,consumeSseFrame,renderToolActivity,renderStandaloneMessageReferences})",
     context,
   );
   const assistant = {content: "", toolEvents: []};
@@ -450,6 +450,42 @@ test("preserves request-scoped tool calls and results as safe presentation state
   assert.equal(referenceLink.children[0].textContent, "[1] Python docs");
   assert.equal(referenceLink.rel, "noopener noreferrer nofollow");
   assert.equal(referenceLink.referrerPolicy, "no-referrer");
+
+  // A valid source can have a primary marker on the message and a second
+  // marker on a tool event (e.g. retained at different times by history).
+  // These are one normalized URL, not two distinct numbered sources.
+  const aliasAssistant = {
+    role:"assistant", pending:false, recoveryStatus:"completed",
+    references:[{id:"turn0search0",ids:["turn0search0","turn0search1"],
+      url:"https://docs.python.org/3/library/",title:"Python docs"}],
+    toolEvents:[{toolName:"browser.search",callId:"call-alias",status:"completed",
+      references:[{id:"turn0search1",url:"https://docs.python.org/3/library/",title:"Python docs"}]}],
+  };
+  const aliasBody={children:[],appendChild(child){this.children.push(child);}};
+  api.renderToolActivity(aliasBody,aliasAssistant);
+  api.renderStandaloneMessageReferences(aliasBody,aliasAssistant);
+  const linksIn=node=>[...(node.tag==="a"?[node]:[]),...(node.children||[]).flatMap(linksIn)];
+  assert.deepEqual(linksIn(aliasBody).map(link=>[link.href,link.children[0].textContent]),[
+    ["https://docs.python.org/3/library/","[1] Python docs"],
+  ],"an exact URL under two valid marker IDs must be one numbered source card");
+  // Distinct validated sources remain distinct and use canonical numbering,
+  // while an ID on a conflicting URL cannot borrow another source's number.
+  aliasAssistant.references.push({id:"turn0search2",url:"https://docs.python.org/3/tutorial/",title:"Tutorial"});
+  const distinctBody={children:[],appendChild(child){this.children.push(child);}};
+  api.renderToolActivity(distinctBody,aliasAssistant);
+  api.renderStandaloneMessageReferences(distinctBody,aliasAssistant);
+  assert.deepEqual(linksIn(distinctBody).map(link=>[link.href,link.children[0].textContent]),[
+    ["https://docs.python.org/3/library/","[1] Python docs"],
+    ["https://docs.python.org/3/tutorial/","[2] Tutorial"],
+  ]);
+  const conflictingBody={children:[],appendChild(child){this.children.push(child);}};
+  api.renderToolActivity(conflictingBody,{...aliasAssistant,toolEvents:[
+    {...aliasAssistant.toolEvents[0],references:[
+      {id:"turn0search0",url:"https://docs.python.org/3/other/",title:"Different source"},
+    ]},
+  ]});
+  assert.equal(linksIn(conflictingBody)[0].children[0].textContent,"Different source",
+    "a conflicting ID on a different URL cannot borrow the canonical number");
 
   const replayAssistant = {content:"",lastEventId:0,toolEvents:[]};
   assert.equal(api.consumeSseFrame([
