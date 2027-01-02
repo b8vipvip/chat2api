@@ -1090,3 +1090,123 @@ assert.equal(mismatch.children[0].children[0].textContent,"引用链接（未验
     result = subprocess.run(["node", "-e", script], cwd=Path(__file__).resolve().parents[1],
                             input=json.dumps(response), text=True, capture_output=True, timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_late_terminal_read_with_journal_unavailable_does_not_shrink_saved_preview(tmp_path, monkeypatch):
+    """Two owner GETs can race: the older read lacks a durable journal suffix."""
+    import asyncio
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+    from app.web_chat_event_journal_v1 import WebChatEventJournal
+
+    if not shutil.which("node"):
+        pytest.skip("Node.js required")
+    prefix = "Received A😀"
+    full = prefix + " B"
+    fallback = "Fixture request failed"
+    journal = WebChatEventJournal(tmp_path)
+    asyncio.run(journal.open())
+    asyncio.run(journal.append_worker_event(REQUEST_ID, OWNER_KEY, {"type": "chat.delta", "delta": full}))
+    asyncio.run(journal.append_terminal(REQUEST_ID, OWNER_KEY, "error", "fixture"))
+    app, _, _ = make_fixture()
+    app.state.web_chat_event_journal = journal
+    app.state.broker.requests.clear()
+    row = app.state.telemetry.get_archived(REQUEST_ID)
+    row.update(status="error", response_text_provisional=prefix,
+               web_chat_fallback_available=True, web_chat_fallback_text=fallback)
+    path = f"/api/user/chat/requests/{REQUEST_ID}/recovery"
+
+    async def unavailable_snapshot(*args):
+        raise OSError("isolated transient journal read failure")
+
+    with TestClient(app) as client:
+        client.cookies.set(USER_SESSION_COOKIE, "other")
+        assert client.get(path).status_code == 404
+        client.cookies.set(USER_SESSION_COOKIE, "owner")
+        with monkeypatch.context() as mp:
+            mp.setattr(journal, "snapshot", unavailable_snapshot)
+            short_response = client.get(path)
+        full_response = client.get(path)
+    assert short_response.status_code == full_response.status_code == 200
+    short, long = short_response.json(), full_response.json()
+    for payload, expected in ((short, prefix), (long, full)):
+        assert payload["request_id"] == REQUEST_ID and payload["status"] == "error"
+        assert payload["terminal"] is True and payload["response_text_available"] is False
+        assert payload["partial_text"] == expected and payload["partial_text_unverified"] is True
+        assert payload["fallback_text"] == fallback
+    assert asyncio.run(journal.snapshot(REQUEST_ID, OWNER_KEY))["terminal_status"] == "error"
+
+    script = r"""
+const assert=require("node:assert/strict"),fs=require("node:fs"),vm=require("node:vm");
+const fixture=JSON.parse(fs.readFileSync(0,"utf8"));
+const source=fs.readFileSync("app/chat_client_v1.js","utf8");
+const slice=(a,b)=>source.slice(source.indexOf(a),source.indexOf(b,source.indexOf(a)));
+const reply={id:"reply",role:"assistant",requestId:fixture.long.request_id,
+  pending:false,recoveryStatus:"error",content:fixture.long.fallback_text};
+const conversation={id:"conversation",messages:[reply]};
+const state={user:{user_id:"owner"},storageKey:"owner-history",conversations:[conversation]};
+const data=new Map(),calls=[],notices=[];
+let releaseOld, renders=0, saves=0;
+const doc={createElement(tag){return {tag,children:[],style:{},disabled:false,
+  appendChild(node){this.children.push(node)},append(...nodes){this.children.push(...nodes)},
+  addEventListener(_event,fn){this.click=fn}}}};
+const api=vm.runInNewContext(
+  slice("  const previewCacheKey =", "  function consumeNativeSseFrame(")
+  +slice("  async function reconcileServerFallbackTerminal(", "  function recoveryStatusLabel(")
+  +"\n({interruptedTextCache,rememberFailedRecoveryPreview,renderFailedRecoveryPreview,reconcileServerFallbackTerminal})",
+  {state,document:doc,window:{},AbortController,setTimeout,clearTimeout,
+    sessionStorage:{getItem:k=>data.get(k)||null,setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)},
+    currentConversation:()=>conversation,renderMessages:()=>renders++,saveHistory:()=>saves++,
+    limitAssistantText:v=>v,toast:m=>notices.push(m),
+    fetch:(url,options)=>{
+      calls.push([url,options.method,options.credentials,options.cache]);
+      if(calls.length===1)return new Promise(resolve=>{
+        releaseOld=()=>resolve({ok:true,json:async()=>fixture.short});
+      });
+      return Promise.resolve({ok:true,json:async()=>fixture.long});
+    }});
+(async()=>{
+  // The older fallback reconciliation got a valid terminal row while
+  // journal reading was unavailable. The independent manual owner read
+  // returns first, and has the exact longer persisted preview.
+  const waiting=api.reconcileServerFallbackTerminal(conversation,reply);
+  const button=api.renderFailedRecoveryPreview(conversation,reply).children[0];
+  await button.click();
+  assert.equal(api.interruptedTextCache("read-worker",conversation.id,reply.requestId),fixture.long.partial_text);
+  api.interruptedTextCache("save",conversation.id,reply.requestId,{tag:"p",text:"independent native preview"});
+  const beforeStale=JSON.parse(data.get("chat2api.interrupted.text.v1")).find(row=>row.source==="worker-journal");
+  releaseOld();
+  await waiting;
+  assert.equal(api.interruptedTextCache("read-worker",conversation.id,reply.requestId),
+    fixture.long.partial_text,"late same-request exact prefix must not erase already saved journal text");
+  assert.equal(api.interruptedTextCache("read",conversation.id,reply.requestId),"independent native preview");
+  assert.deepEqual(JSON.parse(data.get("chat2api.interrupted.text.v1")).find(row=>row.source==="worker-journal"),
+    beforeStale,"a stale shorter prefix must not rewrite or refresh an existing checkpoint");
+  assert.equal(reply.content,fixture.long.fallback_text);
+  assert.equal(reply.recoveryStatus,"error");
+  assert.equal(reply.pending,false);
+  assert.deepEqual(notices,[]);
+  const endpoint="/api/user/chat/requests/"+reply.requestId+"/recovery";
+  assert.deepEqual(calls,[[endpoint,"GET","same-origin","no-store"],[endpoint,"GET","same-origin","no-store"]]);
+  // Controls: another valid longer checkpoint progresses; a divergent
+  // representation is not joined/guessed; a different owner or request has
+  // no access to the saved preview.
+  const save=text=>api.rememberFailedRecoveryPreview(conversation,reply,
+    {...fixture.long,partial_text:text},"owner","owner-history");
+  assert.equal(save(fixture.long.partial_text+" C"),true);
+  assert.equal(api.interruptedTextCache("read-worker",conversation.id,reply.requestId),fixture.long.partial_text+" C");
+  assert.equal(save("Different unverified representation"),true);
+  assert.equal(api.interruptedTextCache("read-worker",conversation.id,reply.requestId),"Different unverified representation");
+  assert.equal(api.rememberFailedRecoveryPreview(conversation,reply,
+    {...fixture.short,request_id:"req_other_fixture"},"owner","owner-history"),false);
+  assert.equal(api.interruptedTextCache("read-worker",conversation.id,"req_other_fixture"),"");
+  state.user={user_id:"other"};
+  assert.equal(api.interruptedTextCache("read-worker",conversation.id,reply.requestId),"");
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+    result = subprocess.run(["node", "-e", script], cwd=Path(__file__).resolve().parents[1],
+                            input=json.dumps({"short": short, "long": long}), text=True,
+                            capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
